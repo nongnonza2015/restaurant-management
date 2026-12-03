@@ -1,0 +1,1427 @@
+
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+import type { FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import { createClient } from "@/lib/supabase/client";
+
+// ==================================================
+// TYPES
+// ==================================================
+
+type Role = "owner" | "manager" | "purchasing" | "kitchen";
+
+type Ingredient = {
+  id: string;
+  name: string;
+  base_unit_code: string;
+};
+
+type Supplier = {
+  id: string;
+  name: string;
+};
+
+type Warehouse = {
+  id: string;
+  name: string;
+};
+
+type Unit = {
+  code: string;
+  name_th: string;
+  symbol: string;
+  dimension: string;
+  factor_to_base: number;
+  is_base: boolean;
+};
+
+type Conversion = {
+  ingredient_id: string;
+  unit_code: string;
+  factor_to_base: number;
+};
+
+type Balance = {
+  organization_id: string;
+  warehouse_id: string;
+  ingredient_id: string;
+  on_hand_qty_base: number;
+};
+
+type Lot = {
+  id: string;
+  ingredient_id: string;
+  lot_code: string;
+  expiry_date: string;
+  received_qty_base: number;
+  remaining_qty_base: number;
+  unit_cost_base: number;
+  received_at: string;
+};
+
+type ReceiptLine = {
+  rowKey: string;
+  ingredient_id: string;
+  purchase_unit_code: string;
+  purchase_qty: string;
+  total_cost: string;
+  lot_code: string;
+  manufacture_date: string;
+  expiry_date: string;
+};
+
+type SaveResult = {
+  receipt_id: string;
+  receipt_number: string;
+  items_count: number;
+  duplicate: boolean;
+};
+
+// ==================================================
+// CONSTANTS
+// ==================================================
+
+const UNIT_LABELS: Record<string, string> = {
+  g: "กรัม (g)",
+  kg: "กิโลกรัม (kg)",
+  ml: "มิลลิลิตร (ml)",
+  l: "ลิตร (L)",
+  pcs: "ชิ้น (pcs)",
+  dozen: "โหล (dozen)",
+};
+
+const BASE_LABELS: Record<string, string> = {
+  g: "g",
+  ml: "ml",
+  pcs: "pcs",
+};
+
+function makeEmptyLine(
+  rowKey: string,
+  ingredientId = "",
+  unitCode = ""
+): ReceiptLine {
+  return {
+    rowKey,
+    ingredient_id: ingredientId,
+    purchase_unit_code: unitCode,
+    purchase_qty: "",
+    total_cost: "",
+    lot_code: "",
+    manufacture_date: "",
+    expiry_date: "",
+  };
+}
+
+function formatNumber(value: number) {
+  return Number(value).toLocaleString("th-TH", {
+    maximumFractionDigits: 3,
+  });
+}
+
+function formatCurrency(value: number) {
+  return new Intl.NumberFormat("th-TH", {
+    style: "currency",
+    currency: "THB",
+  }).format(value);
+}
+
+function getExpiryStatus(date: string) {
+  const expiry = new Date(date + "T23:59:59");
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const days = Math.ceil(
+    (expiry.getTime() - today.getTime()) / 86400000
+  );
+
+  if (days < 0) {
+    return { label: "หมดอายุแล้ว", style: "bg-red-50 text-red-700" };
+  }
+
+  if (days <= 7) {
+    return { label: `เหลือ ${days} วัน`, style: "bg-amber-50 text-amber-800" };
+  }
+
+  return { label: "ปกติ", style: "bg-green-50 text-green-700" };
+}
+
+// ==================================================
+// MAIN PAGE
+// ==================================================
+
+export default function StockReceivingPage() {
+  const router = useRouter();
+  const supabase = useMemo(() => createClient(), []);
+
+  // User / Restaurant
+  const [organizationId, setOrganizationId] = useState("");
+  const [role, setRole] = useState<Role | null>(null);
+
+  // Master data
+  const [ingredients, setIngredients] = useState<Ingredient[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [units, setUnits] = useState<Unit[]>([]);
+  const [conversions, setConversions] = useState<Conversion[]>([]);
+
+  // Inventory
+  const [balances, setBalances] = useState<Balance[]>([]);
+  const [lots, setLots] = useState<Lot[]>([]);
+
+  // Form header
+  const [warehouseId, setWarehouseId] = useState("");
+  const [supplierId, setSupplierId] = useState("");
+  const [invoiceNo, setInvoiceNo] = useState("");
+  const [receiptNotes, setReceiptNotes] = useState("");
+
+  // Form items: one receipt can contain multiple lots
+  const [lines, setLines] = useState<ReceiptLine[]>([
+    makeEmptyLine("line-1"),
+  ]);
+
+  // UI
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  const canManage =
+    role === "owner" ||
+    role === "manager" ||
+    role === "purchasing";
+
+  // ==================================================
+  // REFRESH INVENTORY DATA
+  // ==================================================
+
+  const refreshInventory = useCallback(
+    async (orgId: string) => {
+      const [balanceResult, lotResult] = await Promise.all([
+        supabase
+          .from("inventory_balances")
+          .select(
+            "organization_id, warehouse_id, ingredient_id, on_hand_qty_base"
+          )
+          .eq("organization_id", orgId),
+
+        supabase
+          .from("inventory_lots")
+          .select(
+            "id, ingredient_id, lot_code, expiry_date, received_qty_base, remaining_qty_base, unit_cost_base, received_at"
+          )
+          .eq("organization_id", orgId)
+          .order("received_at", { ascending: false })
+          .limit(30),
+      ]);
+
+      if (balanceResult.error) {
+        setError(
+          "โหลดสต๊อกคงเหลือไม่สำเร็จ: " +
+            balanceResult.error.message
+        );
+      } else {
+        setBalances((balanceResult.data ?? []) as Balance[]);
+      }
+
+      if (lotResult.error) {
+        setError(
+          "โหลดล็อตสินค้าไม่สำเร็จ: " +
+            lotResult.error.message
+        );
+      } else {
+        setLots((lotResult.data ?? []) as Lot[]);
+      }
+    },
+    [supabase]
+  );
+
+  // ==================================================
+  // INITIALIZE
+  // ==================================================
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function initialize() {
+      setLoading(true);
+      setError("");
+
+      const {
+        data: { user },
+        error: authError,
+      } = await supabase.auth.getUser();
+
+      if (cancelled) return;
+
+      if (authError || !user) {
+        router.replace("/auth/login");
+        return;
+      }
+
+      const { data: member, error: memberError } = await supabase
+        .from("organization_members")
+        .select("organization_id, role")
+        .eq("user_id", user.id)
+        .limit(1)
+        .maybeSingle();
+
+      if (cancelled) return;
+
+      if (memberError || !member) {
+        setError(
+          memberError?.message ??
+            "ไม่พบร้านอาหารของบัญชีนี้"
+        );
+        setLoading(false);
+        return;
+      }
+
+      const orgId = member.organization_id as string;
+
+      setOrganizationId(orgId);
+      setRole(member.role as Role);
+
+      const [
+        ingredientResult,
+        supplierResult,
+        warehouseResult,
+        unitResult,
+        conversionResult,
+      ] = await Promise.all([
+        supabase
+          .from("ingredients")
+          .select("id, name, base_unit_code")
+          .eq("organization_id", orgId)
+          .eq("is_active", true)
+          .order("name"),
+
+        supabase
+          .from("suppliers")
+          .select("id, name")
+          .eq("organization_id", orgId)
+          .eq("is_active", true)
+          .order("name"),
+
+        supabase
+          .from("warehouses")
+          .select("id, name")
+          .eq("organization_id", orgId)
+          .eq("is_active", true)
+          .order("name"),
+
+        supabase
+          .from("units")
+          .select(
+            "code, name_th, symbol, dimension, factor_to_base, is_base"
+          )
+          .order("code"),
+
+        supabase
+          .from("ingredient_unit_conversions")
+          .select("ingredient_id, unit_code, factor_to_base")
+          .eq("organization_id", orgId),
+      ]);
+
+      if (cancelled) return;
+
+      if (ingredientResult.error) {
+        setError(ingredientResult.error.message);
+      } else {
+        const data = (ingredientResult.data ?? []) as Ingredient[];
+        setIngredients(data);
+
+        if (data.length > 0) {
+          setLines([
+            makeEmptyLine(
+              "line-1",
+              data[0].id,
+              data[0].base_unit_code
+            ),
+          ]);
+        }
+      }
+
+      if (supplierResult.error) {
+        setError(supplierResult.error.message);
+      } else {
+        setSuppliers((supplierResult.data ?? []) as Supplier[]);
+      }
+
+      if (warehouseResult.error) {
+        setError(warehouseResult.error.message);
+      } else {
+        const data = (warehouseResult.data ?? []) as Warehouse[];
+        setWarehouses(data);
+
+        if (data.length > 0) {
+          setWarehouseId(data[0].id);
+        }
+      }
+
+      if (unitResult.error) {
+        setError(unitResult.error.message);
+      } else {
+        setUnits((unitResult.data ?? []) as Unit[]);
+      }
+
+      if (conversionResult.error) {
+        setError(conversionResult.error.message);
+      } else {
+        setConversions(
+          (conversionResult.data ?? []) as Conversion[]
+        );
+      }
+
+      await refreshInventory(orgId);
+
+      if (!cancelled) {
+        setLoading(false);
+      }
+    }
+
+    initialize();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, router, refreshInventory]);
+
+  // ==================================================
+  // REALTIME
+  // ==================================================
+
+  useEffect(() => {
+    if (!organizationId) return;
+
+    const channel = supabase
+      .channel("stock-receiving-" + organizationId)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "inventory_balances",
+          filter: "organization_id=eq." + organizationId,
+        },
+        () => {
+          void refreshInventory(organizationId);
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "inventory_lots",
+          filter: "organization_id=eq." + organizationId,
+        },
+        () => {
+          void refreshInventory(organizationId);
+        }
+      )
+      .subscribe((status) => {
+        setRealtimeConnected(status === "SUBSCRIBED");
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [supabase, organizationId, refreshInventory]);
+
+  // ==================================================
+  // UNIT OPTIONS
+  // ==================================================
+
+  function getUnitOptions(ingredientId: string): Unit[] {
+    const ingredient = ingredients.find(
+      (item) => item.id === ingredientId
+    );
+
+    if (!ingredient) return [];
+
+    const base = units.find(
+      (unit) => unit.code === ingredient.base_unit_code
+    );
+
+    if (!base) return [];
+
+    const allowedConversions = conversions
+      .filter((item) => item.ingredient_id === ingredientId)
+      .map((conversion) =>
+        units.find((unit) => unit.code === conversion.unit_code)
+      )
+      .filter((unit): unit is Unit => Boolean(unit));
+
+    return [base, ...allowedConversions];
+  }
+
+  function getLineEstimate(line: ReceiptLine) {
+    const ingredient = ingredients.find(
+      (item) => item.id === line.ingredient_id
+    );
+
+    const options = getUnitOptions(line.ingredient_id);
+
+    const unit = options.find(
+      (item) => item.code === line.purchase_unit_code
+    );
+
+    if (!ingredient || !unit) {
+      return null;
+    }
+
+    const purchaseQty = Number(line.purchase_qty);
+    const totalCost = Number(line.total_cost);
+
+    if (
+      !Number.isFinite(purchaseQty) ||
+      purchaseQty <= 0 ||
+      !Number.isFinite(totalCost) ||
+      totalCost < 0
+    ) {
+      return null;
+    }
+
+    const baseQty = purchaseQty * Number(unit.factor_to_base);
+
+    if (baseQty <= 0) return null;
+
+    return {
+      baseQty,
+      unitCost: totalCost / baseQty,
+      baseUnit: BASE_LABELS[ingredient.base_unit_code],
+    };
+  }
+
+  // ==================================================
+  // FORM LINE OPERATIONS
+  // ==================================================
+
+  function updateLine(
+    rowKey: string,
+    patch: Partial<ReceiptLine>
+  ) {
+    setLines((previous) =>
+      previous.map((line) =>
+        line.rowKey === rowKey
+          ? { ...line, ...patch }
+          : line
+      )
+    );
+  }
+
+  function addLine() {
+    if (lines.length >= 30) {
+      setError("ใบรับหนึ่งใบเพิ่มได้สูงสุด 30 รายการ");
+      return;
+    }
+
+    setError("");
+
+    const firstIngredient = ingredients[0];
+
+    setLines((previous) => [
+      ...previous,
+      makeEmptyLine(
+        crypto.randomUUID(),
+        firstIngredient?.id ?? "",
+        firstIngredient?.base_unit_code ?? ""
+      ),
+    ]);
+  }
+
+  function removeLine(rowKey: string) {
+    if (lines.length === 1) {
+      setError("ต้องมีรายการสินค้าอย่างน้อยหนึ่งรายการ");
+      return;
+    }
+
+    setLines((previous) =>
+      previous.filter((line) => line.rowKey !== rowKey)
+    );
+
+    setError("");
+  }
+
+  // ==================================================
+  // SAVE RECEIPT
+  // ==================================================
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    setError("");
+    setMessage("");
+
+    if (!canManage) {
+      setError("บัญชีนี้ไม่มีสิทธิ์รับวัตถุดิบเข้าคลัง");
+      return;
+    }
+
+    if (!organizationId || !warehouseId) {
+      setError("กรุณาเลือกคลังสินค้า");
+      return;
+    }
+
+    if (ingredients.length === 0) {
+      setError("กรุณาเพิ่มวัตถุดิบก่อนรับสินค้า");
+      return;
+    }
+
+    if (lines.length === 0 || lines.length > 30) {
+      setError("จำนวนรายการไม่ถูกต้อง");
+      return;
+    }
+
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index];
+
+      if (
+        !line.ingredient_id ||
+        !line.purchase_unit_code ||
+        !line.purchase_qty ||
+        !line.total_cost ||
+        !line.lot_code.trim() ||
+        !line.expiry_date
+      ) {
+        setError(
+          `กรุณากรอกข้อมูลรายการที่ ${index + 1} ให้ครบ`
+        );
+        return;
+      }
+
+      const qty = Number(line.purchase_qty);
+      const cost = Number(line.total_cost);
+      const estimate = getLineEstimate(line);
+
+      if (
+        !Number.isFinite(qty) ||
+        qty <= 0 ||
+        !Number.isFinite(cost) ||
+        cost < 0 ||
+        !estimate
+      ) {
+        setError(
+          `จำนวนหรือราคาของรายการที่ ${index + 1} ไม่ถูกต้อง`
+        );
+        return;
+      }
+
+      const today = new Date().toLocaleDateString("en-CA");
+
+      if (line.expiry_date < today) {
+        setError(
+          `วันหมดอายุของรายการที่ ${index + 1} อยู่ในอดีต`
+        );
+        return;
+      }
+
+      if (
+        line.manufacture_date &&
+        line.manufacture_date > line.expiry_date
+      ) {
+        setError(
+          `วันผลิตของรายการที่ ${index + 1} ต้องไม่เกินวันหมดอายุ`
+        );
+        return;
+      }
+    }
+
+    setSaving(true);
+
+    try {
+      const requestKey = crypto.randomUUID();
+
+      const payload = lines.map((line) => ({
+        ingredient_id: line.ingredient_id,
+        purchase_unit_code: line.purchase_unit_code,
+        purchase_qty: Number(line.purchase_qty),
+        total_cost: Number(line.total_cost),
+        lot_code: line.lot_code.trim(),
+        manufacture_date: line.manufacture_date || null,
+        expiry_date: line.expiry_date,
+      }));
+
+      const { data, error: rpcError } = await supabase.rpc(
+        "receive_stock",
+        {
+          p_warehouse_id: warehouseId,
+          p_supplier_id: supplierId || null,
+          p_supplier_invoice_no: invoiceNo.trim() || null,
+          p_notes: receiptNotes.trim() || null,
+          p_idempotency_key: requestKey,
+          p_items: payload,
+        }
+      );
+
+      if (rpcError) {
+        throw new Error(rpcError.message);
+      }
+
+      const result = data as unknown as SaveResult;
+
+      setMessage(
+        `รับสินค้าเรียบร้อย! เลขที่ใบรับ ${result.receipt_number} ` +
+        `จำนวน ${result.items_count} รายการ`
+      );
+
+      // Reset form after successful receiving
+      setInvoiceNo("");
+      setSupplierId("");
+      setReceiptNotes("");
+
+      setLines([
+        makeEmptyLine(
+          "line-reset",
+          ingredients[0]?.id ?? "",
+          ingredients[0]?.base_unit_code ?? ""
+        ),
+      ]);
+
+      await refreshInventory(organizationId);
+
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? "รับสินค้าไม่สำเร็จ: " + err.message
+          : "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ"
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // ==================================================
+  // SUMMARY VALUES
+  // ==================================================
+
+  const totalOnHandItems = balances.length;
+
+  const totalStockQty = balances.reduce(
+    (sum, item) => sum + Number(item.on_hand_qty_base),
+    0
+  );
+
+  const nearExpiryCount = lots.filter((lot) => {
+    if (Number(lot.remaining_qty_base) <= 0) return false;
+
+    const status = getExpiryStatus(lot.expiry_date);
+
+    return status.label !== "ปกติ";
+  }).length;
+
+  const getIngredientName = (ingredientId: string) =>
+    ingredients.find((item) => item.id === ingredientId)?.name ??
+    "ไม่พบชื่อวัตถุดิบ";
+
+  const getIngredientUnit = (ingredientId: string) => {
+    const ingredient = ingredients.find(
+      (item) => item.id === ingredientId
+    );
+
+    return ingredient
+      ? BASE_LABELS[ingredient.base_unit_code] ?? ""
+      : "";
+  };
+
+  const estimatedTotalCost = lines.reduce(
+    (sum, line) => sum + (Number(line.total_cost) || 0),
+    0
+  );
+
+  // ==================================================
+  // LOADING
+  // ==================================================
+
+  if (loading) {
+    return (
+      <main className="min-h-screen bg-[#F5F7FB] p-6 text-slate-800">
+        <div className="mx-auto max-w-6xl rounded-xl border border-slate-200 bg-white p-8 text-center">
+          กำลังโหลดข้อมูลคลังสินค้า...
+        </div>
+      </main>
+    );
+  }
+
+  // ==================================================
+  // MAIN UI
+  // ==================================================
+
+  return (
+    <main className="min-h-screen bg-[#F5F7FB] p-4 text-slate-800 sm:p-6">
+      <div className="mx-auto max-w-7xl space-y-6">
+
+        {/* HEADER */}
+        <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div>
+            <p className="text-xs font-medium tracking-wide text-slate-500">
+              INVENTORY / STOCK RECEIVING
+            </p>
+
+            <h1 className="mt-2 text-2xl font-bold text-slate-900">
+              รับวัตถุดิบเข้าคลัง
+            </h1>
+
+            <p className="mt-1 text-sm text-slate-500">
+              บันทึกการซื้อ ล็อตสินค้า ต้นทุน และวันหมดอายุ
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 self-start rounded-full border border-slate-200 bg-white px-3 py-2 text-xs">
+            <span
+              className={
+                "h-2 w-2 rounded-full " +
+                (realtimeConnected
+                  ? "bg-green-500"
+                  : "bg-amber-500")
+              }
+            />
+            {realtimeConnected
+              ? "Realtime Connected"
+              : "กำลังเชื่อมต่อ"}
+          </div>
+        </header>
+
+        {/* FEEDBACK */}
+        {error && (
+          <div
+            role="alert"
+            className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800"
+          >
+            <strong>เกิดข้อผิดพลาด:</strong> {error}
+          </div>
+        )}
+
+        {message && (
+          <div
+            role="status"
+            className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-800"
+          >
+            {message}
+          </div>
+        )}
+
+        {/* SUMMARY */}
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <SummaryCard
+            title="รายการวัตถุดิบในคลัง"
+            value={totalOnHandItems}
+            description="จำนวนชนิดที่มียอดคงเหลือ"
+          />
+
+          <SummaryCard
+            title="ล็อตที่ต้องตรวจสอบ"
+            value={nearExpiryCount}
+            description="หมดอายุหรือใกล้หมดอายุภายใน 7 วัน"
+            warning={nearExpiryCount > 0}
+          />
+
+          <SummaryCard
+            title="ล็อตที่บันทึกไว้"
+            value={lots.length}
+            description="แสดง 30 รายการล่าสุด"
+          />
+        </section>
+
+        {/* RECEIVING FORM */}
+        <form onSubmit={handleSubmit} className="space-y-6">
+
+          {/* HEADER INFORMATION */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="mb-5">
+              <h2 className="text-lg font-semibold text-slate-900">
+                1. ข้อมูลการรับสินค้า
+              </h2>
+
+              <p className="mt-1 text-sm text-slate-500">
+                เลือกคลังและระบุข้อมูลเอกสารการซื้อ
+              </p>
+            </div>
+
+            {warehouses.length === 0 && (
+              <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                ไม่พบคลังที่เปิดใช้งาน กรุณาตรวจสอบการตั้งค่าคลังสินค้า
+              </p>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+
+              <div>
+                <label className="mb-2 block text-sm font-medium">
+                  คลังสินค้า <span className="text-red-500">*</span>
+                </label>
+
+                <select
+                  value={warehouseId}
+                  onChange={(e) => setWarehouseId(e.target.value)}
+                  required
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                >
+                  <option value="">เลือกคลังสินค้า</option>
+
+                  {warehouses.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-2 block text-sm font-medium">
+                  ผู้จำหน่าย
+                </label>
+
+                <select
+                  value={supplierId}
+                  onChange={(e) => setSupplierId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                >
+                  <option value="">ไม่ระบุผู้จำหน่าย</option>
+
+                  {suppliers.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+
+                <p className="mt-1 text-xs text-slate-400">
+                  เพิ่มผู้จำหน่ายได้ในระบบจัดการ Supplier
+                </p>
+              </div>
+
+              <div>
+                <label className="mb-2 block text-sm font-medium">
+                  เลขที่บิลผู้ขาย
+                </label>
+
+                <input
+                  value={invoiceNo}
+                  onChange={(e) => setInvoiceNo(e.target.value)}
+                  placeholder="เช่น INV-00125"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+
+              <div>
+                <label className="mb-2 block text-sm font-medium">
+                  หมายเหตุ
+                </label>
+
+                <input
+                  value={receiptNotes}
+                  onChange={(e) => setReceiptNotes(e.target.value)}
+                  placeholder="รายละเอียดเพิ่มเติม..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* RECEIPT ITEMS */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">
+                  2. รายการวัตถุดิบที่รับเข้า
+                </h2>
+
+                <p className="mt-1 text-sm text-slate-500">
+                  แต่ละรายการสามารถกำหนดล็อตและวันหมดอายุแยกกันได้
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={addLine}
+                disabled={lines.length >= 30 || ingredients.length === 0}
+                className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+              >
+                + เพิ่มรายการ
+              </button>
+            </div>
+
+            {ingredients.length === 0 && (
+              <div className="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">
+                ยังไม่มีวัตถุดิบที่เปิดใช้งาน กรุณาเพิ่มข้อมูลใน Ingredients Management ก่อน
+              </div>
+            )}
+
+            <div className="space-y-5">
+              {lines.map((line, index) => {
+                const ingredient = ingredients.find(
+                  (item) => item.id === line.ingredient_id
+                );
+
+                const options = getUnitOptions(line.ingredient_id);
+
+                const estimate = getLineEstimate(line);
+
+                return (
+                  <div
+                    key={line.rowKey}
+                    className="rounded-xl border border-slate-200 bg-[#FAFBFD] p-4"
+                  >
+                    <div className="mb-4 flex items-center justify-between">
+                      <h3 className="font-semibold text-slate-900">
+                        รายการที่ {index + 1}
+                      </h3>
+
+                      {lines.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeLine(line.rowKey)}
+                          className="rounded-md px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50"
+                        >
+                          ลบรายการ
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+
+                      {/* INGREDIENT */}
+                      <div>
+                        <label className="mb-1.5 block text-sm font-medium">
+                          วัตถุดิบ *
+                        </label>
+
+                        <select
+                          required
+                          value={line.ingredient_id}
+                          onChange={(e) => {
+                            const item = ingredients.find(
+                              (i) => i.id === e.target.value
+                            );
+
+                            updateLine(line.rowKey, {
+                              ingredient_id: e.target.value,
+                              purchase_unit_code:
+                                item?.base_unit_code ?? "",
+                            });
+                          }}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                        >
+                          <option value="">เลือกวัตถุดิบ</option>
+
+                          {ingredients.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* PURCHASE UNIT */}
+                      <div>
+                        <label className="mb-1.5 block text-sm font-medium">
+                          หน่วยที่ซื้อ *
+                        </label>
+
+                        <select
+                          required
+                          value={line.purchase_unit_code}
+                          onChange={(e) =>
+                            updateLine(line.rowKey, {
+                              purchase_unit_code: e.target.value,
+                            })
+                          }
+                          disabled={!ingredient}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm disabled:bg-slate-100"
+                        >
+                          <option value="">เลือกหน่วย</option>
+
+                          {options.map((unit) => (
+                            <option key={unit.code} value={unit.code}>
+                              {unit.name_th} ({unit.symbol})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* QUANTITY */}
+                      <div>
+                        <label className="mb-1.5 block text-sm font-medium">
+                          จำนวนที่ซื้อ *
+                        </label>
+
+                        <input
+                          type="number"
+                          min="0.001"
+                          step="0.001"
+                          required
+                          value={line.purchase_qty}
+                          onChange={(e) =>
+                            updateLine(line.rowKey, {
+                              purchase_qty: e.target.value,
+                            })
+                          }
+                          placeholder="เช่น 10"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                        />
+                      </div>
+
+                      {/* TOTAL COST */}
+                      <div>
+                        <label className="mb-1.5 block text-sm font-medium">
+                          ราคาซื้อรวม (บาท) *
+                        </label>
+
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          required
+                          value={line.total_cost}
+                          onChange={(e) =>
+                            updateLine(line.rowKey, {
+                              total_cost: e.target.value,
+                            })
+                          }
+                          placeholder="เช่น 1200"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                        />
+                      </div>
+
+                      {/* LOT CODE */}
+                      <div>
+                        <label className="mb-1.5 block text-sm font-medium">
+                          Lot Number *
+                        </label>
+
+                        <input
+                          required
+                          value={line.lot_code}
+                          onChange={(e) =>
+                            updateLine(line.rowKey, {
+                              lot_code: e.target.value,
+                            })
+                          }
+                          placeholder="เช่น LOT-001"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                        />
+                      </div>
+
+                      {/* MANUFACTURE DATE */}
+                      <div>
+                        <label className="mb-1.5 block text-sm font-medium">
+                          วันผลิต
+                        </label>
+
+                        <input
+                          type="date"
+                          value={line.manufacture_date}
+                          onChange={(e) =>
+                            updateLine(line.rowKey, {
+                              manufacture_date: e.target.value,
+                            })
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                        />
+                      </div>
+
+                      {/* EXPIRY DATE */}
+                      <div>
+                        <label className="mb-1.5 block text-sm font-medium">
+                          วันหมดอายุ *
+                        </label>
+
+                        <input
+                          type="date"
+                          required
+                          value={line.expiry_date}
+                          onChange={(e) =>
+                            updateLine(line.rowKey, {
+                              expiry_date: e.target.value,
+                            })
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    {/* CALCULATION PREVIEW */}
+                    {estimate && (
+                      <div className="mt-4 grid grid-cols-1 gap-3 rounded-lg border border-blue-100 bg-blue-50 p-4 sm:grid-cols-3">
+                        <div>
+                          <p className="text-xs text-blue-700">
+                            จำนวนที่เข้าสต๊อก
+                          </p>
+
+                          <p className="mt-1 text-lg font-bold text-blue-950">
+                            {formatNumber(estimate.baseQty)}{" "}
+                            {estimate.baseUnit}
+                          </p>
+                        </div>
+
+                        <div>
+                          <p className="text-xs text-blue-700">
+                            ต้นทุนต่อหน่วยฐาน
+                          </p>
+
+                          <p className="mt-1 text-lg font-bold text-blue-950">
+                            {formatCurrency(estimate.unitCost)}
+                          </p>
+
+                          <p className="text-xs text-blue-700">
+                            ต่อ {estimate.baseUnit}
+                          </p>
+                        </div>
+
+                        <div>
+                          <p className="text-xs text-blue-700">
+                            มูลค่ารับเข้า
+                          </p>
+
+                          <p className="mt-1 text-lg font-bold text-blue-950">
+                            {formatCurrency(
+                              Number(line.total_cost)
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* SUBMIT */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+              <div>
+                <p className="text-sm text-slate-500">
+                  จำนวน {lines.length} รายการ
+                </p>
+
+                <p className="mt-1 text-xl font-bold text-slate-900">
+                  รวม {formatCurrency(estimatedTotalCost)}
+                </p>
+
+                <p className="mt-1 text-xs text-slate-500">
+                  ยอดนี้เป็นราคาซื้อรวมตามที่กรอกก่อนยืนยันรับสินค้า
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={
+                  saving ||
+                  !canManage ||
+                  warehouses.length === 0 ||
+                  ingredients.length === 0
+                }
+                className="rounded-lg bg-blue-600 px-6 py-3 font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {saving
+                  ? "กำลังบันทึก..."
+                  : "ยืนยันรับสินค้าเข้าคลัง"}
+              </button>
+            </div>
+          </section>
+        </form>
+
+        {/* CURRENT BALANCES */}
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-lg font-semibold text-slate-900">
+            3. สต๊อกคงเหลือปัจจุบัน
+          </h2>
+
+          <p className="mt-1 text-sm text-slate-500">
+            อัปเดตตามข้อมูลที่บันทึกในฐานข้อมูล
+          </p>
+
+          {balances.length === 0 ? (
+            <div className="mt-5 rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
+              ยังไม่มีข้อมูลสต๊อก กรุณารับวัตถุดิบเข้าคลังก่อน
+            </div>
+          ) : (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[550px] text-left text-sm">
+                <thead>
+                  <tr className="border-b bg-slate-50 text-slate-500">
+                    <th className="px-3 py-3">วัตถุดิบ</th>
+                    <th className="px-3 py-3">จำนวนคงเหลือ</th>
+                    <th className="px-3 py-3">หน่วยฐาน</th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {balances.map((item) => (
+                    <tr
+                      key={
+                        item.warehouse_id + "-" + item.ingredient_id
+                      }
+                      className="border-b last:border-0"
+                    >
+                      <td className="px-3 py-3 font-medium text-slate-900">
+                        {getIngredientName(item.ingredient_id)}
+                      </td>
+
+                      <td className="px-3 py-3 font-semibold">
+                        {formatNumber(
+                          Number(item.on_hand_qty_base)
+                        )}
+                      </td>
+
+                      <td className="px-3 py-3 text-slate-500">
+                        {getIngredientUnit(item.ingredient_id)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* LOT HISTORY */}
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-lg font-semibold text-slate-900">
+            4. ประวัติลอตสินค้า
+          </h2>
+
+          <p className="mt-1 text-sm text-slate-500">
+            ตรวจสอบวันหมดอายุและจำนวนที่เหลือในแต่ละล็อต
+          </p>
+
+          {lots.length === 0 ? (
+            <div className="mt-5 rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
+              ยังไม่มีประวัติล็อตสินค้า
+            </div>
+          ) : (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[750px] text-left text-sm">
+                <thead>
+                  <tr className="border-b bg-slate-50 text-slate-500">
+                    <th className="px-3 py-3">วัตถุดิบ / Lot</th>
+                    <th className="px-3 py-3">วันหมดอายุ</th>
+                    <th className="px-3 py-3">จำนวนรับเข้า</th>
+                    <th className="px-3 py-3">คงเหลือ</th>
+                    <th className="px-3 py-3">ต้นทุน/หน่วยฐาน</th>
+                    <th className="px-3 py-3">สถานะ</th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {lots.map((lot) => {
+                    const status = getExpiryStatus(lot.expiry_date);
+
+                    return (
+                      <tr key={lot.id} className="border-b last:border-0">
+                        <td className="px-3 py-3">
+                          <p className="font-medium text-slate-900">
+                            {getIngredientName(lot.ingredient_id)}
+                          </p>
+
+                          <p className="mt-1 text-xs text-slate-500">
+                            {lot.lot_code}
+                          </p>
+                        </td>
+
+                        <td className="px-3 py-3">
+                          {new Date(
+                            lot.expiry_date + "T00:00:00"
+                          ).toLocaleDateString("th-TH")}
+                        </td>
+
+                        <td className="px-3 py-3">
+                          {formatNumber(
+                            Number(lot.received_qty_base)
+                          )}
+                        </td>
+
+                        <td className="px-3 py-3 font-semibold">
+                          {formatNumber(
+                            Number(lot.remaining_qty_base)
+                          )}
+                        </td>
+
+                        <td className="px-3 py-3">
+                          {formatCurrency(
+                            Number(lot.unit_cost_base)
+                          )}
+                          <span className="text-xs text-slate-400">
+                            {" / "}
+                            {getIngredientUnit(lot.ingredient_id)}
+                          </span>
+                        </td>
+
+                        <td className="px-3 py-3">
+                          <span
+                            className={
+                              "inline-block rounded-full px-2.5 py-1 text-xs font-medium " +
+                              status.style
+                            }
+                          >
+                            {Number(lot.remaining_qty_base) <= 0
+                              ? "หมดสต๊อก"
+                              : status.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* FOOTER */}
+        <footer className="pb-6 text-center text-xs text-slate-400">
+          Restaurant Management System · Stock Receiving Module
+        </footer>
+
+      </div>
+    </main>
+  );
+}
+
+// ==================================================
+// SUMMARY CARD
+// ==================================================
+
+function SummaryCard({
+  title,
+  value,
+  description,
+  warning = false,
+}: {
+  title: string;
+  value: number;
+  description: string;
+  warning?: boolean;
+}) {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <p className="text-sm font-medium text-slate-500">
+        {title}
+      </p>
+
+      <p
+        className={
+          "mt-2 text-3xl font-bold " +
+          (warning ? "text-amber-600" : "text-slate-900")
+        }
+      >
+        {value.toLocaleString("th-TH")}
+      </p>
+
+      <p className="mt-1 text-xs text-slate-400">
+        {description}
+      </p>
+    </div>
+  );
+}
