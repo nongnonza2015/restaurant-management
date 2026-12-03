@@ -110,6 +110,7 @@ function getBangkokToday() {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
+
   }).format(new Date());
 }
 
@@ -187,6 +188,8 @@ export default function InventoryDashboardPage() {
 
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState("");
+  const [today, setToday] = useState("");
+  
 
   // Filters
   const [search, setSearch] = useState("");
@@ -196,6 +199,11 @@ export default function InventoryDashboardPage() {
   // Permission
   const isOwnerOrManager =
     role === "owner" || role === "manager";
+    // Get current Bangkok date after client mount.
+// This avoids unstable Date reads during prerendering.
+useEffect(() => {
+  setToday(getBangkokToday());
+}, []);
 
   // ===================================================
   // LOAD DASHBOARD
@@ -409,8 +417,9 @@ export default function InventoryDashboardPage() {
   // DERIVED INVENTORY DATA
   // ===================================================
 
-  const today = getBangkokToday();
-  const expiryLimit = addDays(today, 7);
+  const expiryLimit = today
+  ? addDays(today, 7)
+  : "";
 
   const inventoryRows = useMemo(() => {
     const rows: InventoryRow[] = [];
@@ -631,8 +640,8 @@ export default function InventoryDashboardPage() {
   // LOADING
   // ===================================================
 
-  if (loading) {
-    return (
+  if (loading || !today) {
+  return (
       <main className="min-h-screen bg-[#F5F7FB] p-6 text-slate-800">
         <div className="mx-auto max-w-7xl rounded-xl border border-slate-200 bg-white p-8 text-center">
           กำลังโหลด Inventory Dashboard...
