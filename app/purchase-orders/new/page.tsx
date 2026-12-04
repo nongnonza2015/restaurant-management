@@ -1,0 +1,706 @@
+
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { createClient } from "@/lib/supabase/client";
+
+type Ingredient = {
+  id: string;
+  name: string;
+  base_unit_code: string;
+};
+
+type Supplier = {
+  id: string;
+  name: string;
+};
+
+type Warehouse = {
+  id: string;
+  name: string;
+};
+
+type Unit = {
+  code: string;
+  name_th: string;
+  symbol: string;
+  dimension: string;
+};
+
+type Conversion = {
+  ingredient_id: string;
+  unit_code: string;
+  factor_to_base: number;
+};
+
+type POItemForm = {
+  key: string;
+  ingredient_id: string;
+  purchase_unit_code: string;
+  ordered_qty: string;
+  unit_price: string;
+};
+
+const UNIT_LABELS: Record<string, string> = {
+  g: "กรัม (g)",
+  kg: "กิโลกรัม (kg)",
+  mg: "มิลลิกรัม (mg)",
+  ml: "มิลลิลิตร (ml)",
+  l: "ลิตร (L)",
+  pcs: "ชิ้น (pcs)",
+  pack: "แพ็ก (pack)",
+};
+
+function unitLabel(code: string, units: Unit[]) {
+  const unit = units.find((item) => item.code === code);
+
+  if (unit) {
+    return `${unit.name_th} (${unit.symbol})`;
+  }
+
+  return UNIT_LABELS[code] ?? code;
+}
+
+function newItem(): POItemForm {
+  return {
+    key: "",
+    ingredient_id: "",
+    purchase_unit_code: "",
+    ordered_qty: "1",
+    unit_price: "0",
+  };
+}
+
+export default function NewPurchaseOrderPage() {
+  const router = useRouter();
+  const supabase = createClient();
+
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [pageError, setPageError] = useState("");
+
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [ingredients, setIngredients] = useState<Ingredient[]>([]);
+  const [units, setUnits] = useState<Unit[]>([]);
+  const [conversions, setConversions] = useState<Conversion[]>([]);
+
+  const [supplierId, setSupplierId] = useState("");
+  const [warehouseId, setWarehouseId] = useState("");
+  const [expectedDate, setExpectedDate] = useState("");
+  const [notes, setNotes] = useState("");
+  const [items, setItems] = useState<POItemForm[]>([
+  { ...newItem(), key: "item-1" },
+]);
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadData() {
+      setLoading(true);
+      setPageError("");
+
+      const {
+        data: { user },
+        error: authError,
+      } = await supabase.auth.getUser();
+
+      if (authError || !user) {
+        router.replace("/auth/login");
+        return;
+      }
+
+      const { data: member, error: memberError } = await supabase
+        .from("organization_members")
+        .select("organization_id, role")
+        .eq("user_id", user.id)
+        .limit(1)
+        .maybeSingle();
+
+      if (memberError || !member) {
+        setPageError(
+          memberError?.message ?? "ไม่พบข้อมูลร้านอาหารของบัญชีนี้"
+        );
+        setLoading(false);
+        return;
+      }
+
+      const orgId = member.organization_id;
+
+      const [
+        supplierResult,
+        warehouseResult,
+        ingredientResult,
+        unitResult,
+        conversionResult,
+      ] = await Promise.all([
+        supabase
+          .from("suppliers")
+          .select("id, name")
+          .eq("organization_id", orgId)
+          .eq("is_active", true)
+          .order("name"),
+
+        supabase
+          .from("warehouses")
+          .select("id, name")
+          .eq("organization_id", orgId)
+          .eq("is_active", true)
+          .order("name"),
+
+        supabase
+          .from("ingredients")
+          .select("id, name, base_unit_code")
+          .eq("organization_id", orgId)
+          .eq("is_active", true)
+          .order("name"),
+
+        supabase
+          .from("units")
+          .select("code, name_th, symbol, dimension")
+          .order("code"),
+
+        supabase
+          .from("ingredient_unit_conversions")
+          .select("ingredient_id, unit_code, factor_to_base")
+          .eq("organization_id", orgId),
+      ]);
+
+      if (cancelled) return;
+
+      const firstError =
+        supplierResult.error ??
+        warehouseResult.error ??
+        ingredientResult.error ??
+        unitResult.error ??
+        conversionResult.error;
+
+      if (firstError) {
+        setPageError("โหลดข้อมูลไม่สำเร็จ: " + firstError.message);
+        setLoading(false);
+        return;
+      }
+
+      const supplierData = (supplierResult.data ?? []) as Supplier[];
+      const warehouseData = (warehouseResult.data ?? []) as Warehouse[];
+      const ingredientData = (ingredientResult.data ?? []) as Ingredient[];
+      const unitData = (unitResult.data ?? []) as Unit[];
+      const conversionData = (conversionResult.data ?? []) as Conversion[];
+
+      setSuppliers(supplierData);
+      setWarehouses(warehouseData);
+      setIngredients(ingredientData);
+      setUnits(unitData);
+      setConversions(conversionData);
+
+      setSupplierId(supplierData[0]?.id ?? "");
+      setWarehouseId(warehouseData[0]?.id ?? "");
+
+      setLoading(false);
+    }
+
+    loadData();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [router, supabase]);
+
+  const totalAmount = useMemo(() => {
+    return items.reduce((sum, item) => {
+      const qty = Number(item.ordered_qty);
+      const price = Number(item.unit_price);
+
+      if (
+        !Number.isFinite(qty) ||
+        !Number.isFinite(price) ||
+        qty <= 0 ||
+        price < 0
+      ) {
+        return sum;
+      }
+
+      return sum + qty * price;
+    }, 0);
+  }, [items]);
+
+  function getAvailableUnits(ingredientId: string) {
+    const ingredient = ingredients.find(
+      (item) => item.id === ingredientId
+    );
+
+    if (!ingredient) return [];
+
+    const baseUnit = units.find(
+      (unit) => unit.code === ingredient.base_unit_code
+    );
+
+    const configuredCodes = conversions
+      .filter((item) => item.ingredient_id === ingredientId)
+      .map((item) => item.unit_code);
+
+    const allowedCodes = [
+      ingredient.base_unit_code,
+      ...configuredCodes,
+    ];
+
+    return units.filter((unit) => {
+      return (
+        allowedCodes.includes(unit.code) &&
+        unit.dimension === baseUnit?.dimension
+      );
+    });
+  }
+
+  function updateItem(
+    key: string,
+    field: keyof POItemForm,
+    value: string
+  ) {
+    setItems((previous) =>
+      previous.map((item) => {
+        if (item.key !== key) return item;
+
+        const updated = { ...item, [field]: value };
+
+        if (field === "ingredient_id") {
+          const ingredient = ingredients.find(
+            (entry) => entry.id === value
+          );
+
+          updated.purchase_unit_code =
+            ingredient?.base_unit_code ?? "";
+        }
+
+        return updated;
+      })
+    );
+  }
+
+  function addItem() {
+    if (items.length >= 30) {
+      setPageError("ใบสั่งซื้อมีรายการได้สูงสุด 30 รายการ");
+      return;
+    }
+
+    setPageError("");
+    setItems((prev) => [
+  ...prev,
+  { ...newItem(), key: `item-${prev.length + 1}` },
+]);
+  }
+
+  function removeItem(key: string) {
+    if (items.length <= 1) {
+      setPageError("ใบสั่งซื้อต้องมีอย่างน้อย 1 รายการ");
+      return;
+    }
+
+    setPageError("");
+    setItems((previous) =>
+      previous.filter((item) => item.key !== key)
+    );
+  }
+
+  async function saveDraft() {
+    setPageError("");
+
+    if (!supplierId) {
+      setPageError("กรุณาเลือก Supplier");
+      return;
+    }
+
+    if (!warehouseId) {
+      setPageError("กรุณาเลือกคลังสินค้า");
+      return;
+    }
+
+    if (items.length < 1 || items.length > 30) {
+      setPageError("ต้องมีรายการวัตถุดิบ 1 ถึง 30 รายการ");
+      return;
+    }
+
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index];
+
+      if (!item.ingredient_id) {
+        setPageError(`กรุณาเลือกวัตถุดิบในรายการที่ ${index + 1}`);
+        return;
+      }
+
+      if (!item.purchase_unit_code) {
+        setPageError(`กรุณาเลือกหน่วยซื้อในรายการที่ ${index + 1}`);
+        return;
+      }
+
+      const qty = Number(item.ordered_qty);
+      const price = Number(item.unit_price);
+
+      if (!Number.isFinite(qty) || qty <= 0) {
+        setPageError(`จำนวนในรายการที่ ${index + 1} ต้องมากกว่า 0`);
+        return;
+      }
+
+      if (!Number.isFinite(price) || price < 0) {
+        setPageError(`ราคาในรายการที่ ${index + 1} ต้องไม่ติดลบ`);
+        return;
+      }
+    }
+
+    setSaving(true);
+
+    const payload = items.map((item) => ({
+      ingredient_id: item.ingredient_id,
+      purchase_unit_code: item.purchase_unit_code,
+      ordered_qty: Number(item.ordered_qty),
+      unit_price: Number(item.unit_price),
+    }));
+
+    const { data, error } = await supabase.rpc(
+      "create_purchase_order",
+      {
+        p_warehouse_id: warehouseId,
+        p_supplier_id: supplierId,
+        p_expected_delivery_date: expectedDate || null,
+        p_notes: notes.trim() || null,
+        p_items: payload,
+      }
+    );
+
+    setSaving(false);
+
+    if (error) {
+      setPageError("สร้างใบสั่งซื้อไม่สำเร็จ: " + error.message);
+      return;
+    }
+
+    const result = data as {
+      purchase_order_id?: string;
+      po_number?: string;
+    };
+
+    alert(
+      `สร้างใบสั่งซื้อสำเร็จ${result?.po_number ? `: ${result.po_number}` : ""}`
+    );
+
+    router.push("/purchase-orders");
+  }
+
+  if (loading) {
+    return (
+      <main className="p-6">
+        <p>กำลังโหลดข้อมูล...</p>
+      </main>
+    );
+  }
+
+  return (
+    <main className="mx-auto max-w-6xl space-y-6 p-4 md:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">
+            สร้างใบสั่งซื้อ
+          </h1>
+          <p className="mt-1 text-sm text-gray-500">
+            Purchase Order · บันทึกเป็น Draft
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => router.push("/purchase-orders")}
+          className="rounded-lg border px-4 py-2 text-sm hover:bg-gray-50"
+        >
+          กลับหน้ารายการ
+        </button>
+      </div>
+
+      {pageError && (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {pageError}
+        </div>
+      )}
+
+      {(suppliers.length === 0 || warehouses.length === 0) && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          {!suppliers.length && "ยังไม่มี Supplier ที่ใช้งานได้ "}
+          {!warehouses.length && "ยังไม่มีคลังสินค้าที่ใช้งานได้"}
+        </div>
+      )}
+
+      <section className="rounded-xl border bg-white p-4 shadow-sm md:p-6">
+        <h2 className="mb-4 text-lg font-semibold">
+          ข้อมูลใบสั่งซื้อ
+        </h2>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <label className="block">
+            <span className="mb-1 block text-sm font-medium">
+              Supplier *
+            </span>
+            <select
+              value={supplierId}
+              onChange={(event) => setSupplierId(event.target.value)}
+              className="w-full rounded-lg border p-2.5"
+            >
+              <option value="">เลือก Supplier</option>
+              {suppliers.map((supplier) => (
+                <option key={supplier.id} value={supplier.id}>
+                  {supplier.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-sm font-medium">
+              คลังสินค้า *
+            </span>
+            <select
+              value={warehouseId}
+              onChange={(event) => setWarehouseId(event.target.value)}
+              className="w-full rounded-lg border p-2.5"
+            >
+              <option value="">เลือกคลังสินค้า</option>
+              {warehouses.map((warehouse) => (
+                <option key={warehouse.id} value={warehouse.id}>
+                  {warehouse.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-sm font-medium">
+              วันที่คาดว่าจะได้รับ
+            </span>
+            <input
+              type="date"
+              value={expectedDate}
+              onChange={(event) => setExpectedDate(event.target.value)}
+              className="w-full rounded-lg border p-2.5"
+            />
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-sm font-medium">
+              หมายเหตุ
+            </span>
+            <input
+              value={notes}
+              onChange={(event) => setNotes(event.target.value)}
+              placeholder="หมายเหตุเพิ่มเติม"
+              className="w-full rounded-lg border p-2.5"
+            />
+          </label>
+        </div>
+      </section>
+
+      <section className="rounded-xl border bg-white p-4 shadow-sm md:p-6">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold">
+            รายการวัตถุดิบ
+          </h2>
+
+          <button
+            type="button"
+            onClick={addItem}
+            disabled={items.length >= 30}
+            className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-gray-50 disabled:opacity-50"
+          >
+            + เพิ่มรายการ
+          </button>
+        </div>
+
+        <div className="space-y-4">
+          {items.map((item, index) => {
+            const ingredient = ingredients.find(
+              (entry) => entry.id === item.ingredient_id
+            );
+
+            const availableUnits = getAvailableUnits(
+              item.ingredient_id
+            );
+
+            return (
+              <div
+                key={item.key}
+                className="rounded-lg border p-3 md:p-4"
+              >
+                <div className="mb-3 flex items-center justify-between">
+                  <h3 className="font-medium">
+                    รายการที่ {index + 1}
+                  </h3>
+
+                  <button
+                    type="button"
+                    onClick={() => removeItem(item.key)}
+                    className="text-sm text-red-600 hover:underline"
+                  >
+                    ลบรายการ
+                  </button>
+                </div>
+
+                <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
+                  <label className="block lg:col-span-2">
+                    <span className="mb-1 block text-sm">
+                      วัตถุดิบ *
+                    </span>
+                    <select
+                      value={item.ingredient_id}
+                      onChange={(event) =>
+                        updateItem(
+                          item.key,
+                          "ingredient_id",
+                          event.target.value
+                        )
+                      }
+                      className="w-full rounded-lg border p-2.5"
+                    >
+                      <option value="">เลือกวัตถุดิบ</option>
+                      {ingredients.map((ingredientOption) => (
+                        <option
+                          key={ingredientOption.id}
+                          value={ingredientOption.id}
+                        >
+                          {ingredientOption.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    {ingredient && (
+                      <p className="mt-1 text-xs text-gray-500">
+                        หน่วยฐานสต๊อก:{" "}
+                        {unitLabel(ingredient.base_unit_code, units)}
+                      </p>
+                    )}
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-sm">
+                      หน่วยซื้อ *
+                    </span>
+                    <select
+                      value={item.purchase_unit_code}
+                      onChange={(event) =>
+                        updateItem(
+                          item.key,
+                          "purchase_unit_code",
+                          event.target.value
+                        )
+                      }
+                      disabled={!item.ingredient_id}
+                      className="w-full rounded-lg border p-2.5 disabled:bg-gray-100"
+                    >
+                      <option value="">เลือกหน่วย</option>
+                      {availableUnits.map((unit) => (
+                        <option key={unit.code} value={unit.code}>
+                          {unitLabel(unit.code, units)}
+                        </option>
+                      ))}
+                    </select>
+
+                    {ingredient &&
+                      item.purchase_unit_code !==
+                        ingredient.base_unit_code &&
+                      item.purchase_unit_code && (
+                        <p className="mt-1 text-xs text-blue-700">
+                          ตั้งค่า conversion แล้ว
+                        </p>
+                      )}
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-sm">
+                      จำนวนซื้อ *
+                    </span>
+                    <input
+                      type="number"
+                      min="0.001"
+                      step="0.001"
+                      value={item.ordered_qty}
+                      onChange={(event) =>
+                        updateItem(
+                          item.key,
+                          "ordered_qty",
+                          event.target.value
+                        )
+                      }
+                      className="w-full rounded-lg border p-2.5"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-sm">
+                      ราคาต่อหน่วย *
+                    </span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={item.unit_price}
+                      onChange={(event) =>
+                        updateItem(
+                          item.key,
+                          "unit_price",
+                          event.target.value
+                        )
+                      }
+                      className="w-full rounded-lg border p-2.5"
+                    />
+                  </label>
+
+                  <div className="flex items-end lg:col-span-2">
+                    <div className="w-full rounded-lg bg-gray-50 p-3">
+                      <p className="text-xs text-gray-500">
+                        ยอดรายการ
+                      </p>
+                      <p className="text-lg font-semibold">
+                        {(
+                          Number(item.ordered_qty || 0) *
+                          Number(item.unit_price || 0)
+                        ).toLocaleString("th-TH", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}{" "}
+                        บาท
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-white p-4 shadow-sm md:p-6">
+        <div>
+          <p className="text-sm text-gray-500">
+            ยอดรวมใบสั่งซื้อ
+          </p>
+          <p className="text-2xl font-bold">
+            {totalAmount.toLocaleString("th-TH", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}{" "}
+            บาท
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={saveDraft}
+          disabled={
+            saving ||
+            suppliers.length === 0 ||
+            warehouses.length === 0
+          }
+          className="rounded-lg bg-blue-600 px-6 py-3 font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {saving ? "กำลังบันทึก..." : "บันทึก Draft"}
+        </button>
+      </section>
+    </main>
+  );
+}
