@@ -111,6 +111,14 @@ type PurchaseOrderItem = {
   unit_price: number;
 };
 
+type PurchaseOrderReceiptInput = {
+  purchase_qty: string;
+  lot_code: string;
+  manufacture_date: string;
+  expiry_date: string;
+};
+
+
 type ReceivingMode = "normal" | "purchase_order";
 // ==================================================
 // CONSTANTS
@@ -221,6 +229,11 @@ const [selectedPurchaseOrderId, setSelectedPurchaseOrderId] =
 
 const [purchaseOrderItems, setPurchaseOrderItems] =
   useState<PurchaseOrderItem[]>([]);
+
+const [poReceiptInputs, setPoReceiptInputs] = useState<
+  Record<string, PurchaseOrderReceiptInput>
+>({});
+
 
 const [loadingPurchaseOrder, setLoadingPurchaseOrder] =
   useState(false);
@@ -516,6 +529,7 @@ useEffect(() => {
   async function handlePurchaseOrderChange(poId: string) {
     setSelectedPurchaseOrderId(poId);
     setPurchaseOrderItems([]);
+    setPoReceiptInputs({});
     setError("");
 
     if (!poId) {
@@ -545,7 +559,6 @@ useEffect(() => {
         )
         .eq("organization_id", organizationId)
         .eq("purchase_order_id", poId)
-        .order("created_at", { ascending: true });
 
       if (queryError) {
         throw new Error(queryError.message);
@@ -562,6 +575,19 @@ useEffect(() => {
       );
 
       setPurchaseOrderItems(outstandingItems);
+      setPoReceiptInputs(
+  Object.fromEntries(
+    outstandingItems.map((item) => [
+      item.id,
+      {
+        purchase_qty: "",
+        lot_code: "",
+        manufacture_date: "",
+        expiry_date: "",
+      },
+    ])
+  )
+);
 
       if (outstandingItems.length === 0) {
         setMessage("ใบสั่งซื้อนี้รับสินค้าครบแล้ว");
@@ -738,6 +764,7 @@ useEffect(() => {
   // SAVE RECEIPT
   // ==================================================
 
+  
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
@@ -759,62 +786,144 @@ useEffect(() => {
       return;
     }
 
-    if (lines.length === 0 || lines.length > 30) {
-      setError("จำนวนรายการไม่ถูกต้อง");
-      return;
+    // ================================================
+    // VALIDATE NORMAL RECEIVING
+    // ================================================
+
+    if (receivingMode === "normal") {
+      if (lines.length === 0 || lines.length > 30) {
+        setError("จำนวนรายการไม่ถูกต้อง");
+        return;
+      }
+
+      for (let index = 0; index < lines.length; index++) {
+        const line = lines[index];
+
+        if (
+          !line.ingredient_id ||
+          !line.purchase_unit_code ||
+          !line.purchase_qty ||
+          !line.total_cost ||
+          !line.lot_code.trim() ||
+          !line.expiry_date
+        ) {
+          setError(
+            `กรุณากรอกข้อมูลรายการที่ ${index + 1} ให้ครบ`
+          );
+          return;
+        }
+
+        const qty = Number(line.purchase_qty);
+        const cost = Number(line.total_cost);
+        const estimate = getLineEstimate(line);
+
+        if (
+          !Number.isFinite(qty) ||
+          qty <= 0 ||
+          !Number.isFinite(cost) ||
+          cost < 0 ||
+          !estimate
+        ) {
+          setError(
+            `จำนวนหรือราคาของรายการที่ ${index + 1} ไม่ถูกต้อง`
+          );
+          return;
+        }
+
+        const today = new Date().toLocaleDateString("en-CA");
+
+        if (line.expiry_date < today) {
+          setError(
+            `วันหมดอายุของรายการที่ ${index + 1} อยู่ในอดีต`
+          );
+          return;
+        }
+
+        if (
+          line.manufacture_date &&
+          line.manufacture_date > line.expiry_date
+        ) {
+          setError(
+            `วันผลิตของรายการที่ ${index + 1} ต้องไม่เกินวันหมดอายุ`
+          );
+          return;
+        }
+      }
     }
 
-    for (let index = 0; index < lines.length; index++) {
-      const line = lines[index];
+    // ================================================
+    // VALIDATE PURCHASE ORDER RECEIVING
+    // ================================================
 
-      if (
-        !line.ingredient_id ||
-        !line.purchase_unit_code ||
-        !line.purchase_qty ||
-        !line.total_cost ||
-        !line.lot_code.trim() ||
-        !line.expiry_date
-      ) {
-        setError(
-          `กรุณากรอกข้อมูลรายการที่ ${index + 1} ให้ครบ`
-        );
-        return;
-      }
-
-      const qty = Number(line.purchase_qty);
-      const cost = Number(line.total_cost);
-      const estimate = getLineEstimate(line);
-
-      if (
-        !Number.isFinite(qty) ||
-        qty <= 0 ||
-        !Number.isFinite(cost) ||
-        cost < 0 ||
-        !estimate
-      ) {
-        setError(
-          `จำนวนหรือราคาของรายการที่ ${index + 1} ไม่ถูกต้อง`
-        );
-        return;
-      }
-
-      const today = new Date().toLocaleDateString("en-CA");
-
-      if (line.expiry_date < today) {
-        setError(
-          `วันหมดอายุของรายการที่ ${index + 1} อยู่ในอดีต`
-        );
+    if (receivingMode === "purchase_order") {
+      if (!selectedPurchaseOrderId) {
+        setError("กรุณาเลือก Purchase Order");
         return;
       }
 
       if (
-        line.manufacture_date &&
-        line.manufacture_date > line.expiry_date
+        purchaseOrderItems.length === 0 ||
+        purchaseOrderItems.length > 30
       ) {
-        setError(
-          `วันผลิตของรายการที่ ${index + 1} ต้องไม่เกินวันหมดอายุ`
-        );
+        setError("ไม่มีรายการ PO ที่ยังรับสินค้าได้");
         return;
+      }
+
+      for (const item of purchaseOrderItems) {
+        const input = poReceiptInputs[item.id];
+
+        if (!input || !input.purchase_qty) {
+          setError("กรุณากรอกจำนวนรับสินค้าทุกรายการ");
+          return;
+        }
+
+        const purchaseQty = Number(input.purchase_qty);
+        const conversionFactor = Number(item.conversion_factor);
+
+        if (
+          !Number.isFinite(purchaseQty) ||
+          purchaseQty <= 0 ||
+          !Number.isFinite(conversionFactor) ||
+          conversionFactor <= 0
+        ) {
+          setError("จำนวนรับหรือ Conversion Factor ไม่ถูกต้อง");
+          return;
+        }
+
+        const outstandingBase =
+          Number(item.ordered_qty_base) -
+          Number(item.received_qty_base);
+
+        const receivingBase = purchaseQty * conversionFactor;
+
+        if (receivingBase > outstandingBase + 0.000001) {
+          setError(
+            `รายการ ${getIngredientName(item.ingredient_id)} รับเกินยอดค้าง`
+          );
+          return;
+        }
+
+        if (!input.lot_code.trim() || !input.expiry_date) {
+          setError(
+            `กรุณากรอก Lot และวันหมดอายุของ ${getIngredientName(item.ingredient_id)}`
+          );
+          return;
+        }
+
+        const today = new Date().toLocaleDateString("en-CA");
+
+        if (input.expiry_date < today) {
+          setError("วันหมดอายุของสินค้าอยู่ในอดีต");
+          return;
+        }
+
+        if (
+          input.manufacture_date &&
+          input.manufacture_date > input.expiry_date
+        ) {
+          setError("วันผลิตต้องไม่เกินวันหมดอายุ");
+          return;
+        }
       }
     }
 
@@ -823,58 +932,118 @@ useEffect(() => {
     try {
       const requestKey = crypto.randomUUID();
 
-      const payload = lines.map((line) => ({
-        ingredient_id: line.ingredient_id,
-        purchase_unit_code: line.purchase_unit_code,
-        purchase_qty: Number(line.purchase_qty),
-        total_cost: Number(line.total_cost),
-        lot_code: line.lot_code.trim(),
-        manufacture_date: line.manufacture_date || null,
-        expiry_date: line.expiry_date,
-      }));
+      // ================================================
+      // PURCHASE ORDER RPC
+      // ================================================
 
-      const { data, error: rpcError } = await supabase.rpc(
-        "receive_stock",
-        {
-          p_warehouse_id: warehouseId,
-          p_supplier_id: supplierId || null,
-          p_supplier_invoice_no: invoiceNo.trim() || null,
-          p_notes: receiptNotes.trim() || null,
-          p_idempotency_key: requestKey,
-          p_items: payload,
+      if (receivingMode === "purchase_order") {
+        const poPayload = purchaseOrderItems
+          .filter((item) => {
+            const input = poReceiptInputs[item.id];
+            return input && Number(input.purchase_qty) > 0;
+          })
+          .map((item) => {
+            const input = poReceiptInputs[item.id];
+
+            return {
+              purchase_order_item_id: item.id,
+              purchase_qty: Number(input.purchase_qty),
+              lot_code: input.lot_code.trim(),
+              manufacture_date: input.manufacture_date || null,
+              expiry_date: input.expiry_date,
+            };
+          });
+
+        if (poPayload.length === 0) {
+          throw new Error("กรุณาระบุจำนวนสินค้าที่ต้องการรับ");
         }
-      );
 
-      if (rpcError) {
-        throw new Error(rpcError.message);
+        const { data, error: rpcError } = await supabase.rpc(
+          "receive_purchase_order_stock",
+          {
+            p_purchase_order_id: selectedPurchaseOrderId,
+            p_supplier_invoice_no: invoiceNo.trim() || null,
+            p_notes: receiptNotes.trim() || null,
+            p_idempotency_key: requestKey,
+            p_items: poPayload,
+          }
+        );
+
+        if (rpcError) {
+          throw new Error(rpcError.message);
+        }
+
+        const result = data as unknown as Partial<SaveResult>;
+
+        setMessage(
+          `รับสินค้าจาก PO เรียบร้อยแล้ว${
+            result.receipt_number
+              ? ` เลขที่ใบรับ ${result.receipt_number}`
+              : ""
+          }`
+        );
+
+        setInvoiceNo("");
+        setReceiptNotes("");
+        setSelectedPurchaseOrderId("");
+        setPurchaseOrderItems([]);
+        setPoReceiptInputs({});
+      } else {
+        // ================================================
+        // NORMAL RECEIVING RPC (KEEP EXISTING FLOW)
+        // ================================================
+
+        const payload = lines.map((line) => ({
+          ingredient_id: line.ingredient_id,
+          purchase_unit_code: line.purchase_unit_code,
+          purchase_qty: Number(line.purchase_qty),
+          total_cost: Number(line.total_cost),
+          lot_code: line.lot_code.trim(),
+          manufacture_date: line.manufacture_date || null,
+          expiry_date: line.expiry_date,
+        }));
+
+        const { data, error: rpcError } = await supabase.rpc(
+          "receive_stock",
+          {
+            p_warehouse_id: warehouseId,
+            p_supplier_id: supplierId || null,
+            p_supplier_invoice_no: invoiceNo.trim() || null,
+            p_notes: receiptNotes.trim() || null,
+            p_idempotency_key: requestKey,
+            p_items: payload,
+          }
+        );
+
+        if (rpcError) {
+          throw new Error(rpcError.message);
+        }
+
+        const result = data as unknown as SaveResult;
+
+        setMessage(
+          `รับสินค้าเรียบร้อย! เลขที่ใบรับ ${result.receipt_number} ` +
+          `จำนวน ${result.items_count} รายการ`
+        );
+
+        setInvoiceNo("");
+        setSupplierId("");
+        setReceiptNotes("");
+
+        setLines([
+          makeEmptyLine(
+            "line-reset",
+            ingredients[0]?.id ?? "",
+            ingredients[0]?.base_unit_code ?? ""
+          ),
+        ]);
       }
 
-      const result = data as unknown as SaveResult;
-
-      setMessage(
-        `รับสินค้าเรียบร้อย! เลขที่ใบรับ ${result.receipt_number} ` +
-        `จำนวน ${result.items_count} รายการ`
-      );
-
-      // Reset form after successful receiving
-      setInvoiceNo("");
-      setSupplierId("");
-      setReceiptNotes("");
-
-      setLines([
-        makeEmptyLine(
-          "line-reset",
-          ingredients[0]?.id ?? "",
-          ingredients[0]?.base_unit_code ?? ""
-        ),
-      ]);
-
       await refreshInventory(organizationId);
-
     } catch (err) {
       setError(
         err instanceof Error
-          ? "รับสินค้าไม่สำเร็จ: " + err.message
+          ? `รับสินค้าไม่สำเร็จ: ${err.message}`
           : "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ"
       );
     } finally {
@@ -1187,8 +1356,178 @@ useEffect(() => {
             </div>
           </section>
 
-          {/* RECEIPT ITEMS */}
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+
+{/* PURCHASE ORDER RECEIVING ITEMS */}
+{receivingMode === "purchase_order" && (
+  <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    <div className="mb-5">
+      <h2 className="text-lg font-semibold text-slate-900">
+        2. รายการสินค้าจากใบสั่งซื้อ
+      </h2>
+      <p className="mt-1 text-sm text-slate-500">
+        กรอกเฉพาะสินค้าที่รับเข้าจริงในรอบนี้
+      </p>
+    </div>
+
+    {!selectedPurchaseOrderId && (
+      <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+        กรุณาเลือกใบสั่งซื้อก่อน
+      </p>
+    )}
+
+    {loadingPurchaseOrder && (
+      <p className="text-sm text-slate-500">
+        กำลังโหลดรายการสินค้า...
+      </p>
+    )}
+
+    {selectedPurchaseOrderId &&
+      !loadingPurchaseOrder &&
+      purchaseOrderItems.length === 0 && (
+        <p className="rounded-lg bg-green-50 p-3 text-sm text-green-700">
+          ไม่มีรายการสินค้าค้างรับในใบสั่งซื้อนี้
+        </p>
+      )}
+
+    <div className="space-y-5">
+      {purchaseOrderItems.map((item, index) => {
+        const ingredient = ingredients.find(
+          (i) => i.id === item.ingredient_id
+        );
+
+        const remainingBase =
+          Number(item.ordered_qty_base) -
+          Number(item.received_qty_base);
+
+        const remainingPurchase =
+          remainingBase / Number(item.conversion_factor);
+
+        const input = poReceiptInputs[item.id] ?? {
+          purchase_qty: "",
+          lot_code: "",
+          manufacture_date: "",
+          expiry_date: "",
+        };
+
+        return (
+          <div
+            key={item.id}
+            className="rounded-xl border border-slate-200 bg-[#FAFBFD] p-4"
+          >
+            <div className="mb-3">
+              <h3 className="font-semibold text-slate-900">
+                {index + 1}. {ingredient?.name ?? "ไม่พบชื่อวัตถุดิบ"}
+              </h3>
+
+              <p className="mt-1 text-sm text-slate-600">
+                จำนวนสั่ง: {item.ordered_qty} {item.purchase_unit_code}
+              </p>
+
+              <p className="text-sm text-slate-600">
+                รับแล้ว: {item.received_qty_base} หน่วยฐาน
+              </p>
+
+              <p className="font-medium text-blue-700">
+                ค้างรับ: {remainingPurchase.toFixed(3)}{" "}
+                {item.purchase_unit_code}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  จำนวนรับครั้งนี้
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max={remainingPurchase}
+                  step="0.001"
+                  value={input.purchase_qty}
+                  onChange={(e) =>
+                    setPoReceiptInputs((prev) => ({
+                      ...prev,
+                      [item.id]: {
+                        ...input,
+                        purchase_qty: e.target.value,
+                      },
+                    }))
+                  }
+                  placeholder="กรอกจำนวนรับ"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  Lot Number
+                </label>
+                <input
+                  value={input.lot_code}
+                  onChange={(e) =>
+                    setPoReceiptInputs((prev) => ({
+                      ...prev,
+                      [item.id]: {
+                        ...input,
+                        lot_code: e.target.value,
+                      },
+                    }))
+                  }
+                  placeholder="รหัสล็อตสินค้า"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  วันผลิต
+                </label>
+                <input
+                  type="date"
+                  value={input.manufacture_date}
+                  onChange={(e) =>
+                    setPoReceiptInputs((prev) => ({
+                      ...prev,
+                      [item.id]: {
+                        ...input,
+                        manufacture_date: e.target.value,
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  วันหมดอายุ
+                </label>
+                <input
+                  type="date"
+                  value={input.expiry_date}
+                  onChange={(e) =>
+                    setPoReceiptInputs((prev) => ({
+                      ...prev,
+                      [item.id]: {
+                        ...input,
+                        expiry_date: e.target.value,
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                />
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  </section>
+)}
+
+{receivingMode === "normal" && (
+  <>
+    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
               <div>
                 <h2 className="text-lg font-semibold text-slate-900">
@@ -1488,9 +1827,10 @@ useEffect(() => {
                   : "ยืนยันรับสินค้าเข้าคลัง"}
               </button>
             </div>
-          </section>
-        </form>
-
+              </section>
+  </>
+)}
+</form>
         {/* CURRENT BALANCES */}
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="text-lg font-semibold text-slate-900">
