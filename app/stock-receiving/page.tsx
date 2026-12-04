@@ -84,6 +84,34 @@ type SaveResult = {
   duplicate: boolean;
 };
 
+type PurchaseOrder = {
+  id: string;
+  po_number: string;
+  supplier_id: string;
+  warehouse_id: string;
+  status:
+    | "draft"
+    | "submitted"
+    | "approved"
+    | "partially_received"
+    | "received"
+    | "cancelled";
+  expected_delivery_date: string | null;
+};
+
+type PurchaseOrderItem = {
+  id: string;
+  purchase_order_id: string;
+  ingredient_id: string;
+  purchase_unit_code: string;
+  ordered_qty: number;
+  conversion_factor: number;
+  ordered_qty_base: number;
+  received_qty_base: number;
+  unit_price: number;
+};
+
+type ReceivingMode = "normal" | "purchase_order";
 // ==================================================
 // CONSTANTS
 // ==================================================
@@ -181,6 +209,21 @@ export default function StockReceivingPage() {
   const [supplierId, setSupplierId] = useState("");
   const [invoiceNo, setInvoiceNo] = useState("");
   const [receiptNotes, setReceiptNotes] = useState("");
+  // Purchase Order Receiving
+const [receivingMode, setReceivingMode] =
+  useState<ReceivingMode>("normal");
+
+const [purchaseOrders, setPurchaseOrders] =
+  useState<PurchaseOrder[]>([]);
+
+const [selectedPurchaseOrderId, setSelectedPurchaseOrderId] =
+  useState("");
+
+const [purchaseOrderItems, setPurchaseOrderItems] =
+  useState<PurchaseOrderItem[]>([]);
+
+const [loadingPurchaseOrder, setLoadingPurchaseOrder] =
+  useState(false);
 
   // Form items: one receipt can contain multiple lots
   const [lines, setLines] = useState<ReceiptLine[]>([
@@ -247,6 +290,41 @@ export default function StockReceivingPage() {
   // ==================================================
   // INITIALIZE
   // ==================================================
+useEffect(() => {
+  if (!organizationId) return;
+
+  let cancelled = false;
+
+  async function loadOpenPurchaseOrders() {
+    setLoadingPurchaseOrder(true);
+
+    const { data, error } = await supabase
+      .from("purchase_orders")
+      .select(
+        "id, po_number, supplier_id, warehouse_id, status, expected_delivery_date"
+      )
+      .eq("organization_id", organizationId)
+      .in("status", ["approved", "partially_received"])
+      .order("created_at", { ascending: false });
+
+    if (cancelled) return;
+
+    if (error) {
+      setError("โหลดใบสั่งซื้อไม่สำเร็จ: " + error.message);
+      setPurchaseOrders([]);
+    } else {
+      setPurchaseOrders((data ?? []) as PurchaseOrder[]);
+    }
+
+    setLoadingPurchaseOrder(false);
+  }
+
+  void loadOpenPurchaseOrders();
+
+  return () => {
+    cancelled = true;
+  };
+}, [organizationId, supabase]);
 
   useEffect(() => {
     let cancelled = false;
@@ -394,6 +472,110 @@ export default function StockReceivingPage() {
       cancelled = true;
     };
   }, [supabase, router, refreshInventory]);
+
+
+  // ==================================================
+  // LOAD PURCHASE ORDERS AVAILABLE FOR RECEIVING
+  // ==================================================
+
+  useEffect(() => {
+    if (!organizationId) return;
+
+    let cancelled = false;
+
+    async function loadPurchaseOrders() {
+      const { data, error: queryError } = await supabase
+        .from("purchase_orders")
+        .select(
+          "id, po_number, supplier_id, warehouse_id, status, expected_delivery_date"
+        )
+        .eq("organization_id", organizationId)
+        .in("status", ["approved", "partially_received"])
+        .order("created_at", { ascending: false });
+
+      if (cancelled) return;
+
+      if (queryError) {
+        setError(
+          "โหลดใบสั่งซื้อไม่สำเร็จ: " + queryError.message
+        );
+        return;
+      }
+
+      setPurchaseOrders((data ?? []) as PurchaseOrder[]);
+    }
+
+    void loadPurchaseOrders();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [organizationId, supabase]);
+
+
+  async function handlePurchaseOrderChange(poId: string) {
+    setSelectedPurchaseOrderId(poId);
+    setPurchaseOrderItems([]);
+    setError("");
+
+    if (!poId) {
+      return;
+    }
+
+    const selectedPO = purchaseOrders.find(
+      (po) => po.id === poId
+    );
+
+    if (!selectedPO) {
+      setError("ไม่พบใบสั่งซื้อที่เลือก");
+      return;
+    }
+
+    // ใช้ Supplier และ Warehouse ตามใบสั่งซื้อ
+    setSupplierId(selectedPO.supplier_id);
+    setWarehouseId(selectedPO.warehouse_id);
+
+    setLoadingPurchaseOrder(true);
+
+    try {
+      const { data, error: queryError } = await supabase
+        .from("purchase_order_items")
+        .select(
+          "id, purchase_order_id, ingredient_id, purchase_unit_code, ordered_qty, conversion_factor, ordered_qty_base, received_qty_base, unit_price"
+        )
+        .eq("organization_id", organizationId)
+        .eq("purchase_order_id", poId)
+        .order("created_at", { ascending: true });
+
+      if (queryError) {
+        throw new Error(queryError.message);
+      }
+
+      const items = (data ?? []) as PurchaseOrderItem[];
+
+      // แสดงเฉพาะรายการที่ยังมีจำนวนค้างรับ
+      const outstandingItems = items.filter(
+        (item) =>
+          Number(item.ordered_qty_base) -
+            Number(item.received_qty_base) >
+          0
+      );
+
+      setPurchaseOrderItems(outstandingItems);
+
+      if (outstandingItems.length === 0) {
+        setMessage("ใบสั่งซื้อนี้รับสินค้าครบแล้ว");
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "โหลดรายการใบสั่งซื้อไม่สำเร็จ"
+      );
+    } finally {
+      setLoadingPurchaseOrder(false);
+    }
+  }
 
   // ==================================================
   // REALTIME
@@ -846,6 +1028,83 @@ export default function StockReceivingPage() {
                 เลือกคลังและระบุข้อมูลเอกสารการซื้อ
               </p>
             </div>
+
+  {/* RECEIVING MODE */}
+  <div className="mb-5 rounded-lg border border-blue-200 bg-blue-50 p-4">
+    <label className="mb-2 block text-sm font-semibold text-slate-800">
+      รูปแบบการรับสินค้า
+    </label>
+
+    <select
+      value={receivingMode}
+      onChange={(e) => {
+        const mode = e.target.value as ReceivingMode;
+        setReceivingMode(mode);
+
+        if (mode === "normal") {
+          setSelectedPurchaseOrderId("");
+          setPurchaseOrderItems([]);
+        }
+      }}
+      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+    >
+      <option value="normal">
+        รับสต๊อกทั่วไป
+      </option>
+      <option value="purchase_order">
+        รับสินค้าจากใบสั่งซื้อ (PO)
+      </option>
+    </select>
+
+    {receivingMode === "purchase_order" && (
+      <div className="mt-4">
+        <label className="mb-2 block text-sm font-medium text-slate-700">
+          เลือกใบสั่งซื้อที่ต้องการรับ
+        </label>
+
+        <select
+          value={selectedPurchaseOrderId}
+          onChange={(e) =>
+            void handlePurchaseOrderChange(e.target.value)
+          }
+          disabled={loadingPurchaseOrder}
+          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 disabled:opacity-60"
+        >
+          <option value="">
+            -- เลือกใบสั่งซื้อ --
+          </option>
+
+          {purchaseOrders.map((po) => (
+            <option key={po.id} value={po.id}>
+              {po.po_number} — {po.status}
+            </option>
+          ))}
+        </select>
+
+        {loadingPurchaseOrder && (
+          <p className="mt-2 text-sm text-blue-700">
+            กำลังโหลดรายการสินค้า...
+          </p>
+        )}
+
+        {!loadingPurchaseOrder &&
+          purchaseOrders.length === 0 && (
+            <p className="mt-2 text-sm text-amber-700">
+              ไม่มีใบสั่งซื้อที่อนุมัติแล้วหรือยังรับไม่ครบ
+            </p>
+          )}
+
+        {!loadingPurchaseOrder &&
+          selectedPurchaseOrderId &&
+          purchaseOrderItems.length > 0 && (
+            <p className="mt-2 text-sm text-green-700">
+              พบรายการสินค้าค้างรับ {purchaseOrderItems.length} รายการ
+            </p>
+          )}
+      </div>
+    )}
+  </div>
+
 
             {warehouses.length === 0 && (
               <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
