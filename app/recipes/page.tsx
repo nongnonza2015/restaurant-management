@@ -73,7 +73,7 @@ export default function RecipesPage() {
       setError(
         err instanceof Error
           ? err.message
-          : "เนเธกเนเธชเธฒเธกเธฒเธฃเธ–เนเธซเธฅเธ”เธเนเธญเธกเธนเธฅเธชเธนเธ•เธฃเธญเธฒเธซเธฒเธฃเนเธ”เน"
+          : "ไม่สามารถโหลดข้อมูลสูตรอาหารได้"
       );
     } finally {
       setLoading(false);
@@ -95,7 +95,7 @@ export default function RecipesPage() {
       if (cancelled) return;
 
       if (authError || !user) {
-        setError("เธเธฃเธธเธ“เธฒเน€เธเนเธฒเธชเธนเนเธฃเธฐเธเธเธเนเธญเธเนเธเนเธเธฒเธ");
+        setError("กรุณาเข้าสู่ระบบก่อนใช้งาน");
         setLoading(false);
         return;
       }
@@ -110,7 +110,7 @@ export default function RecipesPage() {
       if (cancelled) return;
 
       if (memberError || !member) {
-        setError(memberError?.message ?? "เนเธกเนเธเธเธเนเธญเธกเธนเธฅเธฃเนเธฒเธเธญเธฒเธซเธฒเธฃ");
+        setError(memberError?.message ?? "ไม่พบข้อมูลร้านอาหาร");
         setLoading(false);
         return;
       }
@@ -147,10 +147,10 @@ export default function RecipesPage() {
         <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <h1 className="text-2xl font-bold text-slate-900">
-              เธชเธนเธ•เธฃเธญเธฒเธซเธฒเธฃ (Recipes)
+              สูตรอาหาร (Recipes)
             </h1>
             <p className="mt-1 text-sm text-slate-500">
-              เธเธฑเธ”เธเธฒเธฃเธชเธนเธ•เธฃเธญเธฒเธซเธฒเธฃเนเธฅเธฐเธฃเธฒเธขเธเธฒเธฃเธงเธฑเธ•เธ–เธธเธ”เธดเธเธชเธณเธซเธฃเธฑเธเธเธณเธเธงเธ“เธ•เนเธเธ—เธธเธ
+              จัดการสูตรอาหารและรายการวัตถุดิบสำหรับคำนวณต้นทุน
             </p>
           </div>
 
@@ -158,7 +158,7 @@ export default function RecipesPage() {
             href="/recipes/new"
             className="inline-flex items-center justify-center rounded-lg bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700"
           >
-            + เธชเธฃเนเธฒเธเธชเธนเธ•เธฃเธญเธฒเธซเธฒเธฃ
+            + สร้างสูตรอาหาร
           </Link>
         </header>
 
@@ -171,7 +171,7 @@ export default function RecipesPage() {
                 onClick={() => void loadRecipes(organizationId)}
                 className="ml-3 font-semibold underline"
               >
-                เธฅเธญเธเธญเธตเธเธเธฃเธฑเนเธ
+                ลองอีกครั้ง
               </button>
             )}
           </div>
@@ -179,21 +179,21 @@ export default function RecipesPage() {
 
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">เธชเธนเธ•เธฃเธญเธฒเธซเธฒเธฃเธ—เธฑเนเธเธซเธกเธ”</p>
+            <p className="text-sm text-slate-500">สูตรอาหารทั้งหมด</p>
             <p className="mt-2 text-3xl font-bold text-slate-900">
               {recipes.length}
             </p>
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">เธชเธนเธ•เธฃเธ—เธตเนเน€เธเธดเธ”เนเธเนเธเธฒเธ</p>
+            <p className="text-sm text-slate-500">สูตรที่เปิดใช้งาน</p>
             <p className="mt-2 text-3xl font-bold text-green-600">
               {activeCount}
             </p>
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">เธชเธนเธ•เธฃเธ—เธตเนเธเธดเธ”เนเธเนเธเธฒเธ</p>
+            <p className="text-sm text-slate-500">สูตรที่ปิดใช้งาน</p>
             <p className="mt-2 text-3xl font-bold text-slate-500">
               {inactiveCount}
             </p>
@@ -204,10 +204,10 @@ export default function RecipesPage() {
           <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div>
               <h2 className="text-lg font-semibold text-slate-900">
-                เธฃเธฒเธขเธเธฒเธฃเธชเธนเธ•เธฃเธญเธฒเธซเธฒเธฃ
+                รายการสูตรอาหาร
               </h2>
               <p className="mt-1 text-sm text-slate-500">
-                เนเธชเธ”เธเธชเธนเธ•เธฃเธญเธฒเธซเธฒเธฃเธเธญเธเธฃเนเธฒเธเธ—เธตเนเน€เธเนเธฒเธชเธนเนเธฃเธฐเธเธ
+                แสดงสูตรอาหารของร้านที่เข้าสู่ระบบ
               </p>
             </div>
 
@@ -215,26 +215,26 @@ export default function RecipesPage() {
               type="text"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="เธเนเธเธซเธฒเธเธทเนเธญเธชเธนเธ•เธฃ / เธฃเธซเธฑเธช / เธซเธกเธงเธ”เธซเธกเธนเน"
+              placeholder="ค้นหาชื่อสูตร / รหัส / หมวดหมู่"
               className="w-full rounded-lg border border-slate-300 px-4 py-2 text-sm outline-none focus:border-blue-500 sm:max-w-sm"
             />
           </div>
 
           {loading ? (
             <div className="py-12 text-center text-sm text-slate-500">
-              เธเธณเธฅเธฑเธเนเธซเธฅเธ”เธเนเธญเธกเธนเธฅเธชเธนเธ•เธฃเธญเธฒเธซเธฒเธฃ...
+              กำลังโหลดข้อมูลสูตรอาหาร...
             </div>
           ) : filteredRecipes.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-300 px-4 py-12 text-center">
               <p className="font-medium text-slate-700">
                 {recipes.length === 0
-                  ? "เธขเธฑเธเนเธกเนเธกเธตเธชเธนเธ•เธฃเธญเธฒเธซเธฒเธฃเนเธเธฃเธฐเธเธ"
-                  : "เนเธกเนเธเธเธชเธนเธ•เธฃเธญเธฒเธซเธฒเธฃเธ—เธตเนเธเนเธเธซเธฒ"}
+                  ? "ยังไม่มีสูตรอาหารในระบบ"
+                  : "ไม่พบสูตรอาหารที่ค้นหา"}
               </p>
               <p className="mt-2 text-sm text-slate-500">
                 {recipes.length === 0
-                  ? "เน€เธฃเธดเนเธกเธ•เนเธเธ”เนเธงเธขเธเธฒเธฃเธชเธฃเนเธฒเธเธชเธนเธ•เธฃเธญเธฒเธซเธฒเธฃเธฃเธฒเธขเธเธฒเธฃเนเธฃเธ"
-                  : "เธฅเธญเธเน€เธเธฅเธตเนเธขเธเธเธณเธเนเธเธซเธฒ"}
+                  ? "เริ่มต้นด้วยการสร้างสูตรอาหารรายการแรก"
+                  : "ลองเปลี่ยนคำค้นหา"}
               </p>
             </div>
           ) : (
@@ -242,17 +242,17 @@ export default function RecipesPage() {
               <table className="w-full min-w-[700px] text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                    <th className="px-4 py-3 font-medium">เธเธทเนเธญเธชเธนเธ•เธฃเธญเธฒเธซเธฒเธฃ</th>
-                    <th className="px-4 py-3 font-medium">เธฃเธซเธฑเธชเธชเธนเธ•เธฃ</th>
-                    <th className="px-4 py-3 font-medium">เธซเธกเธงเธ”เธซเธกเธนเน</th>
+                    <th className="px-4 py-3 font-medium">ชื่อสูตรอาหาร</th>
+                    <th className="px-4 py-3 font-medium">รหัสสูตร</th>
+                    <th className="px-4 py-3 font-medium">หมวดหมู่</th>
                     <th className="px-4 py-3 text-center font-medium">
-                      เธงเธฑเธ•เธ–เธธเธ”เธดเธ
+                      วัตถุดิบ
                     </th>
                     <th className="px-4 py-3 text-center font-medium">
-                      เธเธฅเธดเธ•เนเธ”เน
+                      ผลิตได้
                     </th>
                     <th className="px-4 py-3 text-center font-medium">
-                      เธชเธ–เธฒเธเธฐ
+                      สถานะ
                     </th>
                   </tr>
                 </thead>
@@ -283,11 +283,11 @@ export default function RecipesPage() {
                       </td>
 
                       <td className="px-4 py-4 text-center text-slate-700">
-                        {recipe.item_count} เธฃเธฒเธขเธเธฒเธฃ
+                        {recipe.item_count} รายการ
                       </td>
 
                       <td className="px-4 py-4 text-center text-slate-700">
-                        {recipe.yield_servings} เธซเธเนเธงเธข
+                        {recipe.yield_servings} หน่วย
                       </td>
 
                       <td className="px-4 py-4 text-center">
@@ -299,7 +299,7 @@ export default function RecipesPage() {
                               : "bg-slate-100 text-slate-600")
                           }
                         >
-                          {recipe.is_active ? "เน€เธเธดเธ”เนเธเนเธเธฒเธ" : "เธเธดเธ”เนเธเนเธเธฒเธ"}
+                          {recipe.is_active ? "เปิดใช้งาน" : "ปิดใช้งาน"}
                         </span>
                       </td>
                     </tr>
