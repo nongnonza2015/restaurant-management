@@ -839,6 +839,13 @@ useEffect(() => {
           return;
         }
 
+        if (line.manufacture_date && line.manufacture_date > today) {
+          setError(
+            `วันผลิตของรายการที่ ${index + 1} อยู่ในอนาคต (ถ้าไม่ทราบ เว้นว่างไว้ได้)`
+          );
+          return;
+        }
+
         if (
           line.manufacture_date &&
           line.manufacture_date > line.expiry_date
@@ -1794,22 +1801,41 @@ useEffect(() => {
               })}
             </div>
           </section>
+  </>
+)}
 
-          {/* SUBMIT */}
+          {/* SUBMIT (shown in both normal and purchase_order modes) */}
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div>
-                <p className="text-sm text-slate-500">
-                  จำนวน {lines.length} รายการ
-                </p>
+                {receivingMode === "normal" ? (
+                  <>
+                    <p className="text-sm text-slate-500">
+                      จำนวน {lines.length} รายการ
+                    </p>
 
-                <p className="mt-1 text-xl font-bold text-slate-900">
-                  รวม {formatCurrency(estimatedTotalCost)}
-                </p>
+                    <p className="mt-1 text-xl font-bold text-slate-900">
+                      รวม {formatCurrency(estimatedTotalCost)}
+                    </p>
 
-                <p className="mt-1 text-xs text-slate-500">
-                  ยอดนี้เป็นราคาซื้อรวมตามที่กรอกก่อนยืนยันรับสินค้า
-                </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      ยอดนี้เป็นราคาซื้อรวมตามที่กรอกก่อนยืนยันรับสินค้า
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-sm text-slate-500">
+                    {selectedPurchaseOrderId
+                      ? `รายการตาม PO ${purchaseOrderItems.length} รายการ`
+                      : "กรุณาเลือก Purchase Order ก่อนยืนยัน"}
+                  </p>
+                )}
+
+                {!canManage && (
+                  <p className="mt-2 text-xs font-medium text-red-600">
+                    บัญชีนี้ไม่มีสิทธิ์รับสินค้า (ต้องเป็น owner / manager / purchasing
+                    {role ? ` — สิทธิ์ปัจจุบัน: ${role}` : ""})
+                  </p>
+                )}
               </div>
 
               <button
@@ -1818,7 +1844,11 @@ useEffect(() => {
                   saving ||
                   !canManage ||
                   warehouses.length === 0 ||
-                  ingredients.length === 0
+                  ingredients.length === 0 ||
+                  (receivingMode === "purchase_order" &&
+                    (!selectedPurchaseOrderId ||
+                      loadingPurchaseOrder ||
+                      purchaseOrderItems.length === 0))
                 }
                 className="rounded-lg bg-blue-600 px-6 py-3 font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -1827,9 +1857,7 @@ useEffect(() => {
                   : "ยืนยันรับสินค้าเข้าคลัง"}
               </button>
             </div>
-              </section>
-  </>
-)}
+          </section>
 </form>
         {/* CURRENT BALANCES */}
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
