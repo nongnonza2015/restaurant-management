@@ -3,6 +3,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
+import { RECIPE_UNIT_LABELS, type RecipeUnit } from "@/lib/recipe-units";
 import { createClient } from "@/lib/supabase/client";
 
 // ==================================================
@@ -18,6 +19,7 @@ type Recipe = {
   category: string | null;
   description: string | null;
   yield_servings: number;
+  yield_unit_code: RecipeUnit;
   selling_price: number | null;
   is_active: boolean;
   created_at: string;
@@ -39,10 +41,18 @@ type RecipeItem = {
 
 type CostLine = {
   ingredient_id: string;
+  ingredient_name: string;
+  base_unit_code: string;
   raw_quantity_to_deduct_base: number;
   unit_cost_base: number;
   cost_source: "current_stock_avg" | "latest_receipt_fallback" | "no_cost_data";
   line_cost: number;
+};
+
+type RecipeComponent = {
+  child_recipe_id: string;
+  quantity: number;
+  child: Pick<Recipe, "name" | "yield_unit_code" | "is_active"> | null;
 };
 
 type NutritionLine = {
@@ -98,16 +108,18 @@ function foodCostLevel(percent: number) {
 // PAGE
 // ==================================================
 
-function RecipeDetailContent() {
+function RecipeDetailContent({ recipeId }: { recipeId: string }) {
   const supabase = useMemo(() => createClient(), []);
-  const params = useParams<{ id: string }>();
-  const recipeId = params.id;
 
   const [role, setRole] = useState<Role | null>(null);
   const [recipe, setRecipe] = useState<Recipe | null>(null);
   const [items, setItems] = useState<RecipeItem[]>([]);
+  const [components, setComponents] = useState<RecipeComponent[]>([]);
+  const [packagingIds, setPackagingIds] = useState(() => new Set<string>());
   const [costs, setCosts] = useState<Record<string, CostLine>>({});
   const [nutrition, setNutrition] = useState<NutritionLine[]>([]);
+  const [costError, setCostError] = useState("");
+  const [nutritionError, setNutritionError] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -151,10 +163,10 @@ function RecipeDetailContent() {
     setRole(membership.role as Role);
     const orgId = membership.organization_id;
 
-    const [recipeResult, itemResult, costResult, nutritionResult] = await Promise.all([
+    const [recipeResult, itemResult, componentResult, materialResult, costResult, nutritionResult] = await Promise.all([
       supabase
         .from("menu_recipes")
-        .select("id, name, recipe_code, category, description, yield_servings, selling_price, is_active, created_at")
+        .select("id, name, recipe_code, category, description, yield_servings, yield_unit_code, selling_price, is_active, created_at")
         .eq("id", recipeId)
         .eq("organization_id", orgId)
         .maybeSingle(),
@@ -165,12 +177,22 @@ function RecipeDetailContent() {
         )
         .eq("organization_id", orgId)
         .eq("recipe_id", recipeId),
+      supabase
+        .from("menu_recipe_components")
+        .select("child_recipe_id, quantity, child:menu_recipes!menu_recipe_components_child_recipe_fk(name, yield_unit_code, is_active)")
+        .eq("organization_id", orgId)
+        .eq("recipe_id", recipeId),
+      supabase.rpc("calculate_recipe_ingredients", { p_recipe_id: recipeId }),
       supabase.rpc("calculate_recipe_cost", { p_recipe_id: recipeId }),
       supabase.rpc("calculate_recipe_nutrition", { p_recipe_id: recipeId }),
     ]);
 
     if (recipeResult.error || !recipeResult.data) {
-      setError(recipeResult.error?.message || "ไม่พบสูตรอาหารนี้ หรือไม่มีสิทธิ์เข้าถึง");
+      setError(
+        recipeResult.error?.code === "42703"
+          ? "กรุณารันไฟล์ 202612080009_subrecipes.sql ใน Supabase ก่อนเปิดรายละเอียดสูตร"
+          : recipeResult.error?.message || "ไม่พบสูตรอาหารนี้ หรือไม่มีสิทธิ์เข้าถึง"
+      );
       setLoading(false);
       return;
     }
@@ -181,6 +203,12 @@ function RecipeDetailContent() {
           ? "ฐานข้อมูลยังไม่อัปเดต — กรุณารันไฟล์ 202612080006_packaging_price_nutrition.sql"
           : "ไม่สามารถโหลดรายการวัตถุดิบได้: " + itemResult.error.message
       );
+      setLoading(false);
+      return;
+    }
+
+    if (componentResult.error) {
+      setError("โหลดรายการสูตรย่อยไม่สำเร็จ: " + componentResult.error.message);
       setLoading(false);
       return;
     }
@@ -201,6 +229,11 @@ function RecipeDetailContent() {
       ingredient: Array.isArray(item.ingredients) ? item.ingredients[0] ?? null : item.ingredients ?? null,
     }));
     setItems(mapped);
+    setComponents((componentResult.data ?? []).map((row) => ({
+      child_recipe_id: row.child_recipe_id,
+      quantity: Number(row.quantity),
+      child: (Array.isArray(row.child) ? row.child[0] : row.child) as RecipeComponent["child"],
+    })));
 
     const yields: Record<string, string> = {};
     for (const item of mapped) {
@@ -209,6 +242,10 @@ function RecipeDetailContent() {
     }
     setYieldInputs(yields);
 
+    const materials = (materialResult.data ?? []) as Array<{ ingredient_id: string; item_type: string }>;
+    setPackagingIds(new Set(materials.filter((line) => line.item_type === "packaging").map((line) => line.ingredient_id)));
+    setCostError(costResult.error?.message ?? materialResult.error?.message ?? "");
+    setNutritionError(nutritionResult.error?.message ?? "");
     const costMap: Record<string, CostLine> = {};
     for (const line of (costResult.data ?? []) as CostLine[]) costMap[line.ingredient_id] = line;
     setCosts(costMap);
@@ -283,7 +320,7 @@ function RecipeDetailContent() {
   // Copy this recipe (e.g. to make a takeaway version with a box),
   // then open the copy for editing.
   async function duplicateRecipe() {
-    if (!recipe || items.length === 0) return;
+    if (!recipe || duplicating || (items.length === 0 && components.length === 0)) return;
     setError("");
     setNotice("");
     setDuplicating(true);
@@ -296,13 +333,18 @@ function RecipeDetailContent() {
       prep_yield_percentage_override: item.prep_yield_percentage_override,
     }));
 
-    const { data, error: createError } = await supabase.rpc("create_menu_recipe", {
+    const { data, error: createError } = await supabase.rpc("save_menu_recipe", {
+      p_recipe_id: null,
       p_name: copyName,
       p_recipe_code: null,
       p_category: recipe.category,
       p_description: recipe.description,
       p_yield_servings: recipe.yield_servings,
+      p_yield_unit_code: recipe.yield_unit_code,
+      p_is_active: true,
       p_items: copyItems,
+      p_components: components.map(({ child_recipe_id, quantity }) => ({ child_recipe_id, quantity })),
+      p_selling_price: recipe.selling_price,
     });
 
     const newId = (data as { recipe_id?: string } | null)?.recipe_id;
@@ -313,27 +355,6 @@ function RecipeDetailContent() {
       return;
     }
 
-    // create_menu_recipe ignores yield overrides; apply them to the copy.
-    if (copyItems.some((item) => item.prep_yield_percentage_override !== null)) {
-      await supabase.rpc("update_menu_recipe", {
-        p_recipe_id: newId,
-        p_name: copyName,
-        p_recipe_code: null,
-        p_category: recipe.category,
-        p_description: recipe.description,
-        p_yield_servings: recipe.yield_servings,
-        p_is_active: true,
-        p_items: copyItems,
-      });
-    }
-
-    if (recipe.selling_price !== null) {
-      await supabase.rpc("set_recipe_selling_price", {
-        p_recipe_id: newId,
-        p_price: recipe.selling_price,
-      });
-    }
-
     router.push(`/recipes/${newId}/edit`);
   }
 
@@ -341,17 +362,21 @@ function RecipeDetailContent() {
   // DERIVED VALUES
   // ------------------------------------------------
 
-  const servings = recipe ? Number(recipe.yield_servings) || 1 : 1;
+  const servings = recipe ? Number(recipe.yield_servings) : 1;
+  const unit = recipe?.yield_unit_code ?? "serving";
+  const unitLabel = RECIPE_UNIT_LABELS[unit];
+  const isSubrecipe = unit !== "serving";
+  const nutritionBasis = unit === "g" || unit === "ml" ? 100 : 1;
+  const costLines = Object.values(costs);
 
   let foodCost = 0;
   let packagingCost = 0;
   let missingCost = 0;
-  for (const item of items) {
-    const line = costs[item.ingredient_id];
-    const cost = line ? Number(line.line_cost) : 0;
-    if (item.ingredient?.item_type === "packaging") packagingCost += cost;
+  for (const line of costLines) {
+    const cost = Number(line.line_cost);
+    if (packagingIds.has(line.ingredient_id)) packagingCost += cost;
     else foodCost += cost;
-    if (!line || line.cost_source === "no_cost_data") missingCost += 1;
+    if (line.cost_source === "no_cost_data") missingCost += 1;
   }
 
   const costPerServing = (foodCost + packagingCost) / servings;
@@ -361,7 +386,7 @@ function RecipeDetailContent() {
 
   const nutritionTotals = NUTRIENTS.map((nutrient) => {
     const total = nutrition.reduce((sum, line) => sum + Number(line[nutrient.key] ?? 0), 0);
-    return { ...nutrient, perServing: total / servings };
+    return { ...nutrient, perServing: total / servings * nutritionBasis };
   });
   const missingNutrition = nutrition.filter((line) => !line.has_nutrition_data);
 
@@ -404,7 +429,7 @@ function RecipeDetailContent() {
             <div>
               <h1 className="text-2xl font-bold text-slate-900">{recipe.name}</h1>
               <p className="mt-1 text-sm text-slate-500">
-                รหัสสูตร: {recipe.recipe_code || "-"} · หมวดหมู่: {recipe.category || "-"} · สูตรนี้ได้ {num(servings, 3)} ที่
+                รหัสสูตร: {recipe.recipe_code || "-"} · หมวดหมู่: {recipe.category || "-"} · สูตรนี้ได้ {num(servings, 3)} {unitLabel}
               </p>
             </div>
 
@@ -428,7 +453,7 @@ function RecipeDetailContent() {
                   <button
                     type="button"
                     onClick={duplicateRecipe}
-                    disabled={duplicating}
+                    disabled={duplicating || (items.length === 0 && components.length === 0)}
                     className="rounded-lg border bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
                     {duplicating ? "กำลังทำสำเนา..." : "ทำสำเนา"}
@@ -447,13 +472,20 @@ function RecipeDetailContent() {
         {/* COST SUMMARY */}
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl border bg-white p-5">
-            <p className="text-sm text-slate-500">ต้นทุนต่อที่</p>
-            <p className="mt-2 text-2xl font-bold text-slate-900">{baht(costPerServing)}</p>
-            <p className="mt-1 text-xs text-slate-500">
-              อาหาร {baht(foodCost / servings)} · บรรจุภัณฑ์ {baht(packagingCost / servings)}
+            <p className="text-sm text-slate-500">{isSubrecipe ? "ต้นทุนทั้งสูตร" : "ต้นทุนต่อที่"}</p>
+            <p className="mt-2 text-2xl font-bold text-slate-900">
+              {costError ? "—" : baht(isSubrecipe ? foodCost + packagingCost : costPerServing)}
             </p>
+            {!costError && (
+              <p className="mt-1 text-xs text-slate-500">
+                {isSubrecipe
+                  ? `ต่อ 1 ${unitLabel} ${baht(costPerServing)}`
+                  : `อาหาร ${baht(foodCost / servings)} · บรรจุภัณฑ์ ${baht(packagingCost / servings)}`}
+              </p>
+            )}
           </div>
 
+          {!isSubrecipe && <>
           <div className="rounded-xl border bg-white p-5">
             <p className="text-sm text-slate-500">ราคาขายต่อที่</p>
             {canEdit ? (
@@ -484,13 +516,13 @@ function RecipeDetailContent() {
           <div className="rounded-xl border bg-white p-5">
             <p className="text-sm text-slate-500">Food cost %</p>
             <p className="mt-2 text-2xl font-bold text-slate-900">
-              {foodCostPercent !== null ? `${num(foodCostPercent, 1)}%` : "-"}
+              {!costError && foodCostPercent !== null ? `${num(foodCostPercent, 1)}%` : "-"}
             </p>
-            {level ? (
+            {!costError && level ? (
               <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-xs ${level.className}`}>
                 {level.text} (เป้าหมายทั่วไป 28–35%)
               </span>
-            ) : (
+            ) : !costError && (
               <p className="mt-1 text-xs text-slate-500">ใส่ราคาขายเพื่อคำนวณ</p>
             )}
           </div>
@@ -502,11 +534,18 @@ function RecipeDetailContent() {
                 grossProfit !== null && grossProfit < 0 ? "text-red-600" : "text-slate-900"
               }`}
             >
-              {grossProfit !== null ? baht(grossProfit) : "-"}
+              {!costError && grossProfit !== null ? baht(grossProfit) : "-"}
             </p>
             <p className="mt-1 text-xs text-slate-500">ราคาขาย − ต้นทุนวัตถุดิบและบรรจุภัณฑ์</p>
           </div>
+          </>}
         </section>
+
+        {costError && (
+          <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+            คำนวณต้นทุนไม่สำเร็จ ({costError})
+          </p>
+        )}
 
         {missingCost > 0 && (
           <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
@@ -514,10 +553,48 @@ function RecipeDetailContent() {
           </p>
         )}
 
+        {components.length > 0 && (
+          <section className="rounded-xl border bg-white p-5">
+            <h2 className="text-lg font-semibold text-slate-900">สูตรย่อยที่ใช้</h2>
+            <ul className="mt-2 divide-y">
+              {components.map(({ child, child_recipe_id, quantity }) => (
+                <li key={child_recipe_id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                  <div>
+                    <Link href={`/recipes/${child_recipe_id}`} className="font-medium text-blue-700 underline">
+                      {child?.name ?? "สูตรย่อย"}
+                    </Link>
+                    {child?.is_active === false && (
+                      <span className="ml-2 text-sm text-amber-800">ปิดใช้งาน</span>
+                    )}
+                  </div>
+                  <span className="text-sm tabular-nums">{num(quantity, 3)} {child && RECIPE_UNIT_LABELS[child.yield_unit_code]}</span>
+                </li>
+              ))}
+            </ul>
+            {costLines.length > 0 && (
+              <details className="mt-3 rounded-lg bg-slate-50 p-3">
+                <summary className="cursor-pointer text-sm font-medium text-slate-800">
+                  วัตถุดิบดิบรวมทั้งสูตร
+                </summary>
+                <ul className="mt-2 divide-y text-sm text-slate-700">
+                  {costLines.map((line) => (
+                    <li key={line.ingredient_id} className="flex flex-wrap justify-between gap-2 py-2">
+                      <span>{line.ingredient_name}</span>
+                      <span className="tabular-nums">{num(Number(line.raw_quantity_to_deduct_base), 3)} {line.base_unit_code}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </section>
+        )}
+
         {/* INGREDIENTS */}
-        <section className="overflow-hidden rounded-xl border bg-white">
+        {(items.length > 0 || components.length === 0) && <section className="overflow-hidden rounded-xl border bg-white">
           <div className="border-b p-5">
-            <h2 className="text-lg font-semibold text-slate-900">วัตถุดิบและต้นทุน (ทั้งสูตร)</h2>
+            <h2 className="text-lg font-semibold text-slate-900">
+              {components.length > 0 ? "วัตถุดิบที่ใส่โดยตรง" : "วัตถุดิบและต้นทุน (ทั้งสูตร)"}
+            </h2>
             <p className="mt-1 text-xs text-slate-500">
               ปริมาณในสูตร = ส่วนที่ใช้ได้จริง · ตัดจากสต็อก = ปริมาณดิบหลังคิด Yield %
               {canEdit && " · แก้ Yield % เฉพาะสูตรนี้ได้ (เว้นว่าง = ใช้ค่าตั้งต้นของวัตถุดิบ)"}
@@ -545,6 +622,7 @@ function RecipeDetailContent() {
                     const isPackaging = item.ingredient?.item_type === "packaging";
                     const defaultYield = Number(item.ingredient?.prep_yield_percentage ?? 100);
                     const effectiveYield = item.prep_yield_percentage_override ?? defaultYield;
+                    const rawQuantity = item.quantity_base / (effectiveYield / 100);
 
                     return (
                       <tr key={item.id}>
@@ -591,7 +669,7 @@ function RecipeDetailContent() {
                           )}
                         </td>
                         <td className="px-4 py-3 text-right tabular-nums">
-                          {line ? `${num(Number(line.raw_quantity_to_deduct_base), 3)} ${item.base_unit_code}` : "-"}
+                          {num(rawQuantity, 3)} {item.base_unit_code}
                         </td>
                         <td className="px-4 py-3 text-right tabular-nums">
                           {line && line.cost_source !== "no_cost_data" ? (
@@ -604,35 +682,39 @@ function RecipeDetailContent() {
                           )}
                         </td>
                         <td className="px-4 py-3 text-right font-medium tabular-nums">
-                          {line ? baht(Number(line.line_cost)) : "-"}
+                          {line ? baht(rawQuantity * Number(line.unit_cost_base)) : "-"}
                         </td>
                       </tr>
                     );
                   })}
                 </tbody>
-                <tfoot>
+                {!costError && components.length === 0 && <tfoot>
                   <tr className="border-t bg-slate-50 font-semibold">
                     <td colSpan={5} className="px-4 py-3 text-right">
-                      รวมทั้งสูตร ({num(servings, 3)} ที่)
+                      รวมทั้งสูตร ({num(servings, 3)} {unitLabel})
                     </td>
                     <td className="px-4 py-3 text-right">{baht(foodCost + packagingCost)}</td>
                   </tr>
-                </tfoot>
+                </tfoot>}
               </table>
             </div>
           )}
-        </section>
+        </section>}
 
         {/* NUTRITION */}
         <section className="rounded-xl border bg-white p-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-lg font-semibold text-slate-900">โภชนาการต่อ 1 ที่ (โดยประมาณ)</h2>
+            <h2 className="text-lg font-semibold text-slate-900">
+              โภชนาการต่อ {nutritionBasis} {unitLabel} (โดยประมาณ)
+            </h2>
             <Link href="/nutrition" className="text-sm text-blue-600 hover:underline">
               แก้ข้อมูลโภชนาการวัตถุดิบ →
             </Link>
           </div>
 
-          {nutrition.length === 0 ? (
+          {nutritionError ? (
+            <p role="alert" className="mt-3 text-sm text-red-700">โหลดโภชนาการไม่สำเร็จ ({nutritionError})</p>
+          ) : nutrition.length === 0 ? (
             <p className="mt-4 text-sm text-slate-500">ไม่มีวัตถุดิบอาหารในสูตรนี้</p>
           ) : (
             <>
@@ -697,7 +779,12 @@ export default function RecipeDetailPage() {
         </main>
       }
     >
-      <RecipeDetailContent />
+      <RecipeDetailRoute />
     </Suspense>
   );
+}
+
+function RecipeDetailRoute() {
+  const { id } = useParams<{ id: string }>();
+  return <RecipeDetailContent key={id} recipeId={id} />;
 }

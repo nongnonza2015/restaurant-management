@@ -5,11 +5,13 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { StockCountForm } from "./stock-count-form";
 
 // =====================================================
 // TYPES
@@ -170,6 +172,10 @@ export default function InventoryDashboardPage() {
   // Account
   const [organizationId, setOrganizationId] = useState("");
   const [role, setRole] = useState<Role | null>(null);
+  const [countRow, setCountRow] = useState<InventoryRow | null>(null);
+  const [countMessage, setCountMessage] = useState("");
+  const countTrigger = useRef<HTMLButtonElement>(null);
+  const countUnit = countRow?.ingredient.base_unit_code ?? "";
 
   // Master data
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
@@ -615,25 +621,9 @@ useEffect(() => {
     );
   }
 
-  function getExpiryBadge(date: string) {
-    if (date < today) {
-      return {
-        label: "หมดอายุแล้ว",
-        style: "bg-red-50 text-red-700",
-      };
-    }
-
-    if (date <= expiryLimit) {
-      return {
-        label: "ใกล้หมดอายุ",
-        style: "bg-amber-50 text-amber-800",
-      };
-    }
-
-    return {
-      label: "ปกติ",
-      style: "bg-green-50 text-green-700",
-    };
+  function closeStockCount() {
+    setCountRow(null);
+    requestAnimationFrame(() => countTrigger.current?.focus());
   }
 
   // ===================================================
@@ -1034,6 +1024,31 @@ useEffect(() => {
             </select>
           </div>
 
+          {countMessage && (
+            <p role="status" className="mb-4 rounded-lg bg-green-50 p-3 text-sm text-green-800">
+              {countMessage}
+            </p>
+          )}
+          {isOwnerOrManager && countRow && (
+            <StockCountForm
+              organizationId={organizationId}
+              warehouseId={countRow.warehouse.id}
+              ingredientId={countRow.ingredient.id}
+              label={countRow.ingredient.name + " · " + countRow.warehouse.name}
+              unit={UNIT_LABELS[countUnit] ?? countUnit}
+              onClose={closeStockCount}
+              onSaved={(delta) => {
+                const quantity = formatQty(Math.abs(delta)) + " " + (UNIT_LABELS[countUnit] ?? countUnit);
+                setCountMessage(
+                  delta === 0
+                    ? "บันทึกยอดนับจริงแล้ว · ยอดตรงกับระบบ"
+                    : "บันทึกยอดนับจริงแล้ว · " + (delta > 0 ? "ปรับเพิ่ม " : "ปรับลด ") + quantity
+                );
+                closeStockCount();
+                void loadDashboard(organizationId);
+              }}
+            />
+          )}
           {filteredRows.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-300 p-10 text-center">
               <p className="font-medium text-slate-700">
@@ -1082,6 +1097,21 @@ useEffect(() => {
                             {" · "}
                             {row.ingredient.sku ?? "ไม่มี SKU"}
                           </p>
+                          {isOwnerOrManager && (
+                            <button
+                              type="button"
+                              disabled={countRow !== null}
+                              aria-expanded={countRow?.key === row.key}
+                              onClick={(event) => {
+                                countTrigger.current = event.currentTarget;
+                                setCountMessage("");
+                                setCountRow(row);
+                              }}
+                              className="mt-1 text-xs font-semibold text-blue-700 underline disabled:opacity-50"
+                            >
+                              นับสต็อกจริง
+                            </button>
+                          )}
                         </td>
 
                         <td className="px-3 py-3">

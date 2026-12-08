@@ -5,6 +5,19 @@ import type { FormEvent } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import type { RecipeUnit } from "@/lib/recipe-units";
+import {
+  describeRecipeError,
+  loadSubrecipeOptions,
+  MAX_RECIPE_LINES,
+  parseRecipeQuantity,
+  prepareRecipeComponents,
+  RECIPE_QUANTITY_INPUT,
+  RecipeComponentEditor,
+  RecipeYieldFields,
+  type ComponentRow,
+  type SubrecipeOption,
+} from "../../recipe-composition-fields";
 
 // ==================================================
 // TYPES
@@ -27,6 +40,8 @@ type ItemRow = {
   prep_yield_override: string; // "" = use ingredient default
 };
 
+type RecipeLoad = { recipeId: string; error: string | null };
+
 const UNIT_HINT: Record<string, string> = {
   g: "กรัม",
   ml: "มล.",
@@ -44,19 +59,6 @@ const emptyRow = (): ItemRow => ({
   prep_yield_override: "",
 });
 
-const ERROR_HINTS: Array<[RegExp, string]> = [
-  [/Permission denied/i, "บัญชีนี้ไม่มีสิทธิ์แก้ไขสูตร (ต้องเป็น owner หรือ manager)"],
-  [/only once/i, "เลือกวัตถุดิบซ้ำในสูตรเดียวกันไม่ได้"],
-  [/1 to 50/i, "สูตรต้องมีวัตถุดิบ 1–50 รายการ"],
-  [/menu_recipes_code_unique|recipe_code/i, "รหัสสูตรนี้ถูกใช้แล้ว"],
-  [/function .* does not exist|Could not find the function/i, "ยังไม่ได้ติดตั้งคำสั่งแก้ไขสูตร (ต้องรันไฟล์ 202612080007_update_menu_recipe.sql)"],
-];
-
-function describeError(message: string) {
-  const match = ERROR_HINTS.find(([pattern]) => pattern.test(message));
-  return match ? `${match[1]} (รายละเอียด: ${message})` : message;
-}
-
 // ==================================================
 // PAGE
 // ==================================================
@@ -69,50 +71,58 @@ function EditRecipeContent() {
 
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [items, setItems] = useState<ItemRow[]>([]);
+  const [subrecipes, setSubrecipes] = useState<SubrecipeOption[]>([]);
+  const [components, setComponents] = useState<ComponentRow[]>([]);
 
   const [name, setName] = useState("");
   const [recipeCode, setRecipeCode] = useState("");
   const [category, setCategory] = useState("");
   const [description, setDescription] = useState("");
-  const [yieldServings, setYieldServings] = useState("1");
+  const [yieldAmount, setYieldAmount] = useState("1");
+  const [yieldUnit, setYieldUnit] = useState<RecipeUnit>("serving");
   const [isActive, setIsActive] = useState(true);
 
   const [canEdit, setCanEdit] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [recipeLoad, setRecipeLoad] = useState<RecipeLoad | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const loadedRecipe = recipeLoad?.recipeId === recipeId ? recipeLoad : null;
 
   useEffect(() => {
+    let cancelled = false;
+
     async function load() {
       const {
         data: { user },
       } = await supabase.auth.getUser();
+
+      if (cancelled) return;
 
       if (!user) {
         router.replace("/auth/login");
         return;
       }
 
-      const { data: membership } = await supabase
+      const { data: membership, error: membershipError } = await supabase
         .from("organization_members")
         .select("organization_id, role")
         .eq("user_id", user.id)
         .limit(1)
         .maybeSingle();
 
-      if (!membership) {
-        setError("ไม่พบข้อมูลร้านค้าของผู้ใช้งาน");
-        setLoading(false);
+      if (cancelled) return;
+
+      if (membershipError || !membership) {
+        setRecipeLoad({ recipeId, error: membershipError?.message ?? "ไม่พบข้อมูลร้านค้าของผู้ใช้งาน" });
         return;
       }
 
-      setCanEdit(membership.role === "owner" || membership.role === "manager");
       const orgId = membership.organization_id;
 
-      const [recipeResult, itemResult, ingredientResult] = await Promise.all([
+      const [recipeResult, itemResult, ingredientResult, componentResult, subrecipeResult] = await Promise.all([
         supabase
           .from("menu_recipes")
-          .select("id, name, recipe_code, category, description, yield_servings, is_active")
+          .select("id, name, recipe_code, category, description, yield_servings, yield_unit_code, is_active")
           .eq("id", recipeId)
           .eq("organization_id", orgId)
           .maybeSingle(),
@@ -126,20 +136,32 @@ function EditRecipeContent() {
           .select("id, name, base_unit_code, item_type, prep_yield_percentage, is_active")
           .eq("organization_id", orgId)
           .order("name"),
+        supabase
+          .from("menu_recipe_components")
+          .select("child_recipe_id, quantity, child:menu_recipes!menu_recipe_components_child_recipe_fk(id, name, yield_unit_code, is_active)")
+          .eq("organization_id", orgId)
+          .eq("recipe_id", recipeId)
+          .order("child_recipe_id"),
+        loadSubrecipeOptions(supabase, orgId, recipeId),
       ]);
 
-      if (recipeResult.error || !recipeResult.data) {
-        setError(recipeResult.error?.message ?? "ไม่พบสูตรอาหารนี้");
-        setLoading(false);
+      if (cancelled) return;
+
+      const loadError = recipeResult.error ?? itemResult.error ?? ingredientResult.error ??
+        componentResult.error ?? subrecipeResult.error;
+      if (loadError || !recipeResult.data) {
+        setRecipeLoad({ recipeId, error: loadError ? describeRecipeError(loadError) : "ไม่พบสูตรอาหารนี้" });
         return;
       }
 
       const recipe = recipeResult.data;
+      setCanEdit(membership.role === "owner" || membership.role === "manager");
       setName(recipe.name);
       setRecipeCode(recipe.recipe_code ?? "");
       setCategory(recipe.category ?? "");
       setDescription(recipe.description ?? "");
-      setYieldServings(String(recipe.yield_servings));
+      setYieldAmount(String(recipe.yield_servings));
+      setYieldUnit(recipe.yield_unit_code ?? "serving");
       setIsActive(recipe.is_active);
 
       setIngredients((ingredientResult.data ?? []) as Ingredient[]);
@@ -152,12 +174,29 @@ function EditRecipeContent() {
         prep_yield_override:
           item.prep_yield_percentage_override === null ? "" : String(item.prep_yield_percentage_override),
       }));
-      setItems(rows.length > 0 ? rows : [emptyRow()]);
+      setItems(rows);
 
-      setLoading(false);
+      const linked = componentResult.data ?? [];
+      const options = new Map((subrecipeResult.recipes ?? []).map((option) => [option.id, option]));
+      for (const component of linked) {
+        const child = component.child as unknown as SubrecipeOption | null;
+        if (child) options.set(child.id, child);
+      }
+      setSubrecipes([...options.values()].sort((first, second) => first.name.localeCompare(second.name, "th")));
+      setComponents(linked.map((component) => ({
+        key: component.child_recipe_id,
+        child_recipe_id: component.child_recipe_id,
+        quantity: String(component.quantity),
+      })));
+
+      setError("");
+      setRecipeLoad({ recipeId, error: null });
     }
 
-    if (recipeId) load();
+    void load();
+    return () => {
+      cancelled = true;
+    };
   }, [recipeId, supabase, router]);
 
   function updateItem(key: string, patch: Partial<ItemRow>) {
@@ -166,6 +205,7 @@ function EditRecipeContent() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!loadedRecipe || loadedRecipe.error || !canEdit || saving) return;
     setError("");
 
     if (!name.trim()) {
@@ -173,19 +213,19 @@ function EditRecipeContent() {
       return;
     }
 
-    const servings = Number(yieldServings);
-    if (!Number.isFinite(servings) || servings <= 0) {
-      setError("จำนวนที่ต่อสูตรต้องมากกว่า 0");
+    const yieldQuantity = parseRecipeQuantity(yieldAmount);
+    if (yieldQuantity === null) {
+      setError("ปริมาณผลผลิตต้องมากกว่า 0 และใช้ทศนิยมไม่เกิน 3 ตำแหน่ง");
       return;
     }
 
     const payload = [];
     for (let index = 0; index < items.length; index++) {
       const row = items[index];
-      const quantity = Number(row.quantity_base);
+      const quantity = parseRecipeQuantity(row.quantity_base);
 
-      if (!row.ingredient_id || !Number.isFinite(quantity) || quantity <= 0) {
-        setError(`กรุณาเลือกวัตถุดิบและกรอกปริมาณรายการที่ ${index + 1} ให้ถูกต้อง`);
+      if (!row.ingredient_id || quantity === null) {
+        setError(`กรุณาเลือกวัตถุดิบและกรอกปริมาณรายการที่ ${index + 1} โดยใช้ทศนิยมไม่เกิน 3 ตำแหน่ง`);
         return;
       }
 
@@ -205,34 +245,53 @@ function EditRecipeContent() {
 
     const ids = payload.map((item) => item.ingredient_id);
     if (new Set(ids).size !== ids.length) {
-      setError("เลือกวัตถุดิบซ้ำในสูตรเดียวกันไม่ได้ — รวมเป็นรายการเดียว");
+      setError("เลือกวัตถุดิบซ้ำในสูตรเดียวกันไม่ได้ กรุณารวมปริมาณเป็นรายการเดียว");
+      return;
+    }
+
+    const componentResult = prepareRecipeComponents(components, recipeId);
+    if (!componentResult.components) {
+      setError(componentResult.error);
+      return;
+    }
+
+    const lineCount = payload.length + componentResult.components.length;
+    if (lineCount < 1 || lineCount > MAX_RECIPE_LINES) {
+      setError("สูตรต้องมีวัตถุดิบและสูตรย่อยรวม 1–50 รายการ");
       return;
     }
 
     setSaving(true);
 
-    const { error: rpcError } = await supabase.rpc("update_menu_recipe", {
+    const { data, error: rpcError } = await supabase.rpc("save_menu_recipe", {
       p_recipe_id: recipeId,
       p_name: name.trim(),
       p_recipe_code: recipeCode.trim() || null,
       p_category: category.trim() || null,
       p_description: description.trim() || null,
-      p_yield_servings: servings,
+      p_yield_servings: yieldQuantity,
+      p_yield_unit_code: yieldUnit,
       p_is_active: isActive,
       p_items: payload,
+      p_components: componentResult.components,
     });
 
     setSaving(false);
 
     if (rpcError) {
-      setError("บันทึกไม่สำเร็จ: " + describeError(rpcError.message));
+      setError("บันทึกไม่สำเร็จ " + describeRecipeError(rpcError));
+      return;
+    }
+
+    if (!data?.recipe_id) {
+      setError(data?.error ?? "ระบบไม่สามารถบันทึกสูตรอาหารได้");
       return;
     }
 
     router.push(`/recipes/${recipeId}`);
   }
 
-  if (loading) {
+  if (!loadedRecipe) {
     return (
       <main className="min-h-screen bg-slate-50 p-6">
         <div className="mx-auto max-w-5xl rounded-xl bg-white p-8 text-center">กำลังโหลด...</div>
@@ -240,7 +299,23 @@ function EditRecipeContent() {
     );
   }
 
+  if (loadedRecipe.error) {
+    return (
+      <main className="min-h-screen bg-slate-50 p-4 sm:p-6">
+        <div className="mx-auto max-w-5xl space-y-4">
+          <Link href={`/recipes/${recipeId}`} className="text-sm text-blue-600 hover:underline">
+            ← กลับหน้ารายละเอียดสูตร
+          </Link>
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            โหลดสูตรไม่สำเร็จ ({loadedRecipe.error})
+          </p>
+        </div>
+      </main>
+    );
+  }
+
   const usedIds = new Set(items.map((row) => row.ingredient_id));
+  const lineLimitReached = items.length + components.length >= MAX_RECIPE_LINES;
 
   return (
     <main className="min-h-screen bg-slate-50 p-4 sm:p-6">
@@ -258,7 +333,7 @@ function EditRecipeContent() {
           </div>
         )}
 
-        {error && <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>}
+        {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>}
 
         <form onSubmit={handleSubmit} className="space-y-6">
           <fieldset disabled={!canEdit || saving} className="space-y-6">
@@ -268,8 +343,9 @@ function EditRecipeContent() {
 
               <div className="grid gap-4 md:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-sm font-medium text-slate-700">ชื่อเมนู *</label>
+                  <label htmlFor="edit-recipe-name" className="mb-1 block text-sm font-medium text-slate-700">ชื่อเมนู *</label>
                   <input
+                    id="edit-recipe-name"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     required
@@ -295,21 +371,12 @@ function EditRecipeContent() {
                   />
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-sm font-medium text-slate-700">สูตรนี้ทำได้กี่ที่ *</label>
-                  <input
-                    type="number"
-                    min="0.001"
-                    step="any"
-                    value={yieldServings}
-                    onChange={(e) => setYieldServings(e.target.value)}
-                    required
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                  <p className="mt-1 text-xs text-slate-500">
-                    ปริมาณวัตถุดิบด้านล่างคือของทั้งสูตร เช่น ทำแกง 1 หม้อได้ 10 ที่ ให้ใส่ 10
-                  </p>
-                </div>
+                <RecipeYieldFields
+                  amount={yieldAmount}
+                  unit={yieldUnit}
+                  onAmountChange={setYieldAmount}
+                  onUnitChange={setYieldUnit}
+                />
 
                 <div className="md:col-span-2">
                   <label className="mb-1 block text-sm font-medium text-slate-700">รายละเอียด / วิธีทำ</label>
@@ -323,7 +390,7 @@ function EditRecipeContent() {
 
                 <label className="flex items-center gap-2 text-sm md:col-span-2">
                   <input type="checkbox" checked={isActive} onChange={(e) => setIsActive(e.target.checked)} />
-                  เปิดใช้งานเมนูนี้ (ปิดแล้วจะไม่แสดงในหน้าบันทึกการผลิต)
+                  เปิดใช้งานสูตรนี้
                 </label>
               </div>
             </section>
@@ -341,7 +408,7 @@ function EditRecipeContent() {
                 <button
                   type="button"
                   onClick={() => setItems((current) => [...current, emptyRow()])}
-                  disabled={items.length >= 50}
+                  disabled={lineLimitReached || !ingredients.some((item) => item.is_active && !usedIds.has(item.id))}
                   className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                 >
                   + เพิ่มวัตถุดิบ
@@ -361,7 +428,13 @@ function EditRecipeContent() {
                         </label>
                         <select
                           value={row.ingredient_id}
-                          onChange={(e) => updateItem(row.key, { ingredient_id: e.target.value })}
+                          onChange={(event) => {
+                            const ingredientId = event.target.value;
+                            const selected = ingredients.find((item) => item.id === ingredientId);
+                            updateItem(row.key, selected?.item_type === "packaging"
+                              ? { ingredient_id: ingredientId, prep_yield_override: "" }
+                              : { ingredient_id: ingredientId });
+                          }}
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                         >
                           <option value="">เลือกวัตถุดิบ</option>
@@ -386,8 +459,7 @@ function EditRecipeContent() {
                         </label>
                         <input
                           type="number"
-                          min="0.001"
-                          step="any"
+                          {...RECIPE_QUANTITY_INPUT}
                           value={row.quantity_base}
                           onChange={(e) => updateItem(row.key, { quantity_base: e.target.value })}
                           placeholder={ingredient?.base_unit_code === "pcs" ? "เช่น 1" : "เช่น 150"}
@@ -426,7 +498,6 @@ function EditRecipeContent() {
                         <button
                           type="button"
                           onClick={() => setItems((current) => current.filter((item) => item.key !== row.key))}
-                          disabled={items.length === 1}
                           className="w-full rounded-lg border border-red-200 px-3 py-2 text-sm text-red-600 hover:bg-red-50 disabled:opacity-40"
                         >
                           ลบ
@@ -437,6 +508,12 @@ function EditRecipeContent() {
                 })}
               </div>
             </section>
+            <RecipeComponentEditor
+              rows={components}
+              options={subrecipes}
+              disabled={lineLimitReached}
+              onChange={setComponents}
+            />
           </fieldset>
 
           <div className="flex flex-wrap justify-end gap-3">

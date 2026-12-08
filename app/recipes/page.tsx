@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { RECIPE_UNIT_LABELS, type RecipeUnit } from "@/lib/recipe-units";
 import { createClient } from "@/lib/supabase/client";
 
 type Recipe = {
@@ -11,6 +12,7 @@ type Recipe = {
   category: string | null;
   description: string | null;
   yield_servings: number;
+  yield_unit_code: RecipeUnit;
   is_active: boolean;
   created_at: string;
   item_count: number;
@@ -24,17 +26,18 @@ export default function RecipesPage() {
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [organizationId, setOrganizationId] = useState("");
+  const [canEdit, setCanEdit] = useState(false);
 
   const loadRecipes = useCallback(async (orgId: string) => {
     setLoading(true);
     setError("");
 
     try {
-      const [recipeResult, itemResult] = await Promise.all([
+      const [recipeResult, itemResult, componentResult] = await Promise.all([
         supabase
           .from("menu_recipes")
           .select(
-            "id, name, recipe_code, category, description, yield_servings, is_active, created_at"
+            "id, name, recipe_code, category, description, yield_servings, yield_unit_code, is_active, created_at"
           )
           .eq("organization_id", orgId)
           .order("name"),
@@ -43,9 +46,17 @@ export default function RecipesPage() {
           .from("menu_recipe_items")
           .select("recipe_id")
           .eq("organization_id", orgId),
+
+        supabase
+          .from("menu_recipe_components")
+          .select("recipe_id")
+          .eq("organization_id", orgId),
       ]);
 
       if (recipeResult.error) {
+        if (recipeResult.error.code === "42703") {
+          throw new Error("กรุณารันไฟล์ 202612080009_subrecipes.sql ใน Supabase ก่อนใช้งานสูตรอาหาร");
+        }
         throw new Error(recipeResult.error.message);
       }
 
@@ -53,9 +64,13 @@ export default function RecipesPage() {
         throw new Error(itemResult.error.message);
       }
 
+      if (componentResult.error) {
+        throw new Error(componentResult.error.message);
+      }
+
       const itemCounts = new Map<string, number>();
 
-      for (const item of itemResult.data ?? []) {
+      for (const item of [...(itemResult.data ?? []), ...(componentResult.data ?? [])]) {
         itemCounts.set(
           item.recipe_id,
           (itemCounts.get(item.recipe_id) ?? 0) + 1
@@ -102,7 +117,7 @@ export default function RecipesPage() {
 
       const { data: member, error: memberError } = await supabase
         .from("organization_members")
-        .select("organization_id")
+        .select("organization_id, role")
         .eq("user_id", user.id)
         .limit(1)
         .maybeSingle();
@@ -116,6 +131,7 @@ export default function RecipesPage() {
       }
 
       setOrganizationId(member.organization_id);
+      setCanEdit(member.role === "owner" || member.role === "manager");
       await loadRecipes(member.organization_id);
     }
 
@@ -246,7 +262,7 @@ export default function RecipesPage() {
                     <th className="px-4 py-3 font-medium">รหัสสูตร</th>
                     <th className="px-4 py-3 font-medium">หมวดหมู่</th>
                     <th className="px-4 py-3 text-center font-medium">
-                      วัตถุดิบ
+                      ส่วนประกอบ
                     </th>
                     <th className="px-4 py-3 text-center font-medium">
                       ผลิตได้
@@ -264,9 +280,21 @@ export default function RecipesPage() {
                       className="border-b border-slate-100 hover:bg-slate-50"
                     >
                       <td className="px-4 py-4">
-                        <p className="font-semibold text-slate-900">
+                        <Link
+                          href={`/recipes/${recipe.id}`}
+                          className="font-semibold text-blue-700 underline hover:text-blue-900"
+                        >
                           {recipe.name}
-                        </p>
+                        </Link>
+                        {canEdit && (
+                          <Link
+                            href={`/recipes/${recipe.id}/edit`}
+                            aria-label={`แก้ไขสูตร ${recipe.name}`}
+                            className="mt-1 block w-fit text-xs font-medium text-blue-700 underline hover:text-blue-900"
+                          >
+                            แก้ไขสูตร
+                          </Link>
+                        )}
                         {recipe.description && (
                           <p className="mt-1 max-w-xs truncate text-xs text-slate-500">
                             {recipe.description}
@@ -287,7 +315,7 @@ export default function RecipesPage() {
                       </td>
 
                       <td className="px-4 py-4 text-center text-slate-700">
-                        {recipe.yield_servings} หน่วย
+                        {recipe.yield_servings} {RECIPE_UNIT_LABELS[recipe.yield_unit_code]}
                       </td>
 
                       <td className="px-4 py-4 text-center">

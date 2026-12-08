@@ -7,7 +7,9 @@ import {
   Apple,
   ArrowLeftRight,
   Boxes,
+  ChartColumn,
   ChefHat,
+  LayoutDashboard,
   LogOut,
   Menu,
   Package,
@@ -20,6 +22,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { hasEnvVars } from "@/lib/utils";
 
 // Must match organization_members.role in the database.
 export type Role = "owner" | "manager" | "purchasing" | "kitchen";
@@ -39,8 +42,16 @@ type NavGroup = {
 const ALL: Role[] = ["owner", "manager", "purchasing", "kitchen"];
 const BUYING: Role[] = ["owner", "manager", "purchasing"];
 const KITCHEN: Role[] = ["owner", "manager", "kitchen"];
+const MANAGEMENT: Role[] = ["owner", "manager"];
 
 const NAV: NavGroup[] = [
+  {
+    title: "ภาพรวม",
+    items: [
+      { href: "/dashboard", label: "หน้าหลัก", icon: LayoutDashboard, roles: ALL },
+      { href: "/reports", label: "รายงาน", icon: ChartColumn, roles: MANAGEMENT },
+    ],
+  },
   {
     title: "ครัว",
     items: [
@@ -96,6 +107,15 @@ function hidesSidebar(pathname: string) {
 
 export function AppSidebar() {
   const pathname = usePathname();
+
+  if (!hasEnvVars || hidesSidebar(pathname)) {
+    return null;
+  }
+
+  return <Sidebar pathname={pathname} />;
+}
+
+function Sidebar({ pathname }: { pathname: string }) {
   const router = useRouter();
   const [role, setRole] = useState<Role | null>(null);
   const [email, setEmail] = useState("");
@@ -141,26 +161,20 @@ export function AppSidebar() {
     setOpen(false);
   }, [pathname]);
 
-  if (hidesSidebar(pathname)) {
-    return null;
-  }
-
   async function signOut() {
     await createClient().auth.signOut();
     router.replace("/auth/login");
   }
 
-  // Until the role is known, show every item so the menu does not flash
-  // empty; each page still checks permissions on its own.
   const groups = NAV.map((group) => ({
     ...group,
-    items: group.items.filter((item) => !role || item.roles.includes(role)),
+    items: group.items.filter((item) => role ? item.roles.includes(role) : item.roles === ALL),
   })).filter((group) => group.items.length > 0);
 
   const content = (
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-        <Link href="/inventory" className="text-base font-bold text-slate-900">
+        <Link href="/dashboard" className="text-base font-bold text-slate-900">
           ระบบจัดการร้านอาหาร
         </Link>
 

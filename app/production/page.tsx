@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
@@ -22,6 +22,13 @@ type RecipeCostLine = {
   raw_quantity_to_deduct_base: number;
   unit_cost_base: number;
   cost_source: "current_stock_avg" | "latest_receipt_fallback" | "no_cost_data";
+};
+
+type PreviewData = {
+  key: string;
+  lines: RecipeCostLine[];
+  stock: Map<string, number>;
+  error: string;
 };
 
 type Batch = {
@@ -51,6 +58,8 @@ const ERROR_HINTS: Array<[RegExp, string]> = [
   [/permission to record production|permission to issue stock/i, "บัญชีนี้ไม่มีสิทธิ์ตัดสต็อก (ต้องเป็น owner / manager / kitchen)"],
   [/Warehouse not found/i, "ไม่พบคลังสินค้าที่เลือก หรือคลังถูกปิดใช้งาน"],
   [/Recipe not found/i, "ไม่พบสูตรอาหาร หรือสูตรถูกปิดใช้งาน"],
+  [/Recipe uses an inactive subrecipe/i, "เมนูนี้ใช้สูตรย่อยที่ปิดใช้งาน กรุณาเปิดใช้งานหรือแก้สูตรก่อนผลิต"],
+  [/Subrecipes are produced as part of a menu recipe/i, "วัตถุดิบของสูตรย่อยจะถูกตัดเมื่อบันทึกการผลิตเมนูที่ใช้สูตรย่อยนี้"],
   [/Recipe has no ingredients/i, "สูตรนี้ยังไม่มีวัตถุดิบ — เพิ่มวัตถุดิบในหน้าสูตรอาหารก่อน"],
   [/Servings must be/i, "จำนวนที่ไม่ถูกต้อง"],
   [/Insufficient stock for production/i, "วัตถุดิบในคลังไม่พอ (นับเฉพาะล็อตที่ยังไม่หมดอายุ)"],
@@ -93,7 +102,11 @@ function formatDateTime(value: string) {
   });
 }
 
-const round3 = (value: number) => Math.round(value * 1000) / 1000;
+function round3(value: number) {
+  const scaled = value * 1000;
+  return Math.round(scaled + Math.abs(scaled) * Number.EPSILON) / 1000;
+}
+const bangkokDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Bangkok" });
 
 // ==================================================
 // PAGE
@@ -115,11 +128,12 @@ export default function ProductionPage() {
   const [servings, setServings] = useState("1");
   const [notes, setNotes] = useState("");
 
-  const [costLines, setCostLines] = useState<RecipeCostLine[]>([]);
-  const [onHand, setOnHand] = useState<Record<string, number>>({});
+  const [previewData, setPreviewData] = useState<PreviewData | null>(null);
+  const [previewVersion, setPreviewVersion] = useState(0);
+  const request = useRef<{ key: string; id: string } | null>(null);
+  const submitting = useRef(false);
 
   const [loading, setLoading] = useState(true);
-  const [loadingRecipe, setLoadingRecipe] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -192,13 +206,20 @@ export default function ProductionPage() {
           .select("id, name, yield_servings")
           .eq("organization_id", orgId)
           .eq("is_active", true)
+          .eq("yield_unit_code", "serving")
           .order("name"),
       ]);
 
       if (cancelled) return;
 
       if (warehouseResult.error) setError(warehouseResult.error.message);
-      if (recipeResult.error) setError(recipeResult.error.message);
+      if (recipeResult.error) {
+        setError(
+          recipeResult.error.code === "42703"
+            ? "กรุณารันไฟล์ 202612080009_subrecipes.sql ใน Supabase ก่อนบันทึกการผลิต"
+            : recipeResult.error.message
+        );
+      }
 
       const warehouseData = (warehouseResult.data ?? []) as Warehouse[];
       setWarehouses(warehouseData);
@@ -222,45 +243,62 @@ export default function ProductionPage() {
   // LOAD RECIPE LINES + STOCK FOR PREVIEW
   // ------------------------------------------------
 
-  const loadPreview = useCallback(async () => {
-    if (!recipeId || !warehouseId || !organizationId) {
-      setCostLines([]);
-      return;
-    }
-
-    setLoadingRecipe(true);
-
-    const [costResult, balanceResult] = await Promise.all([
-      supabase.rpc("calculate_recipe_cost", { p_recipe_id: recipeId }),
-      supabase
-        .from("inventory_balances")
-        .select("ingredient_id, on_hand_qty_base")
-        .eq("organization_id", organizationId)
-        .eq("warehouse_id", warehouseId),
-    ]);
-
-    if (costResult.error) {
-      setError(describeError(costResult.error));
-      setCostLines([]);
-    } else {
-      setCostLines((costResult.data ?? []) as RecipeCostLine[]);
-    }
-
-    const stock: Record<string, number> = {};
-    for (const row of (balanceResult.data ?? []) as Array<{
-      ingredient_id: string;
-      on_hand_qty_base: number;
-    }>) {
-      stock[row.ingredient_id] = Number(row.on_hand_qty_base);
-    }
-    setOnHand(stock);
-
-    setLoadingRecipe(false);
-  }, [recipeId, warehouseId, organizationId, supabase]);
+  const previewKey = `${organizationId}:${warehouseId}:${recipeId}:${previewVersion}`;
+  const currentPreview = previewData?.key === previewKey ? previewData : null;
+  const loadingRecipe = Boolean(warehouseId && recipeId && !currentPreview);
 
   useEffect(() => {
-    loadPreview();
-  }, [loadPreview]);
+    if (!recipeId || !warehouseId || !organizationId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    async function loadPreview() {
+      const stock = new Map<string, number>();
+      const receiveError = (error: string) => {
+        if (!signal.aborted) setPreviewData({ key: previewKey, lines: [], stock, error });
+      };
+      const cost = await supabase.rpc("calculate_recipe_cost", { p_recipe_id: recipeId }).abortSignal(signal);
+      if (cost.error) {
+        receiveError(cost.error.message);
+        return;
+      }
+
+      const lines = (cost.data ?? []) as RecipeCostLine[];
+      const ingredientIds = new Set(lines.map((item) => item.ingredient_id));
+      const today = bangkokDate.format(new Date());
+      let lastId: string | undefined;
+      while (ingredientIds.size > 0 && !signal.aborted) {
+        let query = supabase
+          .from("inventory_lots")
+          .select("id, ingredient_id, remaining_qty_base")
+          .eq("organization_id", organizationId)
+          .eq("warehouse_id", warehouseId)
+          .gte("expiry_date", today)
+          .gt("remaining_qty_base", 0)
+          .order("id")
+          .limit(500);
+        if (lastId) query = query.gt("id", lastId);
+
+        const { data, error } = await query.abortSignal(signal);
+        if (error) {
+          receiveError(error.message);
+          return;
+        }
+        if (!data?.length) break;
+        for (const lot of data) {
+          if (!ingredientIds.has(lot.ingredient_id)) continue;
+          const quantity = Math.round(Number(lot.remaining_qty_base) * 1000);
+          stock.set(lot.ingredient_id, (stock.get(lot.ingredient_id) ?? 0) + quantity);
+        }
+        lastId = data[data.length - 1].id;
+      }
+
+      if (!signal.aborted) setPreviewData({ key: previewKey, lines, stock, error: "" });
+    }
+
+    void loadPreview();
+    return () => controller.abort();
+  }, [organizationId, previewKey, recipeId, supabase, warehouseId]);
 
   // ------------------------------------------------
   // PREVIEW CALCULATION (matches record_production)
@@ -268,16 +306,17 @@ export default function ProductionPage() {
 
   const recipe = recipes.find((item) => item.id === recipeId);
   const servingsNumber = Number(servings);
-  const servingsValid = Number.isFinite(servingsNumber) && servingsNumber > 0;
+  const servingsValid = Number.isFinite(servingsNumber) && servingsNumber > 0
+    && servingsNumber <= 100000 && round3(servingsNumber) === servingsNumber;
 
   const preview = useMemo(() => {
-    if (!recipe || !servingsValid) return [];
+    if (!recipe || !servingsValid || !currentPreview) return [];
 
     const scale = servingsNumber / Number(recipe.yield_servings);
 
-    return costLines.map((line) => {
+    return currentPreview.lines.map((line) => {
       const need = round3(Number(line.raw_quantity_to_deduct_base) * scale);
-      const have = onHand[line.ingredient_id] ?? 0;
+      const have = (currentPreview.stock.get(line.ingredient_id) ?? 0) / 1000;
 
       return {
         ...line,
@@ -287,11 +326,12 @@ export default function ProductionPage() {
         estCost: need * Number(line.unit_cost_base),
       };
     });
-  }, [recipe, servingsValid, servingsNumber, costLines, onHand]);
+  }, [recipe, servingsValid, servingsNumber, currentPreview]);
 
   const estimatedTotal = preview.reduce((sum, line) => sum + line.estCost, 0);
   const hasShortage = preview.some((line) => line.short);
   const hasMissingCost = preview.some((line) => line.cost_source === "no_cost_data");
+  const canSubmit = canProduce && recipe && warehouseId && servingsValid && preview.length > 0 && !hasShortage;
 
   // ------------------------------------------------
   // SUBMIT
@@ -299,24 +339,14 @@ export default function ProductionPage() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!canSubmit || submitting.current) return;
     setError("");
     setMessage("");
 
-    if (!canProduce) {
-      setError("บัญชีนี้ไม่มีสิทธิ์ตัดสต็อก (ต้องเป็น owner / manager / kitchen)");
-      return;
-    }
-
-    if (!warehouseId || !recipeId) {
-      setError("กรุณาเลือกคลังสินค้าและเมนู");
-      return;
-    }
-
-    if (!servingsValid) {
-      setError("กรุณากรอกจำนวนที่มากกว่า 0");
-      return;
-    }
-
+    const trimmedNotes = notes.trim() || null;
+    const key = JSON.stringify([warehouseId, recipeId, servingsNumber, trimmedNotes]);
+    if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() };
+    submitting.current = true;
     setSaving(true);
 
     try {
@@ -324,13 +354,14 @@ export default function ProductionPage() {
         p_warehouse_id: warehouseId,
         p_recipe_id: recipeId,
         p_servings: servingsNumber,
-        p_notes: notes.trim() || null,
-        p_idempotency_key: crypto.randomUUID(),
+        p_notes: trimmedNotes,
+        p_idempotency_key: request.current.id,
       });
 
       if (rpcError) throw new Error(describeError(rpcError));
 
       const result = data as unknown as ProductionResult;
+      request.current = null;
 
       setMessage(
         `บันทึกแล้ว: ${recipe?.name ?? ""} × ${formatNumber(servingsNumber)} ที่ ` +
@@ -341,12 +372,14 @@ export default function ProductionPage() {
       );
 
       setNotes("");
-      await Promise.all([loadPreview(), loadBatches(organizationId)]);
+      setPreviewVersion((version) => version + 1);
+      await loadBatches(organizationId);
     } catch (err) {
       setError(
         err instanceof Error ? `บันทึกไม่สำเร็จ: ${err.message}` : "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ"
       );
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
   }
@@ -400,6 +433,7 @@ export default function ProductionPage() {
                 <label className="mb-1.5 block text-sm font-medium">เมนู *</label>
                 <select
                   required
+                  disabled={saving}
                   value={recipeId}
                   onChange={(e) => setRecipeId(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
@@ -423,8 +457,10 @@ export default function ProductionPage() {
                 <input
                   type="number"
                   min="0.001"
-                  step="any"
+                  max="100000"
+                  step="0.001"
                   required
+                  disabled={saving}
                   value={servings}
                   onChange={(e) => setServings(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
@@ -435,6 +471,7 @@ export default function ProductionPage() {
                 <label className="mb-1.5 block text-sm font-medium">ตัดจากคลัง *</label>
                 <select
                   required
+                  disabled={saving}
                   value={warehouseId}
                   onChange={(e) => setWarehouseId(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
@@ -452,6 +489,7 @@ export default function ProductionPage() {
                 <input
                   value={notes}
                   maxLength={500}
+                  disabled={saving}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="เช่น เตรียมของมื้อกลางวัน"
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
@@ -472,10 +510,16 @@ export default function ProductionPage() {
                 2. วัตถุดิบที่จะถูกตัดออกจากคลัง
               </h2>
               <p className="mb-4 text-sm text-slate-500">
-                รวมส่วนที่ตัดแต่งทิ้งแล้ว (prep yield) — ต้นทุนเป็นค่าประมาณ ต้นทุนจริงคิดจากล็อตที่ถูกตัด
+                รวมวัตถุดิบจากสูตรย่อยและส่วนที่ตัดแต่งทิ้ง ต้นทุนจริงคิดจากล็อตที่ถูกตัด
               </p>
 
-              {loadingRecipe ? (
+              {currentPreview?.error ? (
+                <p role="alert" className="text-sm text-red-700">โหลดข้อมูลผลิตไม่สำเร็จ ({currentPreview.error})</p>
+              ) : !warehouseId ? (
+                <p className="text-sm text-slate-500">เลือกคลังเพื่อดูวัตถุดิบที่ใช้ได้</p>
+              ) : !servingsValid ? (
+                <p className="text-sm text-slate-500">ระบุจำนวนที่ผลิตเพื่อคำนวณวัตถุดิบ</p>
+              ) : loadingRecipe ? (
                 <p className="text-sm text-slate-500">กำลังคำนวณ...</p>
               ) : preview.length === 0 ? (
                 <p className="text-sm text-slate-500">สูตรนี้ยังไม่มีวัตถุดิบ</p>
@@ -486,7 +530,7 @@ export default function ProductionPage() {
                       <tr className="border-b border-slate-200 text-left text-slate-500">
                         <th className="py-2 pr-3 font-medium">วัตถุดิบ</th>
                         <th className="py-2 pr-3 text-right font-medium">ต้องใช้</th>
-                        <th className="py-2 pr-3 text-right font-medium">มีในคลัง</th>
+                        <th className="py-2 pr-3 text-right font-medium">ใช้ได้ในคลัง</th>
                         <th className="py-2 text-right font-medium">ต้นทุนประมาณ</th>
                       </tr>
                     </thead>
@@ -571,16 +615,7 @@ export default function ProductionPage() {
 
             <button
               type="submit"
-              disabled={
-                saving ||
-                !canProduce ||
-                !recipe ||
-                !servingsValid ||
-                loadingRecipe ||
-                preview.length === 0 ||
-                hasShortage ||
-                warehouses.length === 0
-              }
+              disabled={saving || !canSubmit}
               className="shrink-0 rounded-lg bg-blue-600 px-6 py-3 font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {saving ? "กำลังบันทึก..." : "ยืนยันการผลิต"}
