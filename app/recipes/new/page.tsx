@@ -364,7 +364,11 @@ export default function NewRecipePage() {
                           onChange={(e) =>
                             updateItem(index, "quantity_base", e.target.value)
                           }
-                          placeholder="เช่น 0.15"
+                          placeholder={
+                            selectedIngredient?.base_unit_code === "pcs"
+                              ? "เช่น 1 (ชิ้น)"
+                              : "เช่น 150 (กรัม/มล.)"
+                          }
                           className="w-full rounded-lg border border-slate-300 px-3 py-2"
                         />
                       </div>

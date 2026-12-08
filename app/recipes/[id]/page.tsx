@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 
 // ==================================================
@@ -117,6 +117,8 @@ function RecipeDetailContent() {
   const [savingPrice, setSavingPrice] = useState(false);
   const [yieldInputs, setYieldInputs] = useState<Record<string, string>>({});
   const [savingYieldId, setSavingYieldId] = useState("");
+  const [duplicating, setDuplicating] = useState(false);
+  const router = useRouter();
 
   const canEdit = role === "owner" || role === "manager";
 
@@ -278,6 +280,63 @@ function RecipeDetailContent() {
     await loadRecipe();
   }
 
+  // Copy this recipe (e.g. to make a takeaway version with a box),
+  // then open the copy for editing.
+  async function duplicateRecipe() {
+    if (!recipe || items.length === 0) return;
+    setError("");
+    setNotice("");
+    setDuplicating(true);
+
+    const copyName = `${recipe.name} (สำเนา)`;
+    const copyItems = items.map((item) => ({
+      ingredient_id: item.ingredient_id,
+      quantity_base: item.quantity_base,
+      notes: item.notes,
+      prep_yield_percentage_override: item.prep_yield_percentage_override,
+    }));
+
+    const { data, error: createError } = await supabase.rpc("create_menu_recipe", {
+      p_name: copyName,
+      p_recipe_code: null,
+      p_category: recipe.category,
+      p_description: recipe.description,
+      p_yield_servings: recipe.yield_servings,
+      p_items: copyItems,
+    });
+
+    const newId = (data as { recipe_id?: string } | null)?.recipe_id;
+
+    if (createError || !newId) {
+      setDuplicating(false);
+      setError("ทำสำเนาไม่สำเร็จ: " + (createError?.message ?? "ไม่ทราบสาเหตุ"));
+      return;
+    }
+
+    // create_menu_recipe ignores yield overrides; apply them to the copy.
+    if (copyItems.some((item) => item.prep_yield_percentage_override !== null)) {
+      await supabase.rpc("update_menu_recipe", {
+        p_recipe_id: newId,
+        p_name: copyName,
+        p_recipe_code: null,
+        p_category: recipe.category,
+        p_description: recipe.description,
+        p_yield_servings: recipe.yield_servings,
+        p_is_active: true,
+        p_items: copyItems,
+      });
+    }
+
+    if (recipe.selling_price !== null) {
+      await supabase.rpc("set_recipe_selling_price", {
+        p_recipe_id: newId,
+        p_price: recipe.selling_price,
+      });
+    }
+
+    router.push(`/recipes/${newId}/edit`);
+  }
+
   // ------------------------------------------------
   // DERIVED VALUES
   // ------------------------------------------------
@@ -349,13 +408,34 @@ function RecipeDetailContent() {
               </p>
             </div>
 
-            <span
-              className={`rounded-full px-3 py-1 text-sm font-medium ${
-                recipe.is_active ? "bg-green-100 text-green-700" : "bg-slate-100 text-slate-600"
-              }`}
-            >
-              {recipe.is_active ? "เปิดใช้งาน" : "ปิดใช้งาน"}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`rounded-full px-3 py-1 text-sm font-medium ${
+                  recipe.is_active ? "bg-green-100 text-green-700" : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {recipe.is_active ? "เปิดใช้งาน" : "ปิดใช้งาน"}
+              </span>
+
+              {canEdit && (
+                <>
+                  <Link
+                    href={`/recipes/${recipe.id}/edit`}
+                    className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+                  >
+                    แก้ไขสูตร
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={duplicateRecipe}
+                    disabled={duplicating}
+                    className="rounded-lg border bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {duplicating ? "กำลังทำสำเนา..." : "ทำสำเนา"}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
 
