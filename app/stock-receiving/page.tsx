@@ -67,7 +67,16 @@ type Ingredient = {
   id: string;
   name: string;
   base_unit_code: string;
+  item_type?: "food" | "packaging";
 };
+
+// Packaging has no real expiry, but receive_stock requires one.
+function packagingExpiryDate(): string {
+  const today = new Date();
+  return new Date(Date.UTC(today.getFullYear() + 5, today.getMonth(), today.getDate()))
+    .toISOString()
+    .slice(0, 10);
+}
 
 type Supplier = {
   id: string;
@@ -436,7 +445,7 @@ useEffect(() => {
       ] = await Promise.all([
         supabase
           .from("ingredients")
-          .select("id, name, base_unit_code")
+          .select("id, name, base_unit_code, item_type")
           .eq("organization_id", orgId)
           .eq("is_active", true)
           .order("name"),
@@ -1674,6 +1683,10 @@ useEffect(() => {
                               ingredient_id: e.target.value,
                               purchase_unit_code:
                                 item?.base_unit_code ?? "",
+                              ...(item?.item_type === "packaging" &&
+                              !line.expiry_date
+                                ? { expiry_date: packagingExpiryDate() }
+                                : {}),
                             });
                           }}
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"

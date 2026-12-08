@@ -29,6 +29,8 @@ type Ingredient = {
   is_active: boolean;
   notes: string | null;
   created_at: string;
+  item_type: "food" | "packaging";
+  prep_yield_percentage: number;
 };
 
 // ==========================================
@@ -42,7 +44,7 @@ const UNIT_LABELS: Record<string, string> = {
 };
 
 const INGREDIENT_COLUMNS =
-  "id, organization_id, category_id, name, sku, base_unit_code, min_stock_qty, shelf_life_days, is_active, notes, created_at";
+  "id, organization_id, category_id, name, sku, base_unit_code, min_stock_qty, shelf_life_days, is_active, notes, created_at, item_type, prep_yield_percentage";
 
 // ==========================================
 // MAIN PAGE
@@ -79,6 +81,8 @@ export default function IngredientsPage() {
   const [minStock, setMinStock] = useState("0");
   const [shelfLife, setShelfLife] = useState("");
   const [notes, setNotes] = useState("");
+  const [itemType, setItemType] = useState<"food" | "packaging">("food");
+  const [prepYield, setPrepYield] = useState("100");
 
   const canManage =
     role === "owner" ||
@@ -233,6 +237,8 @@ export default function IngredientsPage() {
     setMinStock("0");
     setShelfLife("");
     setNotes("");
+    setItemType("food");
+    setPrepYield("100");
   }
 
   // ========================================
@@ -276,9 +282,18 @@ export default function IngredientsPage() {
       return;
     }
 
+    const yieldPercent = itemType === "packaging" ? 100 : Number(prepYield);
+
+    if (!Number.isFinite(yieldPercent) || yieldPercent <= 0 || yieldPercent > 100) {
+      setPageError("Yield % ต้องมากกว่า 0 และไม่เกิน 100");
+      return;
+    }
+
     setSaving(true);
 
     const payload = {
+      item_type: itemType,
+      prep_yield_percentage: yieldPercent,
       name: name.trim(),
       sku: sku.trim() || null,
       category_id: categoryId || null,
@@ -358,6 +373,8 @@ export default function IngredientsPage() {
         : String(item.shelf_life_days)
     );
     setNotes(item.notes ?? "");
+    setItemType(item.item_type ?? "food");
+    setPrepYield(String(item.prep_yield_percentage ?? 100));
 
     setMessage("");
     setPageError("");
@@ -609,6 +626,56 @@ export default function IngredientsPage() {
                 </select>
               </div>
 
+              {/* ITEM TYPE */}
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  ประเภท <span className="text-red-500">*</span>
+                </label>
+
+                <select
+                  value={itemType}
+                  onChange={(e) => {
+                    const next = e.target.value as "food" | "packaging";
+                    setItemType(next);
+                    if (next === "packaging") {
+                      setUnitCode("pcs");
+                      setPrepYield("100");
+                    }
+                  }}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5"
+                >
+                  <option value="food">วัตถุดิบอาหาร</option>
+                  <option value="packaging">บรรจุภัณฑ์ / อุปกรณ์ (กล่อง ช้อน ถุง)</option>
+                </select>
+
+                <p className="mt-1 text-xs text-slate-500">
+                  บรรจุภัณฑ์จะคิดต้นทุนและตัดสต็อกเหมือนวัตถุดิบ แต่ไม่นับโภชนาการ
+                </p>
+              </div>
+
+              {/* PREP YIELD */}
+              {itemType === "food" && (
+                <div>
+                  <label className="mb-1 block text-sm font-medium">
+                    Yield % (ส่วนที่ใช้ได้จริงหลังตัดแต่ง)
+                  </label>
+
+                  <input
+                    type="number"
+                    min="0.01"
+                    max="100"
+                    step="0.01"
+                    value={prepYield}
+                    onChange={(e) => setPrepYield(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2.5"
+                  />
+
+                  <p className="mt-1 text-xs text-slate-500">
+                    เช่น กะหล่ำปลีลอกใบนอกทิ้ง ใช้ได้ 85% → ใส่ 85 (ของที่ไม่ต้องตัดแต่ง ใส่ 100)
+                  </p>
+                </div>
+              )}
+
               {/* UNIT */}
               <div>
                 <label className="mb-1 block text-sm font-medium">
@@ -755,6 +822,7 @@ export default function IngredientsPage() {
                     <th className="px-3 py-3 font-medium">วัตถุดิบ</th>
                     <th className="px-3 py-3 font-medium">หมวดหมู่</th>
                     <th className="px-3 py-3 font-medium">หน่วยฐาน</th>
+                    <th className="px-3 py-3 font-medium">Yield %</th>
                     <th className="px-3 py-3 font-medium">ขั้นต่ำ</th>
                     <th className="px-3 py-3 font-medium">อายุสินค้า</th>
                     <th className="px-3 py-3 font-medium">สถานะ</th>
@@ -790,6 +858,16 @@ export default function IngredientsPage() {
 
                         <td className="px-3 py-3">
                           {UNIT_LABELS[item.base_unit_code]}
+                        </td>
+
+                        <td className="px-3 py-3">
+                          {item.item_type === "packaging" ? (
+                            <span className="rounded-full bg-violet-100 px-2.5 py-1 text-xs text-violet-700">
+                              บรรจุภัณฑ์
+                            </span>
+                          ) : (
+                            Number(item.prep_yield_percentage ?? 100).toLocaleString("th-TH") + "%"
+                          )}
                         </td>
 
                         <td className="px-3 py-3">

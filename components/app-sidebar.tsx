@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  Apple,
   ArrowLeftRight,
   Boxes,
   ChefHat,
@@ -67,6 +68,7 @@ const NAV: NavGroup[] = [
       { href: "/ingredients", label: "วัตถุดิบ", icon: Package, roles: ALL },
       { href: "/unit-conversions", label: "การแปลงหน่วย", icon: Ruler, roles: BUYING },
       { href: "/recipes", label: "สูตรอาหาร", icon: ChefHat, roles: ALL },
+      { href: "/nutrition", label: "ข้อมูลโภชนาการ", icon: Apple, roles: ALL },
     ],
   },
 ];
