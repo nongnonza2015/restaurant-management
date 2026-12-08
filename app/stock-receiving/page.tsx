@@ -17,6 +17,42 @@ import { createClient } from "@/lib/supabase/client";
 
 type Role = "owner" | "manager" | "purchasing" | "kitchen";
 
+// Known errors raised by receive_stock / receive_purchase_order_stock,
+// explained in plain Thai. The original text is kept for troubleshooting.
+const RPC_ERROR_HINTS: Array<[RegExp, string]> = [
+  [/Authentication required/i, "หมดเวลาเข้าสู่ระบบ กรุณาออกจากระบบแล้วเข้าใหม่"],
+  [/Warehouse not found/i, "ไม่พบคลังสินค้าที่เลือก หรือคลังถูกปิดใช้งาน"],
+  [/permission to receive stock/i, "บัญชีนี้ไม่มีสิทธิ์รับสินค้า (ต้องเป็น owner / manager / purchasing)"],
+  [/Supplier not found/i, "ไม่พบผู้จำหน่ายที่เลือก หรือถูกปิดใช้งาน"],
+  [/Every item needs/i, "กรอกข้อมูลไม่ครบ (วัตถุดิบ หน่วย จำนวน ราคา Lot และวันหมดอายุ)"],
+  [/Ingredient not found/i, "ไม่พบวัตถุดิบ หรือวัตถุดิบถูกปิดใช้งาน"],
+  [/incompatible with ingredient base unit/i, "หน่วยที่ซื้อเข้ากับหน่วยหลักของวัตถุดิบไม่ได้ (เช่น ลิตร กับ กรัม)"],
+  [/Unit conversion is not configured/i, "ยังไม่ได้ตั้งค่าการแปลงหน่วยของวัตถุดิบนี้ — ไปตั้งที่หน้า Unit Conversions หรือเลือกหน่วยหลักแทน"],
+  [/Expired inventory/i, "วันหมดอายุเลยมาแล้ว"],
+  [/Manufacture date is invalid/i, "วันผลิตไม่ถูกต้อง (อยู่ในอนาคต หรือหลังวันหมดอายุ) — ถ้าไม่ทราบให้เว้นว่าง"],
+  [/function .* does not exist|Could not find the function/i, "ไม่พบคำสั่งรับสินค้าในฐานข้อมูล (migration อาจยังไม่ได้รัน)"],
+  [/row-level security|permission denied/i, "ฐานข้อมูลไม่อนุญาตให้บันทึก (ปัญหาเรื่องสิทธิ์)"],
+];
+
+function describeRpcError(error: {
+  message: string;
+  details?: string | null;
+  hint?: string | null;
+  code?: string | null;
+}): string {
+  const raw = [error.message, error.details, error.hint]
+    .filter(Boolean)
+    .join(" | ");
+
+  const match = RPC_ERROR_HINTS.find(([pattern]) => pattern.test(raw));
+
+  const code = error.code ? ` [${error.code}]` : "";
+
+  return match
+    ? `${match[1]} (รายละเอียด: ${raw}${code})`
+    : `${raw}${code}`;
+}
+
 type Ingredient = {
   id: string;
   name: string;
@@ -699,7 +735,20 @@ useEffect(() => {
       return null;
     }
 
-    const baseQty = purchaseQty * Number(unit.factor_to_base);
+    // Must match receive_stock(): base unit = 1, otherwise the
+    // ingredient-specific factor from ingredient_unit_conversions.
+    const factor =
+      unit.code === ingredient.base_unit_code
+        ? 1
+        : Number(
+            conversions.find(
+              (item) =>
+                item.ingredient_id === ingredient.id &&
+                item.unit_code === unit.code
+            )?.factor_to_base ?? 0
+          );
+
+    const baseQty = purchaseQty * factor;
 
     if (baseQty <= 0) return null;
 
@@ -977,7 +1026,7 @@ useEffect(() => {
         );
 
         if (rpcError) {
-          throw new Error(rpcError.message);
+          throw new Error(describeRpcError(rpcError));
         }
 
         const result = data as unknown as Partial<SaveResult>;
@@ -1023,7 +1072,7 @@ useEffect(() => {
         );
 
         if (rpcError) {
-          throw new Error(rpcError.message);
+          throw new Error(describeRpcError(rpcError));
         }
 
         const result = data as unknown as SaveResult;
