@@ -14,6 +14,7 @@ import {
   Ruler,
   ShoppingCart,
   Truck,
+  UtensilsCrossed,
   X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -39,6 +40,12 @@ const BUYING: Role[] = ["owner", "manager", "purchasing"];
 const KITCHEN: Role[] = ["owner", "manager", "kitchen"];
 
 const NAV: NavGroup[] = [
+  {
+    title: "ครัว",
+    items: [
+      { href: "/production", label: "บันทึกการผลิต", icon: UtensilsCrossed, roles: KITCHEN },
+    ],
+  },
   {
     title: "คลังสินค้า",
     items: [
