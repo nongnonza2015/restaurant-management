@@ -34,6 +34,21 @@ const RPC_ERROR_HINTS: Array<[RegExp, string]> = [
   [/row-level security|permission denied/i, "ฐานข้อมูลไม่อนุญาตให้บันทึก (ปัญหาเรื่องสิทธิ์)"],
 ];
 
+// <input type="date"> always stores Gregorian (ค.ศ.) years. Users in
+// Thailand often type the Buddhist year (พ.ศ., e.g. 2569), which the
+// browser saves as year 2569 CE. Convert such years back by subtracting 543.
+function normalizeThaiYear(value: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+
+  if (!match) return value;
+
+  const year = Number(match[1]);
+
+  return year >= 2400
+    ? `${year - 543}-${match[2]}-${match[3]}`
+    : value;
+}
+
 function describeRpcError(error: {
   message: string;
   details?: string | null;
@@ -890,7 +905,7 @@ useEffect(() => {
 
         if (line.manufacture_date && line.manufacture_date > today) {
           setError(
-            `วันผลิตของรายการที่ ${index + 1} อยู่ในอนาคต (ถ้าไม่ทราบ เว้นว่างไว้ได้)`
+            `วันผลิตของรายการที่ ${index + 1} (${line.manufacture_date}) อยู่หลังวันนี้ (${today}) — ถ้าไม่ทราบวันผลิต เว้นว่างไว้ได้`
           );
           return;
         }
@@ -1546,7 +1561,7 @@ useEffect(() => {
                       ...prev,
                       [item.id]: {
                         ...input,
-                        manufacture_date: e.target.value,
+                        manufacture_date: normalizeThaiYear(e.target.value),
                       },
                     }))
                   }
@@ -1566,7 +1581,7 @@ useEffect(() => {
                       ...prev,
                       [item.id]: {
                         ...input,
-                        expiry_date: e.target.value,
+                        expiry_date: normalizeThaiYear(e.target.value),
                       },
                     }))
                   }
@@ -1777,7 +1792,7 @@ useEffect(() => {
                           value={line.manufacture_date}
                           onChange={(e) =>
                             updateLine(line.rowKey, {
-                              manufacture_date: e.target.value,
+                              manufacture_date: normalizeThaiYear(e.target.value),
                             })
                           }
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
@@ -1796,7 +1811,7 @@ useEffect(() => {
                           value={line.expiry_date}
                           onChange={(e) =>
                             updateLine(line.rowKey, {
-                              expiry_date: e.target.value,
+                              expiry_date: normalizeThaiYear(e.target.value),
                             })
                           }
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
