@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { ServiceModeSelect } from "@/components/service-mode-select";
+import { SERVICE_MODE_LABELS, SERVICE_MODE_MIGRATION_HINT, type ServiceMode } from "@/lib/service-modes";
 import { createClient } from "@/lib/supabase/client";
 
 // ==================================================
@@ -38,6 +40,7 @@ type Batch = {
   total_cost: number;
   notes: string | null;
   created_at: string;
+  service_mode: ServiceMode | null;
 };
 
 type ProductionResult = {
@@ -57,6 +60,8 @@ const ERROR_HINTS: Array<[RegExp, string]> = [
   [/Authentication required/i, "หมดเวลาเข้าสู่ระบบ กรุณาออกจากระบบแล้วเข้าใหม่"],
   [/permission to record production|permission to issue stock/i, "บัญชีนี้ไม่มีสิทธิ์ตัดสต็อก (ต้องเป็น owner / manager / kitchen)"],
   [/Warehouse not found/i, "ไม่พบคลังสินค้าที่เลือก หรือคลังถูกปิดใช้งาน"],
+  [/Invalid service mode/i, "กรุณาเลือกรูปแบบการเสิร์ฟ"],
+  [/Production request already used/i, "รายการนี้ถูกบันทึกด้วยข้อมูลชุดอื่นแล้ว กรุณาตรวจประวัติการผลิต"],
   [/Recipe not found/i, "ไม่พบสูตรอาหาร หรือสูตรถูกปิดใช้งาน"],
   [/Recipe uses an inactive subrecipe/i, "เมนูนี้ใช้สูตรย่อยที่ปิดใช้งาน กรุณาเปิดใช้งานหรือแก้สูตรก่อนผลิต"],
   [/Subrecipes are produced as part of a menu recipe/i, "วัตถุดิบของสูตรย่อยจะถูกตัดเมื่อบันทึกการผลิตเมนูที่ใช้สูตรย่อยนี้"],
@@ -65,7 +70,7 @@ const ERROR_HINTS: Array<[RegExp, string]> = [
   [/Insufficient stock for production/i, "วัตถุดิบในคลังไม่พอ (นับเฉพาะล็อตที่ยังไม่หมดอายุ)"],
   [/Insufficient stock|Insufficient eligible lots/i, "วัตถุดิบในคลังไม่พอ"],
   [/Inventory mismatch/i, "ยอดสต็อกกับล็อตไม่ตรงกัน — กรุณาแจ้งผู้ดูแลระบบ"],
-  [/function .* does not exist|Could not find the function/i, "ยังไม่ได้ติดตั้งคำสั่งบันทึกการผลิตในฐานข้อมูล (ต้องรันไฟล์ 202612080005_production_batches.sql)"],
+  [/function .* does not exist|Could not find the function/i, SERVICE_MODE_MIGRATION_HINT],
 ];
 
 function describeError(error: {
@@ -125,6 +130,7 @@ export default function ProductionPage() {
 
   const [warehouseId, setWarehouseId] = useState("");
   const [recipeId, setRecipeId] = useState("");
+  const [serviceMode, setServiceMode] = useState<ServiceMode>("dine_in");
   const [servings, setServings] = useState("1");
   const [notes, setNotes] = useState("");
 
@@ -146,13 +152,17 @@ export default function ProductionPage() {
 
   const loadBatches = useCallback(
     async (orgId: string) => {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("production_batches")
-        .select("id, recipe_name, servings, total_cost, notes, created_at")
+        .select("id, recipe_name, servings, total_cost, notes, created_at, service_mode")
         .eq("organization_id", orgId)
         .order("created_at", { ascending: false })
         .limit(15);
 
+      if (error) {
+        setError(error.code === "42703" ? SERVICE_MODE_MIGRATION_HINT : "โหลดประวัติการผลิตไม่สำเร็จ");
+        return;
+      }
       setBatches((data ?? []) as Batch[]);
     },
     [supabase]
@@ -243,7 +253,7 @@ export default function ProductionPage() {
   // LOAD RECIPE LINES + STOCK FOR PREVIEW
   // ------------------------------------------------
 
-  const previewKey = `${organizationId}:${warehouseId}:${recipeId}:${previewVersion}`;
+  const previewKey = `${organizationId}:${warehouseId}:${recipeId}:${serviceMode}:${previewVersion}`;
   const currentPreview = previewData?.key === previewKey ? previewData : null;
   const loadingRecipe = Boolean(warehouseId && recipeId && !currentPreview);
 
@@ -257,9 +267,12 @@ export default function ProductionPage() {
       const receiveError = (error: string) => {
         if (!signal.aborted) setPreviewData({ key: previewKey, lines: [], stock, error });
       };
-      const cost = await supabase.rpc("calculate_recipe_cost", { p_recipe_id: recipeId }).abortSignal(signal);
+      const cost = await supabase.rpc("calculate_recipe_cost", {
+        p_recipe_id: recipeId,
+        p_service_mode: serviceMode,
+      }).abortSignal(signal);
       if (cost.error) {
-        receiveError(cost.error.message);
+        receiveError(describeError(cost.error));
         return;
       }
 
@@ -298,7 +311,7 @@ export default function ProductionPage() {
 
     void loadPreview();
     return () => controller.abort();
-  }, [organizationId, previewKey, recipeId, supabase, warehouseId]);
+  }, [organizationId, previewKey, recipeId, serviceMode, supabase, warehouseId]);
 
   // ------------------------------------------------
   // PREVIEW CALCULATION (matches record_production)
@@ -344,7 +357,7 @@ export default function ProductionPage() {
     setMessage("");
 
     const trimmedNotes = notes.trim() || null;
-    const key = JSON.stringify([warehouseId, recipeId, servingsNumber, trimmedNotes]);
+    const key = JSON.stringify([warehouseId, recipeId, servingsNumber, trimmedNotes, serviceMode]);
     if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() };
     submitting.current = true;
     setSaving(true);
@@ -356,6 +369,7 @@ export default function ProductionPage() {
         p_servings: servingsNumber,
         p_notes: trimmedNotes,
         p_idempotency_key: request.current.id,
+        p_service_mode: serviceMode,
       });
 
       if (rpcError) throw new Error(describeError(rpcError));
@@ -364,7 +378,7 @@ export default function ProductionPage() {
       request.current = null;
 
       setMessage(
-        `บันทึกแล้ว: ${recipe?.name ?? ""} × ${formatNumber(servingsNumber)} ที่ ` +
+        `บันทึกแล้ว: ${recipe?.name ?? ""} × ${formatNumber(servingsNumber)} ที่ · ${SERVICE_MODE_LABELS[serviceMode]} · ` +
           `ต้นทุนจริง ${formatCurrency(Number(result.total_cost))}` +
           (result.cost_per_serving !== undefined
             ? ` (ที่ละ ${formatCurrency(Number(result.cost_per_serving))})`
@@ -428,7 +442,7 @@ export default function ProductionPage() {
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="mb-4 text-lg font-semibold text-slate-900">1. เลือกเมนู</h2>
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
               <div>
                 <label className="mb-1.5 block text-sm font-medium">เมนู *</label>
                 <select
@@ -484,7 +498,9 @@ export default function ProductionPage() {
                 </select>
               </div>
 
-              <div className="md:col-span-3">
+              <ServiceModeSelect value={serviceMode} onChange={setServiceMode} disabled={saving} />
+
+              <div className="md:col-span-2 xl:col-span-4">
                 <label className="mb-1.5 block text-sm font-medium">หมายเหตุ</label>
                 <input
                   value={notes}
@@ -510,7 +526,7 @@ export default function ProductionPage() {
                 2. วัตถุดิบที่จะถูกตัดออกจากคลัง
               </h2>
               <p className="mb-4 text-sm text-slate-500">
-                รวมวัตถุดิบจากสูตรย่อยและส่วนที่ตัดแต่งทิ้ง ต้นทุนจริงคิดจากล็อตที่ถูกตัด
+                {SERVICE_MODE_LABELS[serviceMode]} · รวมวัตถุดิบจากสูตรย่อยและบรรจุภัณฑ์ตามรูปแบบที่เลือก
               </p>
 
               {currentPreview?.error ? (
@@ -648,6 +664,9 @@ export default function ProductionPage() {
                       <td className="py-2 pr-3 text-slate-600">{formatDateTime(batch.created_at)}</td>
                       <td className="py-2 pr-3">
                         {batch.recipe_name}
+                        {batch.service_mode && (
+                          <span className="block text-xs text-slate-600">{SERVICE_MODE_LABELS[batch.service_mode]}</span>
+                        )}
                         {batch.notes && (
                           <span className="block text-xs text-slate-500">{batch.notes}</span>
                         )}

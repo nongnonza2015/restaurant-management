@@ -2,6 +2,7 @@
 
 import { useId, useRef } from "react";
 import { RECIPE_UNIT_LABELS, type RecipeUnit } from "@/lib/recipe-units";
+import { PACKAGING_USE_LABELS, SERVICE_MODE_MIGRATION_HINT, type PackagingUse } from "@/lib/service-modes";
 import type { createClient } from "@/lib/supabase/client";
 
 const SUBRECIPE_UNITS = ["g", "ml", "pcs"] as const;
@@ -46,12 +47,40 @@ export function describeRecipeError(error: { code?: string; message: string }) {
     [/cannot form a cycle/i, "สูตรย่อยที่เลือกอ้างกลับมาที่สูตรนี้ผ่านสูตรอื่น กรุณาเลือกสูตรย่อยใหม่"],
     [/nested too deeply/i, "สูตรย่อยซ้อนกันหลายชั้นเกินไป"],
     [/expand to too many recipes/i, "สูตรนี้อ้างถึงสูตรย่อยรวมกันมากเกินไป"],
+    [/Invalid packaging service mode/i, "กรุณาเลือกรูปแบบการใช้บรรจุภัณฑ์"],
+    [/Only packaging can be limited/i, "กำหนดรูปแบบการเสิร์ฟได้เฉพาะบรรจุภัณฑ์"],
   ];
   const hint = isMissingMigration
-    ? "ต้องติดตั้งไฟล์ 202612080009_subrecipes.sql ก่อนใช้งานสูตรย่อย"
+    ? /packaging_for|save_menu_recipe_with_packaging/i.test(error.message)
+      ? SERVICE_MODE_MIGRATION_HINT
+      : "ต้องติดตั้งไฟล์ 202612080009_subrecipes.sql ก่อนใช้งานสูตรย่อย"
     : hints.find(([pattern]) => pattern.test(error.message))?.[1];
 
   return hint ? `${hint} (รายละเอียด: ${error.message})` : error.message;
+}
+
+export function RecipePackagingField({ name, value, onChange }: {
+  name: string;
+  value: PackagingUse;
+  onChange: (value: PackagingUse) => void;
+}) {
+  const id = useId();
+  return (
+    <div>
+      <label htmlFor={id} className={LABEL_CLASS}>ใช้บรรจุภัณฑ์</label>
+      <select
+        id={id}
+        aria-label={`ใช้บรรจุภัณฑ์ ${name}`}
+        value={value}
+        onChange={(event) => onChange(event.target.value as PackagingUse)}
+        className={`${INPUT_CLASS} text-sm`}
+      >
+        {Object.entries(PACKAGING_USE_LABELS).map(([usage, label]) => (
+          <option key={usage} value={usage}>{label}</option>
+        ))}
+      </select>
+    </div>
+  );
 }
 
 export function prepareRecipeComponents(rows: ComponentRow[], recipeId?: string) {

@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { SERVICE_MODE_LABELS, SERVICE_MODES, SERVICE_MODE_MIGRATION_HINT } from "@/lib/service-modes";
 import { createClient } from "@/lib/supabase/server";
 import { hasEnvVars } from "@/lib/utils";
 import { DateRangeForm } from "./date-range-form";
@@ -38,8 +39,9 @@ function isIsoDate(value: unknown): value is string {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-function reportError(error: { code: string }) {
+function reportError(error: { code: string; message: string }) {
   if (error.code === "PGRST202" || error.code === "42883") {
+    if (error.message.includes("get_recipe_profit_report")) return SERVICE_MODE_MIGRATION_HINT;
     return "กรุณารันไฟล์ 202612080010_production_reports.sql ใน Supabase ก่อนเปิดรายงาน";
   }
   return "โหลดข้อมูลรายงานไม่สำเร็จ กรุณาลองใหม่";
@@ -172,6 +174,8 @@ async function ReportContent({ searchParams }: { searchParams: SearchParams }) {
     (params.to !== undefined && !isIsoDate(params.to)) || from > to;
   const group = params.group === "month" ? "month" : "day";
   const profit = params.profit === "low" ? "low" : "high";
+  const service = params.service === "takeaway" ? "takeaway" : "dine_in";
+  const reportQuery = { from, to, group, profit, service } as const;
 
   const [production, profits] = await Promise.all([
     invalidDates ? null : supabase.rpc("get_production_cost_report", {
@@ -179,14 +183,17 @@ async function ReportContent({ searchParams }: { searchParams: SearchParams }) {
       p_start_date: from,
       p_end_date: to,
     }),
-    supabase.rpc("get_recipe_profit_report", { p_organization_id: membership.organization_id }),
+    supabase.rpc("get_recipe_profit_report", {
+      p_organization_id: membership.organization_id,
+      p_service_mode: service,
+    }),
   ]);
 
   return (
     <>
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-lg font-semibold text-slate-900">ต้นทุนการผลิตจริง</h2>
-        <DateRangeForm key={`${from}:${to}:${group}`} from={from} to={to} group={group} profit={profit} />
+        <DateRangeForm key={`${from}:${to}:${group}`} {...reportQuery} />
         {invalidDates && <p role="alert" className="text-sm text-red-700">กรุณาเลือกช่วงวันที่ให้ถูกต้อง</p>}
         {production?.error && <p role="alert" className="text-sm text-red-700">{reportError(production.error)}</p>}
         {production?.data && <ProductionTable report={production.data as ProductionReport} monthly={group === "month"} />}
@@ -201,7 +208,7 @@ async function ReportContent({ searchParams }: { searchParams: SearchParams }) {
             {(["high", "low"] as const).map((order) => (
               <Link
                 key={order}
-                href={{ pathname: "/reports", query: { from, to, group, profit: order }, hash: "menu-profit" }}
+                href={{ pathname: "/reports", query: { ...reportQuery, profit: order }, hash: "menu-profit" }}
                 aria-current={order === profit ? "true" : undefined}
                 prefetch={false}
                 scroll={false}
@@ -212,6 +219,21 @@ async function ReportContent({ searchParams }: { searchParams: SearchParams }) {
               </Link>
             ))}
           </div>
+        </div>
+        <div role="group" aria-label="รูปแบบการเสิร์ฟ" className="flex gap-2">
+          {SERVICE_MODES.map((mode) => (
+            <Link
+              key={mode}
+              href={{ pathname: "/reports", query: { ...reportQuery, service: mode }, hash: "menu-profit" }}
+              aria-current={mode === service ? "true" : undefined}
+              prefetch={false}
+              scroll={false}
+              className={`rounded-md border px-3 py-2 text-sm font-medium ${mode === service
+                ? "border-blue-200 bg-blue-50 text-blue-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}
+            >
+              {SERVICE_MODE_LABELS[mode]}
+            </Link>
+          ))}
         </div>
         {profits.error
           ? <p role="alert" className="text-sm text-red-700">{reportError(profits.error)}</p>

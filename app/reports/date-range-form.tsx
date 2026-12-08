@@ -3,12 +3,14 @@
 import { useState } from "react";
 import Form from "next/form";
 import { ThaiDateInput } from "@/components/thai-date-input";
+import type { ServiceMode } from "@/lib/service-modes";
 
-export function DateRangeForm({ from, to, group, profit }: {
+export function DateRangeForm({ from, to, group, profit, service }: {
   from: string;
   to: string;
   group: "day" | "month";
   profit: "high" | "low";
+  service: ServiceMode;
 }) {
   const [start, setStart] = useState(from);
   const [end, setEnd] = useState(to);
@@ -19,6 +21,7 @@ export function DateRangeForm({ from, to, group, profit }: {
       <input type="hidden" name="from" value={start} />
       <input type="hidden" name="to" value={end} />
       <input type="hidden" name="profit" value={profit} />
+      <input type="hidden" name="service" value={service} />
       <div className="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_auto_auto] xl:items-end">
         <fieldset>
           <legend className="mb-1.5 text-sm font-medium text-slate-700">ตั้งแต่วันที่</legend>

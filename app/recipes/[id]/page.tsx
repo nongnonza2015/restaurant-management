@@ -3,7 +3,9 @@
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
+import { ServiceModeSelect } from "@/components/service-mode-select";
 import { RECIPE_UNIT_LABELS, type RecipeUnit } from "@/lib/recipe-units";
+import { PACKAGING_USE_LABELS, SERVICE_MODE_MIGRATION_HINT, type PackagingUse, type ServiceMode } from "@/lib/service-modes";
 import { createClient } from "@/lib/supabase/client";
 
 // ==================================================
@@ -32,6 +34,7 @@ type RecipeItem = {
   base_unit_code: string;
   notes: string | null;
   prep_yield_percentage_override: number | null;
+  packaging_for: PackagingUse;
   ingredient: {
     name: string;
     item_type: "food" | "packaging";
@@ -47,7 +50,10 @@ type CostLine = {
   unit_cost_base: number;
   cost_source: "current_stock_avg" | "latest_receipt_fallback" | "no_cost_data";
   line_cost: number;
+  item_type: "food" | "packaging";
 };
+
+type ServiceCost = { lines: CostLine[]; error: string };
 
 type RecipeComponent = {
   child_recipe_id: string;
@@ -115,10 +121,12 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
   const [recipe, setRecipe] = useState<Recipe | null>(null);
   const [items, setItems] = useState<RecipeItem[]>([]);
   const [components, setComponents] = useState<RecipeComponent[]>([]);
-  const [packagingIds, setPackagingIds] = useState(() => new Set<string>());
-  const [costs, setCosts] = useState<Record<string, CostLine>>({});
+  const [serviceMode, setServiceMode] = useState<ServiceMode>("dine_in");
+  const [serviceCosts, setServiceCosts] = useState<Record<ServiceMode, ServiceCost>>({
+    dine_in: { lines: [], error: "" },
+    takeaway: { lines: [], error: "" },
+  });
   const [nutrition, setNutrition] = useState<NutritionLine[]>([]);
-  const [costError, setCostError] = useState("");
   const [nutritionError, setNutritionError] = useState("");
 
   const [loading, setLoading] = useState(true);
@@ -163,7 +171,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
     setRole(membership.role as Role);
     const orgId = membership.organization_id;
 
-    const [recipeResult, itemResult, componentResult, materialResult, costResult, nutritionResult] = await Promise.all([
+    const [recipeResult, itemResult, componentResult, dineInCost, takeawayCost, nutritionResult] = await Promise.all([
       supabase
         .from("menu_recipes")
         .select("id, name, recipe_code, category, description, yield_servings, yield_unit_code, selling_price, is_active, created_at")
@@ -173,7 +181,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
       supabase
         .from("menu_recipe_items")
         .select(
-          "id, ingredient_id, quantity_base, base_unit_code, notes, prep_yield_percentage_override, ingredients(name, item_type, prep_yield_percentage)"
+          "id, ingredient_id, quantity_base, base_unit_code, notes, prep_yield_percentage_override, packaging_for, ingredients(name, item_type, prep_yield_percentage)"
         )
         .eq("organization_id", orgId)
         .eq("recipe_id", recipeId),
@@ -182,8 +190,8 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
         .select("child_recipe_id, quantity, child:menu_recipes!menu_recipe_components_child_recipe_fk(name, yield_unit_code, is_active)")
         .eq("organization_id", orgId)
         .eq("recipe_id", recipeId),
-      supabase.rpc("calculate_recipe_ingredients", { p_recipe_id: recipeId }),
-      supabase.rpc("calculate_recipe_cost", { p_recipe_id: recipeId }),
+      supabase.rpc("calculate_recipe_cost", { p_recipe_id: recipeId, p_service_mode: "dine_in" }),
+      supabase.rpc("calculate_recipe_cost", { p_recipe_id: recipeId, p_service_mode: "takeaway" }),
       supabase.rpc("calculate_recipe_nutrition", { p_recipe_id: recipeId }),
     ]);
 
@@ -199,7 +207,9 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
 
     if (itemResult.error) {
       setError(
-        /item_type|prep_yield/.test(itemResult.error.message)
+        /packaging_for/.test(itemResult.error.message)
+          ? SERVICE_MODE_MIGRATION_HINT
+          : /item_type|prep_yield/.test(itemResult.error.message)
           ? "ฐานข้อมูลยังไม่อัปเดต — กรุณารันไฟล์ 202612080006_packaging_price_nutrition.sql"
           : "ไม่สามารถโหลดรายการวัตถุดิบได้: " + itemResult.error.message
       );
@@ -224,6 +234,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
       quantity_base: Number(item.quantity_base),
       base_unit_code: item.base_unit_code,
       notes: item.notes,
+      packaging_for: item.packaging_for,
       prep_yield_percentage_override:
         item.prep_yield_percentage_override === null ? null : Number(item.prep_yield_percentage_override),
       ingredient: Array.isArray(item.ingredients) ? item.ingredients[0] ?? null : item.ingredients ?? null,
@@ -242,13 +253,11 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
     }
     setYieldInputs(yields);
 
-    const materials = (materialResult.data ?? []) as Array<{ ingredient_id: string; item_type: string }>;
-    setPackagingIds(new Set(materials.filter((line) => line.item_type === "packaging").map((line) => line.ingredient_id)));
-    setCostError(costResult.error?.message ?? materialResult.error?.message ?? "");
+    setServiceCosts({
+      dine_in: { lines: (dineInCost.data ?? []) as CostLine[], error: dineInCost.error?.message ?? "" },
+      takeaway: { lines: (takeawayCost.data ?? []) as CostLine[], error: takeawayCost.error?.message ?? "" },
+    });
     setNutritionError(nutritionResult.error?.message ?? "");
-    const costMap: Record<string, CostLine> = {};
-    for (const line of (costResult.data ?? []) as CostLine[]) costMap[line.ingredient_id] = line;
-    setCosts(costMap);
 
     setNutrition((nutritionResult.data ?? []) as NutritionLine[]);
 
@@ -317,8 +326,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
     await loadRecipe();
   }
 
-  // Copy this recipe (e.g. to make a takeaway version with a box),
-  // then open the copy for editing.
+  // Open the copy for editing with its ingredient and packaging settings intact.
   async function duplicateRecipe() {
     if (!recipe || duplicating || (items.length === 0 && components.length === 0)) return;
     setError("");
@@ -331,9 +339,10 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
       quantity_base: item.quantity_base,
       notes: item.notes,
       prep_yield_percentage_override: item.prep_yield_percentage_override,
+      packaging_for: item.ingredient?.item_type === "packaging" ? item.packaging_for : "all",
     }));
 
-    const { data, error: createError } = await supabase.rpc("save_menu_recipe", {
+    const { data, error: createError } = await supabase.rpc("save_menu_recipe_with_packaging", {
       p_recipe_id: null,
       p_name: copyName,
       p_recipe_code: null,
@@ -367,14 +376,19 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
   const unitLabel = RECIPE_UNIT_LABELS[unit];
   const isSubrecipe = unit !== "serving";
   const nutritionBasis = unit === "g" || unit === "ml" ? 100 : 1;
-  const costLines = Object.values(costs);
+  const { lines: costLines, error: costError } = serviceCosts[serviceMode];
+  const costs = new Map(costLines.map((line) => [line.ingredient_id, line]));
+  const visibleItems = items.filter((item) =>
+    item.ingredient?.item_type !== "packaging" || item.packaging_for === "all" || item.packaging_for === serviceMode
+  );
+  const hasCostLines = costLines.length > 0 && !costError;
 
   let foodCost = 0;
   let packagingCost = 0;
   let missingCost = 0;
   for (const line of costLines) {
     const cost = Number(line.line_cost);
-    if (packagingIds.has(line.ingredient_id)) packagingCost += cost;
+    if (line.item_type === "packaging") packagingCost += cost;
     else foodCost += cost;
     if (line.cost_source === "no_cost_data") missingCost += 1;
   }
@@ -469,14 +483,18 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
           <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-800">{notice}</div>
         )}
 
+        <div className="max-w-xs">
+          <ServiceModeSelect value={serviceMode} onChange={setServiceMode} />
+        </div>
+
         {/* COST SUMMARY */}
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl border bg-white p-5">
             <p className="text-sm text-slate-500">{isSubrecipe ? "ต้นทุนทั้งสูตร" : "ต้นทุนต่อที่"}</p>
             <p className="mt-2 text-2xl font-bold text-slate-900">
-              {costError ? "—" : baht(isSubrecipe ? foodCost + packagingCost : costPerServing)}
+              {hasCostLines ? baht(isSubrecipe ? foodCost + packagingCost : costPerServing) : "—"}
             </p>
-            {!costError && (
+            {hasCostLines && (
               <p className="mt-1 text-xs text-slate-500">
                 {isSubrecipe
                   ? `ต่อ 1 ${unitLabel} ${baht(costPerServing)}`
@@ -516,13 +534,13 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
           <div className="rounded-xl border bg-white p-5">
             <p className="text-sm text-slate-500">Food cost %</p>
             <p className="mt-2 text-2xl font-bold text-slate-900">
-              {!costError && foodCostPercent !== null ? `${num(foodCostPercent, 1)}%` : "-"}
+              {hasCostLines && foodCostPercent !== null ? `${num(foodCostPercent, 1)}%` : "-"}
             </p>
-            {!costError && level ? (
+            {hasCostLines && level ? (
               <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-xs ${level.className}`}>
                 {level.text} (เป้าหมายทั่วไป 28–35%)
               </span>
-            ) : !costError && (
+            ) : hasCostLines && (
               <p className="mt-1 text-xs text-slate-500">ใส่ราคาขายเพื่อคำนวณ</p>
             )}
           </div>
@@ -534,7 +552,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
                 grossProfit !== null && grossProfit < 0 ? "text-red-600" : "text-slate-900"
               }`}
             >
-              {!costError && grossProfit !== null ? baht(grossProfit) : "-"}
+              {hasCostLines && grossProfit !== null ? baht(grossProfit) : "-"}
             </p>
             <p className="mt-1 text-xs text-slate-500">ราคาขาย − ต้นทุนวัตถุดิบและบรรจุภัณฑ์</p>
           </div>
@@ -601,8 +619,8 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
             </p>
           </div>
 
-          {items.length === 0 ? (
-            <p className="p-6 text-center text-slate-500">ยังไม่มีรายการวัตถุดิบในสูตรนี้</p>
+          {visibleItems.length === 0 ? (
+            <p className="p-6 text-center text-slate-500">ไม่มีวัตถุดิบที่ใส่โดยตรงสำหรับรูปแบบที่เลือก</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[760px] text-sm">
@@ -617,8 +635,8 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y">
-                  {items.map((item) => {
-                    const line = costs[item.ingredient_id];
+                  {visibleItems.map((item) => {
+                    const line = costs.get(item.ingredient_id);
                     const isPackaging = item.ingredient?.item_type === "packaging";
                     const defaultYield = Number(item.ingredient?.prep_yield_percentage ?? 100);
                     const effectiveYield = item.prep_yield_percentage_override ?? defaultYield;
@@ -631,7 +649,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
                             {item.ingredient?.name || "ไม่พบชื่อวัตถุดิบ"}
                             {isPackaging && (
                               <span className="ml-2 rounded-full bg-violet-100 px-2 py-0.5 text-xs text-violet-700">
-                                บรรจุภัณฑ์
+                                บรรจุภัณฑ์ · {PACKAGING_USE_LABELS[item.packaging_for]}
                               </span>
                             )}
                           </div>
@@ -688,7 +706,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
                     );
                   })}
                 </tbody>
-                {!costError && components.length === 0 && <tfoot>
+                {hasCostLines && components.length === 0 && <tfoot>
                   <tr className="border-t bg-slate-50 font-semibold">
                     <td colSpan={5} className="px-4 py-3 text-right">
                       รวมทั้งสูตร ({num(servings, 3)} {unitLabel})

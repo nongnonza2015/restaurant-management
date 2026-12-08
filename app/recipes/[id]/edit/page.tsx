@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import type { RecipeUnit } from "@/lib/recipe-units";
+import type { PackagingUse } from "@/lib/service-modes";
 import {
   describeRecipeError,
   loadSubrecipeOptions,
@@ -14,6 +15,7 @@ import {
   prepareRecipeComponents,
   RECIPE_QUANTITY_INPUT,
   RecipeComponentEditor,
+  RecipePackagingField,
   RecipeYieldFields,
   type ComponentRow,
   type SubrecipeOption,
@@ -38,6 +40,7 @@ type ItemRow = {
   quantity_base: string;
   notes: string;
   prep_yield_override: string; // "" = use ingredient default
+  packaging_for: PackagingUse;
 };
 
 type RecipeLoad = { recipeId: string; error: string | null };
@@ -57,6 +60,7 @@ const emptyRow = (): ItemRow => ({
   quantity_base: "",
   notes: "",
   prep_yield_override: "",
+  packaging_for: "all",
 });
 
 // ==================================================
@@ -128,7 +132,7 @@ function EditRecipeContent() {
           .maybeSingle(),
         supabase
           .from("menu_recipe_items")
-          .select("ingredient_id, quantity_base, notes, prep_yield_percentage_override")
+          .select("ingredient_id, quantity_base, notes, prep_yield_percentage_override, packaging_for")
           .eq("organization_id", orgId)
           .eq("recipe_id", recipeId),
         supabase
@@ -171,6 +175,7 @@ function EditRecipeContent() {
         ingredient_id: item.ingredient_id as string,
         quantity_base: String(item.quantity_base),
         notes: (item.notes as string | null) ?? "",
+        packaging_for: item.packaging_for as PackagingUse,
         prep_yield_override:
           item.prep_yield_percentage_override === null ? "" : String(item.prep_yield_percentage_override),
       }));
@@ -240,6 +245,9 @@ function EditRecipeContent() {
         quantity_base: quantity,
         notes: row.notes.trim() || null,
         prep_yield_percentage_override: override,
+        packaging_for: ingredients.find((item) => item.id === row.ingredient_id)?.item_type === "packaging"
+          ? row.packaging_for
+          : "all",
       });
     }
 
@@ -263,7 +271,7 @@ function EditRecipeContent() {
 
     setSaving(true);
 
-    const { data, error: rpcError } = await supabase.rpc("save_menu_recipe", {
+    const { data, error: rpcError } = await supabase.rpc("save_menu_recipe_with_packaging", {
       p_recipe_id: recipeId,
       p_name: name.trim(),
       p_recipe_code: recipeCode.trim() || null,
@@ -431,9 +439,11 @@ function EditRecipeContent() {
                           onChange={(event) => {
                             const ingredientId = event.target.value;
                             const selected = ingredients.find((item) => item.id === ingredientId);
-                            updateItem(row.key, selected?.item_type === "packaging"
-                              ? { ingredient_id: ingredientId, prep_yield_override: "" }
-                              : { ingredient_id: ingredientId });
+                            updateItem(row.key, {
+                              ingredient_id: ingredientId,
+                              packaging_for: "all",
+                              prep_yield_override: selected?.item_type === "packaging" ? "" : row.prep_yield_override,
+                            });
                           }}
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                         >
@@ -467,24 +477,31 @@ function EditRecipeContent() {
                         />
                       </div>
 
-                      <div className="md:col-span-2">
-                        <label className="mb-1 block text-xs font-medium text-slate-600">Yield % เฉพาะสูตรนี้</label>
-                        <input
-                          type="number"
-                          min="0.01"
-                          max="100"
-                          step="0.01"
-                          disabled={isPackaging}
-                          value={isPackaging ? "" : row.prep_yield_override}
-                          onChange={(e) => updateItem(row.key, { prep_yield_override: e.target.value })}
-                          placeholder={
-                            isPackaging ? "-" : `ค่าตั้งต้น ${Number(ingredient?.prep_yield_percentage ?? 100)}`
-                          }
-                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
-                        />
+                      <div className={isPackaging ? "md:col-span-3" : "md:col-span-2"}>
+                        {isPackaging ? (
+                          <RecipePackagingField
+                            name={ingredient.name}
+                            value={row.packaging_for}
+                            onChange={(value) => updateItem(row.key, { packaging_for: value })}
+                          />
+                        ) : (
+                          <>
+                            <label className="mb-1 block text-xs font-medium text-slate-600">Yield % เฉพาะสูตรนี้</label>
+                            <input
+                              type="number"
+                              min="0.01"
+                              max="100"
+                              step="0.01"
+                              value={row.prep_yield_override}
+                              onChange={(e) => updateItem(row.key, { prep_yield_override: e.target.value })}
+                              placeholder={`ค่าตั้งต้น ${Number(ingredient?.prep_yield_percentage ?? 100)}`}
+                              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                            />
+                          </>
+                        )}
                       </div>
 
-                      <div className="md:col-span-3">
+                      <div className={isPackaging ? "md:col-span-2" : "md:col-span-3"}>
                         <label className="mb-1 block text-xs font-medium text-slate-600">หมายเหตุ</label>
                         <input
                           value={row.notes}

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import type { RecipeUnit } from "@/lib/recipe-units";
+import type { PackagingUse } from "@/lib/service-modes";
 import {
   describeRecipeError,
   loadSubrecipeOptions,
@@ -13,6 +14,7 @@ import {
   prepareRecipeComponents,
   RECIPE_QUANTITY_INPUT,
   RecipeComponentEditor,
+  RecipePackagingField,
   RecipeYieldFields,
   type ComponentRow,
   type SubrecipeOption,
@@ -22,13 +24,17 @@ type Ingredient = {
   id: string;
   name: string;
   base_unit_code: string;
+  item_type: "food" | "packaging";
 };
 
 type RecipeItem = {
   ingredient_id: string;
   quantity_base: string;
   notes: string;
+  packaging_for: PackagingUse;
 };
+
+const emptyItem = (): RecipeItem => ({ ingredient_id: "", quantity_base: "", notes: "", packaging_for: "all" });
 
 export default function NewRecipePage() {
   const supabase = useMemo(() => createClient(), []);
@@ -92,7 +98,7 @@ export default function NewRecipePage() {
       const [ingredientResult, subrecipeResult] = await Promise.all([
         supabase
           .from("ingredients")
-          .select("id, name, base_unit_code")
+          .select("id, name, base_unit_code, item_type")
           .eq("organization_id", membership.organization_id)
           .eq("is_active", true)
           .order("name"),
@@ -111,7 +117,7 @@ export default function NewRecipePage() {
       const ingredientOptions = ingredientResult.data ?? [];
       setIngredients(ingredientOptions);
       if (ingredientOptions.length > 0) {
-        setItems([{ ingredient_id: "", quantity_base: "", notes: "" }]);
+        setItems([emptyItem()]);
       }
       setSubrecipes(subrecipeResult.recipes ?? []);
       setReady(true);
@@ -127,24 +133,17 @@ export default function NewRecipePage() {
   const lineLimitReached = items.length + components.length >= MAX_RECIPE_LINES;
 
   function addItem() {
-    setItems((current) => [
-      ...current,
-      { ingredient_id: "", quantity_base: "", notes: "" },
-    ]);
+    setItems((current) => [...current, emptyItem()]);
   }
 
   function removeItem(index: number) {
     setItems((current) => current.filter((_, i) => i !== index));
   }
 
-  function updateItem(
-    index: number,
-    field: keyof RecipeItem,
-    value: string
-  ) {
+  function updateItem(index: number, patch: Partial<RecipeItem>) {
     setItems((current) =>
       current.map((item, i) =>
-        i === index ? { ...item, [field]: value } : item
+        i === index ? { ...item, ...patch } : item
       )
     );
   }
@@ -177,6 +176,7 @@ export default function NewRecipePage() {
         ingredient_id: item.ingredient_id,
         quantity_base: quantity,
         notes: item.notes.trim() || null,
+        packaging_for: item.packaging_for,
       });
     }
 
@@ -202,7 +202,7 @@ export default function NewRecipePage() {
     setSaving(true);
 
     const { data, error: rpcError } = await supabase.rpc(
-      "save_menu_recipe",
+      "save_menu_recipe_with_packaging",
       {
         p_recipe_id: null,
         p_name: name.trim(),
@@ -375,7 +375,7 @@ export default function NewRecipePage() {
                           <select
                             value={item.ingredient_id}
                             onChange={(e) =>
-                              updateItem(index, "ingredient_id", e.target.value)
+                              updateItem(index, { ingredient_id: e.target.value, packaging_for: "all" })
                             }
                             className="w-full rounded-lg border border-slate-300 px-3 py-2"
                           >
@@ -386,6 +386,7 @@ export default function NewRecipePage() {
                                 value={ingredient.id}
                               >
                                 {ingredient.name}
+                                {ingredient.item_type === "packaging" && " (บรรจุภัณฑ์)"}
                               </option>
                             ))}
                           </select>
@@ -405,7 +406,7 @@ export default function NewRecipePage() {
                             {...RECIPE_QUANTITY_INPUT}
                             value={item.quantity_base}
                             onChange={(e) =>
-                              updateItem(index, "quantity_base", e.target.value)
+                              updateItem(index, { quantity_base: e.target.value })
                             }
                             placeholder={
                               selectedIngredient?.base_unit_code === "pcs"
@@ -423,7 +424,7 @@ export default function NewRecipePage() {
                           <input
                             value={item.notes}
                             onChange={(e) =>
-                              updateItem(index, "notes", e.target.value)
+                              updateItem(index, { notes: e.target.value })
                             }
                             placeholder="เช่น หั่นเตรียมไว้"
                             className="w-full rounded-lg border border-slate-300 px-3 py-2"
@@ -439,6 +440,15 @@ export default function NewRecipePage() {
                             ลบ
                           </button>
                         </div>
+                        {selectedIngredient?.item_type === "packaging" && (
+                          <div className="md:col-span-5">
+                            <RecipePackagingField
+                              name={selectedIngredient.name}
+                              value={item.packaging_for}
+                              onChange={(value) => updateItem(index, { packaging_for: value })}
+                            />
+                          </div>
+                        )}
                       </div>
                     );
                   })}
