@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { ThaiDateInput } from "@/components/thai-date-input";
 
 type Ingredient = {
   id: string;
@@ -470,17 +471,19 @@ export default function NewPurchaseOrderPage() {
             </select>
           </label>
 
-          <label className="block">
+          <div className="block">
             <span className="mb-1 block text-sm font-medium">
               วันที่คาดว่าจะได้รับ
             </span>
-            <input
-              type="date"
+            <ThaiDateInput
+              label="วันที่คาดว่าจะได้รับ"
               value={expectedDate}
-              onChange={(event) => setExpectedDate(event.target.value)}
-              className="w-full rounded-lg border p-2.5"
+              yearsBack={0}
+              yearsForward={2}
+              showToday
+              onChange={setExpectedDate}
             />
-          </label>
+          </div>
 
           <label className="block">
             <span className="mb-1 block text-sm font-medium">
