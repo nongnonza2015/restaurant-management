@@ -652,10 +652,10 @@ useEffect(() => {
         <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <p className="text-xs font-medium tracking-wide text-slate-500">
-              RESTAURANT MANAGEMENT / INVENTORY
+              ลับแล · คลังสินค้า
             </p>
 
-            <h1 className="mt-2 text-2xl font-bold text-slate-900">
+            <h1 className="mt-2 text-2xl font-bold text-emerald-950">
               ภาพรวมคลังวัตถุดิบ
             </h1>
 
@@ -675,7 +675,7 @@ useEffect(() => {
                 }
               />
               {realtimeConnected
-                ? "Realtime Connected"
+                ? "อัปเดตสดอยู่"
                 : "กำลังเชื่อมต่อ"}
             </span>
 
@@ -1107,7 +1107,7 @@ useEffect(() => {
                                 setCountMessage("");
                                 setCountRow(row);
                               }}
-                              className="mt-1 text-xs font-semibold text-blue-700 underline disabled:opacity-50"
+                              className="mt-1 text-xs font-semibold text-emerald-800 underline disabled:opacity-50"
                             >
                               นับสต็อกจริง
                             </button>
@@ -1186,7 +1186,7 @@ useEffect(() => {
 
             <Link
               href="/stock-movements"
-              className="text-sm font-medium text-blue-700 hover:underline"
+              className="text-sm font-medium text-emerald-800 hover:underline"
             >
               ดูทั้งหมด →
             </Link>
@@ -1283,7 +1283,7 @@ useEffect(() => {
           )}
 
           <p>
-            Restaurant Management System · Inventory Dashboard
+            ลับแล lablarr · ระบบจัดการร้าน
           </p>
         </footer>
 
@@ -1311,7 +1311,7 @@ function SummaryCard({
     default: "text-slate-900",
     amber: "text-amber-700",
     red: "text-red-700",
-    blue: "text-blue-700",
+    blue: "text-emerald-800",
   };
 
   return (
@@ -1347,7 +1347,7 @@ function QuickLink({
   return (
     <Link
       href={href}
-      className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-blue-300 hover:bg-blue-50"
+      className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-emerald-300 hover:bg-emerald-50"
     >
       <p className="font-semibold text-slate-900">
         {title}

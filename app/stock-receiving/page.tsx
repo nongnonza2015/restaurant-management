@@ -1183,10 +1183,10 @@ useEffect(() => {
         <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <p className="text-xs font-medium tracking-wide text-slate-500">
-              INVENTORY / STOCK RECEIVING
+              ลับแล · คลังสินค้า
             </p>
 
-            <h1 className="mt-2 text-2xl font-bold text-slate-900">
+            <h1 className="mt-2 text-2xl font-bold text-emerald-950">
               รับวัตถุดิบเข้าคลัง
             </h1>
 
@@ -1205,7 +1205,7 @@ useEffect(() => {
               }
             />
             {realtimeConnected
-              ? "Realtime Connected"
+              ? "อัปเดตสดอยู่"
               : "กำลังเชื่อมต่อ"}
           </div>
         </header>
@@ -1267,7 +1267,7 @@ useEffect(() => {
             </div>
 
   {/* RECEIVING MODE */}
-  <div className="mb-5 rounded-lg border border-blue-200 bg-blue-50 p-4">
+  <div className="mb-5 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
     <label className="mb-2 block text-sm font-semibold text-slate-800">
       รูปแบบการรับสินค้า
     </label>
@@ -1283,7 +1283,7 @@ useEffect(() => {
           setPurchaseOrderItems([]);
         }
       }}
-      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
     >
       <option value="normal">
         รับสต๊อกทั่วไป
@@ -1305,7 +1305,7 @@ useEffect(() => {
             void handlePurchaseOrderChange(e.target.value)
           }
           disabled={loadingPurchaseOrder}
-          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 disabled:opacity-60"
+          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100 disabled:opacity-60"
         >
           <option value="">
             -- เลือกใบสั่งซื้อ --
@@ -1319,7 +1319,7 @@ useEffect(() => {
         </select>
 
         {loadingPurchaseOrder && (
-          <p className="mt-2 text-sm text-blue-700">
+          <p className="mt-2 text-sm text-emerald-800">
             กำลังโหลดรายการสินค้า...
           </p>
         )}
@@ -1360,7 +1360,7 @@ useEffect(() => {
                   value={warehouseId}
                   onChange={(e) => setWarehouseId(e.target.value)}
                   required
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                 >
                   <option value="">เลือกคลังสินค้า</option>
 
@@ -1380,7 +1380,7 @@ useEffect(() => {
                 <select
                   value={supplierId}
                   onChange={(e) => setSupplierId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                 >
                   <option value="">ไม่ระบุผู้จำหน่าย</option>
 
@@ -1405,7 +1405,7 @@ useEffect(() => {
                   value={invoiceNo}
                   onChange={(e) => setInvoiceNo(e.target.value)}
                   placeholder="เช่น INV-00125"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                 />
               </div>
 
@@ -1418,7 +1418,7 @@ useEffect(() => {
                   value={receiptNotes}
                   onChange={(e) => setReceiptNotes(e.target.value)}
                   placeholder="รายละเอียดเพิ่มเติม..."
-                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                 />
               </div>
             </div>
@@ -1495,7 +1495,7 @@ useEffect(() => {
                 รับแล้ว: {item.received_qty_base} หน่วยฐาน
               </p>
 
-              <p className="font-medium text-blue-700">
+              <p className="font-medium text-emerald-800">
                 ค้างรับ: {remainingPurchase.toFixed(3)}{" "}
                 {item.purchase_unit_code}
               </p>
@@ -1613,7 +1613,7 @@ useEffect(() => {
                 type="button"
                 onClick={addLine}
                 disabled={lines.length >= 30 || ingredients.length === 0}
-                className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
               >
                 + เพิ่มรายการ
               </button>
@@ -1826,38 +1826,38 @@ useEffect(() => {
 
                     {/* CALCULATION PREVIEW */}
                     {estimate && (
-                      <div className="mt-4 grid grid-cols-1 gap-3 rounded-lg border border-blue-100 bg-blue-50 p-4 sm:grid-cols-3">
+                      <div className="mt-4 grid grid-cols-1 gap-3 rounded-lg border border-emerald-100 bg-emerald-50 p-4 sm:grid-cols-3">
                         <div>
-                          <p className="text-xs text-blue-700">
+                          <p className="text-xs text-emerald-800">
                             จำนวนที่เข้าสต๊อก
                           </p>
 
-                          <p className="mt-1 text-lg font-bold text-blue-950">
+                          <p className="mt-1 text-lg font-bold text-emerald-950">
                             {formatNumber(estimate.baseQty)}{" "}
                             {estimate.baseUnit}
                           </p>
                         </div>
 
                         <div>
-                          <p className="text-xs text-blue-700">
+                          <p className="text-xs text-emerald-800">
                             ต้นทุนต่อหน่วยฐาน
                           </p>
 
-                          <p className="mt-1 text-lg font-bold text-blue-950">
+                          <p className="mt-1 text-lg font-bold text-emerald-950">
                             {formatCurrency(estimate.unitCost)}
                           </p>
 
-                          <p className="text-xs text-blue-700">
+                          <p className="text-xs text-emerald-800">
                             ต่อ {estimate.baseUnit}
                           </p>
                         </div>
 
                         <div>
-                          <p className="text-xs text-blue-700">
+                          <p className="text-xs text-emerald-800">
                             มูลค่ารับเข้า
                           </p>
 
-                          <p className="mt-1 text-lg font-bold text-blue-950">
+                          <p className="mt-1 text-lg font-bold text-emerald-950">
                             {formatCurrency(
                               Number(line.total_cost)
                             )}
@@ -1919,7 +1919,7 @@ useEffect(() => {
                       loadingPurchaseOrder ||
                       purchaseOrderItems.length === 0))
                 }
-                className="rounded-lg bg-blue-600 px-6 py-3 font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                className="rounded-lg bg-emerald-800 px-6 py-3 font-semibold text-white shadow-sm transition hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {saving
                   ? "กำลังบันทึก..."
@@ -2077,7 +2077,7 @@ useEffect(() => {
 
         {/* FOOTER */}
         <footer className="pb-6 text-center text-xs text-slate-400">
-          Restaurant Management System · Stock Receiving Module
+          ลับแล lablarr · ระบบจัดการร้าน
         </footer>
 
       </div>

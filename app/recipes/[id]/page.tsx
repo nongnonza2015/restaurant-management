@@ -410,7 +410,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
 
   if (loading) {
     return (
-      <main className="min-h-screen bg-slate-50 p-6">
+      <main className="min-h-screen lablarr-workspace p-6">
         <div className="mx-auto max-w-5xl rounded-xl bg-white p-8 text-center">กำลังโหลดรายละเอียดสูตรอาหาร...</div>
       </main>
     );
@@ -418,9 +418,9 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
 
   if (!recipe) {
     return (
-      <main className="min-h-screen bg-slate-50 p-6">
+      <main className="min-h-screen lablarr-workspace p-6">
         <div className="mx-auto max-w-5xl space-y-4">
-          <Link href="/recipes" className="text-blue-600 hover:underline">
+          <Link href="/recipes" className="text-emerald-700 hover:underline">
             ← กลับหน้าสูตรอาหาร
           </Link>
           <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">{error || "ไม่พบสูตรอาหาร"}</div>
@@ -432,16 +432,16 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
   const level = foodCostPercent !== null ? foodCostLevel(foodCostPercent) : null;
 
   return (
-    <main className="min-h-screen bg-slate-50 p-4 sm:p-6">
+    <main className="min-h-screen lablarr-workspace p-4 sm:p-6">
       <div className="mx-auto max-w-5xl space-y-6">
         <div>
-          <Link href="/recipes" className="text-sm text-blue-600 hover:underline">
+          <Link href="/recipes" className="text-sm text-emerald-700 hover:underline">
             ← กลับหน้าสูตรอาหาร
           </Link>
 
           <div className="mt-3 flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h1 className="text-2xl font-bold text-slate-900">{recipe.name}</h1>
+              <h1 className="text-2xl font-bold text-emerald-950">{recipe.name}</h1>
               <p className="mt-1 text-sm text-slate-500">
                 รหัสสูตร: {recipe.recipe_code || "-"} · หมวดหมู่: {recipe.category || "-"} · สูตรนี้ได้ {num(servings, 3)} {unitLabel}
               </p>
@@ -460,7 +460,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
                 <>
                   <Link
                     href={`/recipes/${recipe.id}/edit`}
-                    className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+                    className="rounded-lg bg-emerald-800 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-900"
                   >
                     แก้ไขสูตร
                   </Link>
@@ -521,7 +521,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
                   type="button"
                   onClick={savePrice}
                   disabled={savingPrice}
-                  className="shrink-0 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="shrink-0 rounded-lg bg-emerald-800 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-900 disabled:opacity-50"
                 >
                   {savingPrice ? "..." : "บันทึก"}
                 </button>
@@ -578,7 +578,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
               {components.map(({ child, child_recipe_id, quantity }) => (
                 <li key={child_recipe_id} className="flex flex-wrap items-center justify-between gap-2 py-3">
                   <div>
-                    <Link href={`/recipes/${child_recipe_id}`} className="font-medium text-blue-700 underline">
+                    <Link href={`/recipes/${child_recipe_id}`} className="font-medium text-emerald-800 underline">
                       {child?.name ?? "สูตรย่อย"}
                     </Link>
                     {child?.is_active === false && (
@@ -725,7 +725,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
             <h2 className="text-lg font-semibold text-slate-900">
               โภชนาการต่อ {nutritionBasis} {unitLabel} (โดยประมาณ)
             </h2>
-            <Link href="/nutrition" className="text-sm text-blue-600 hover:underline">
+            <Link href="/nutrition" className="text-sm text-emerald-700 hover:underline">
               แก้ข้อมูลโภชนาการวัตถุดิบ →
             </Link>
           </div>
@@ -792,7 +792,7 @@ export default function RecipeDetailPage() {
   return (
     <Suspense
       fallback={
-        <main className="min-h-screen bg-slate-50 p-6">
+        <main className="min-h-screen lablarr-workspace p-6">
           <div className="mx-auto max-w-5xl rounded-xl bg-white p-8 text-center">กำลังโหลดรายละเอียดสูตรอาหาร...</div>
         </main>
       }

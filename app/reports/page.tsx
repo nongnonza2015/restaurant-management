@@ -125,7 +125,7 @@ function ProfitTable({ rows, order }: { rows: RecipeProfit[]; order: "high" | "l
           {sorted.map((row) => (
             <tr key={row.recipe_id} className="tabular-nums">
               <th scope="row" className="px-3 py-3 text-left font-medium">
-                <Link href={`/recipes/${row.recipe_id}`} className="text-blue-700 underline">{row.recipe_name}</Link>
+                <Link href={`/recipes/${row.recipe_id}`} className="text-emerald-800 underline">{row.recipe_name}</Link>
               </th>
               <td className="px-3 py-3 text-right">
                 {row.selling_price === null ? "ยังไม่ตั้งราคา" : baht.format(row.selling_price)}
@@ -213,7 +213,7 @@ async function ReportContent({ searchParams }: { searchParams: SearchParams }) {
                 prefetch={false}
                 scroll={false}
                 className={`rounded-md border px-3 py-2 text-sm font-medium ${order === profit
-                  ? "border-blue-200 bg-blue-50 text-blue-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}
               >
                 {order === "high" ? "กำไรสูงก่อน" : "กำไรต่ำก่อน"}
               </Link>
@@ -229,7 +229,7 @@ async function ReportContent({ searchParams }: { searchParams: SearchParams }) {
               prefetch={false}
               scroll={false}
               className={`rounded-md border px-3 py-2 text-sm font-medium ${mode === service
-                ? "border-blue-200 bg-blue-50 text-blue-800" : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}
+                ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}
             >
               {SERVICE_MODE_LABELS[mode]}
             </Link>
@@ -245,9 +245,9 @@ async function ReportContent({ searchParams }: { searchParams: SearchParams }) {
 
 export default function ReportsPage({ searchParams }: { searchParams: SearchParams }) {
   return (
-    <main className="min-h-screen bg-slate-50 p-4 md:p-8">
+    <main className="min-h-screen lablarr-workspace p-4 md:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
-        <h1 className="text-2xl font-bold text-slate-900">รายงาน</h1>
+        <h1 className="text-2xl font-bold text-emerald-950">รายงาน</h1>
         <Suspense fallback={<p role="status" className="text-sm text-slate-600">กำลังโหลดรายงาน…</p>}>
           <ReportContent searchParams={searchParams} />
         </Suspense>

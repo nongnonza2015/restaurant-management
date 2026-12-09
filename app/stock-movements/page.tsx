@@ -629,10 +629,10 @@ export default function StockMovementsPage() {
         <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <p className="text-xs font-medium tracking-wide text-slate-500">
-              INVENTORY / STOCK MOVEMENTS
+              ลับแล · คลังสินค้า
             </p>
 
-            <h1 className="mt-2 text-2xl font-bold text-slate-900">
+            <h1 className="mt-2 text-2xl font-bold text-emerald-950">
               ประวัติและการเบิกวัตถุดิบ
             </h1>
 
@@ -651,7 +651,7 @@ export default function StockMovementsPage() {
               }
             />
             {realtimeConnected
-              ? "Realtime Connected"
+              ? "อัปเดตสดอยู่"
               : "กำลังเชื่อมต่อ"}
           </div>
         </header>
@@ -736,7 +736,7 @@ export default function StockMovementsPage() {
                     className={
                       "rounded-lg border p-4 text-left transition " +
                       (movementType === "PRODUCTION_OUT"
-                        ? "border-blue-600 bg-blue-50 ring-1 ring-blue-600"
+                        ? "border-emerald-700 bg-emerald-50 ring-1 ring-emerald-700"
                         : "border-slate-200 bg-white hover:bg-slate-50")
                     }
                   >
@@ -846,12 +846,12 @@ export default function StockMovementsPage() {
                     </p>
                   </div>
 
-                  <div className="rounded-lg border border-slate-200 bg-blue-50 p-4">
-                    <p className="text-xs text-blue-700">
+                  <div className="rounded-lg border border-slate-200 bg-emerald-50 p-4">
+                    <p className="text-xs text-emerald-800">
                       ปริมาณที่เบิกได้ตามประเภท
                     </p>
 
-                    <p className="mt-1 text-2xl font-bold text-blue-950">
+                    <p className="mt-1 text-2xl font-bold text-emerald-950">
                       {numberFormat(eligibleQty)}{" "}
                       {UNIT_LABELS[selectedIngredient.base_unit_code]}
                     </p>
@@ -963,7 +963,7 @@ export default function StockMovementsPage() {
               <button
                 type="submit"
                 disabled={!canSubmit}
-                className="w-full rounded-lg bg-blue-600 px-6 py-3 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                className="w-full rounded-lg bg-emerald-800 px-6 py-3 font-semibold text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
               >
                 {saving
                   ? "กำลังบันทึก..."
@@ -1158,7 +1158,7 @@ export default function StockMovementsPage() {
         </section>
 
         <footer className="pb-6 text-center text-xs text-slate-400">
-          Restaurant Management System · Stock Movement & FEFO
+          ลับแล lablarr · ระบบจัดการร้าน
         </footer>
       </div>
     </main>

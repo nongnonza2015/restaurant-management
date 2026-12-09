@@ -390,14 +390,15 @@ export default function NewPurchaseOrderPage() {
 
   if (loading) {
     return (
-      <main className="p-6">
+      <main className="lablarr-workspace min-h-screen p-6">
         <p>กำลังโหลดข้อมูล...</p>
       </main>
     );
   }
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 p-4 md:p-6">
+    <main className="lablarr-workspace min-h-screen p-4 md:p-6">
+      <div className="mx-auto max-w-6xl space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">
@@ -608,7 +609,7 @@ export default function NewPurchaseOrderPage() {
                       item.purchase_unit_code !==
                         ingredient.base_unit_code &&
                       item.purchase_unit_code && (
-                        <p className="mt-1 text-xs text-blue-700">
+                        <p className="mt-1 text-xs text-emerald-800">
                           ตั้งค่า conversion แล้ว
                         </p>
                       )}
@@ -700,11 +701,12 @@ export default function NewPurchaseOrderPage() {
             suppliers.length === 0 ||
             warehouses.length === 0
           }
-          className="rounded-lg bg-blue-600 px-6 py-3 font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+          className="rounded-lg bg-emerald-800 px-6 py-3 font-medium text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {saving ? "กำลังบันทึก..." : "บันทึก Draft"}
         </button>
       </section>
+      </div>
     </main>
   );
 }

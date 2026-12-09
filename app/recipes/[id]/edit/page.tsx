@@ -301,7 +301,7 @@ function EditRecipeContent() {
 
   if (!loadedRecipe) {
     return (
-      <main className="min-h-screen bg-slate-50 p-6">
+      <main className="min-h-screen lablarr-workspace p-6">
         <div className="mx-auto max-w-5xl rounded-xl bg-white p-8 text-center">กำลังโหลด...</div>
       </main>
     );
@@ -309,9 +309,9 @@ function EditRecipeContent() {
 
   if (loadedRecipe.error) {
     return (
-      <main className="min-h-screen bg-slate-50 p-4 sm:p-6">
+      <main className="min-h-screen lablarr-workspace p-4 sm:p-6">
         <div className="mx-auto max-w-5xl space-y-4">
-          <Link href={`/recipes/${recipeId}`} className="text-sm text-blue-600 hover:underline">
+          <Link href={`/recipes/${recipeId}`} className="text-sm text-emerald-700 hover:underline">
             ← กลับหน้ารายละเอียดสูตร
           </Link>
           <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
@@ -326,13 +326,13 @@ function EditRecipeContent() {
   const lineLimitReached = items.length + components.length >= MAX_RECIPE_LINES;
 
   return (
-    <main className="min-h-screen bg-slate-50 p-4 sm:p-6">
+    <main className="min-h-screen lablarr-workspace p-4 sm:p-6">
       <div className="mx-auto max-w-5xl space-y-6">
         <div>
-          <Link href={`/recipes/${recipeId}`} className="text-sm text-blue-600 hover:underline">
+          <Link href={`/recipes/${recipeId}`} className="text-sm text-emerald-700 hover:underline">
             ← กลับหน้ารายละเอียดสูตร
           </Link>
-          <h1 className="mt-2 text-2xl font-bold text-slate-900">แก้ไขสูตร: {name || "-"}</h1>
+          <h1 className="mt-2 text-2xl font-bold text-emerald-950">แก้ไขสูตร: {name || "-"}</h1>
         </div>
 
         {!canEdit && (
@@ -417,7 +417,7 @@ function EditRecipeContent() {
                   type="button"
                   onClick={() => setItems((current) => [...current, emptyRow()])}
                   disabled={lineLimitReached || !ingredients.some((item) => item.is_active && !usedIds.has(item.id))}
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="rounded-lg bg-emerald-800 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-900 disabled:opacity-50"
                 >
                   + เพิ่มวัตถุดิบ
                 </button>
@@ -543,7 +543,7 @@ function EditRecipeContent() {
             <button
               type="submit"
               disabled={!canEdit || saving}
-              className="rounded-lg bg-blue-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+              className="rounded-lg bg-emerald-800 px-6 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
             >
               {saving ? "กำลังบันทึก..." : "บันทึกการแก้ไข"}
             </button>
@@ -558,7 +558,7 @@ export default function EditRecipePage() {
   return (
     <Suspense
       fallback={
-        <main className="min-h-screen bg-slate-50 p-6">
+        <main className="min-h-screen lablarr-workspace p-6">
           <div className="mx-auto max-w-5xl rounded-xl bg-white p-8 text-center">กำลังโหลด...</div>
         </main>
       }

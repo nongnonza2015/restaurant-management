@@ -148,7 +148,10 @@ async function readMoney(supabase: Supabase, organizationId: string) {
     supabase.from("daily_sales_summaries").select("channel, sale_date, gross_amount, order_count")
       .eq("organization_id", organizationId).gte("sale_date", shiftDays(today, -14)).lte("sale_date", yesterday),
     supabase.from("sales_channel_settings").select("channel, gp_percent").eq("organization_id", organizationId),
-    supabase.from("channel_menu_prices").select("channel, recipe_id, price").eq("organization_id", organizationId),
+    readAll<{ channel: string; recipe_id: string; price: number }>((from, to) =>
+      supabase.from("channel_menu_prices").select("channel, recipe_id, price").eq("organization_id", organizationId)
+        .order("channel").order("recipe_id").range(from, to),
+    ).catch(() => null),
     supabase.rpc("get_recipe_profit_report", { p_organization_id: organizationId, p_service_mode: "takeaway" }),
   ]);
 
@@ -169,10 +172,12 @@ async function readMoney(supabase: Supabase, organizationId: string) {
     if (row.gp_percent !== null) gpByChannel.set(row.channel, Number(row.gp_percent) / 100);
   }
   const ownPrice = new Map<string, number>();
-  for (const row of (prices.data ?? []) as { channel: string; recipe_id: string; price: number }[]) {
+  for (const row of prices ?? []) {
     ownPrice.set(`${row.channel}:${row.recipe_id}`, Number(row.price));
   }
-  const losing = ((menus.data ?? []) as { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null }[])
+  const costAlertsAvailable = !settings.error && !menus.error && prices !== null;
+  const availableMenus = costAlertsAvailable ? menus.data ?? [] : [];
+  const losing = (availableMenus as { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null }[])
     .flatMap((menu) => SALES_CHANNELS.flatMap((channel) => {
       const gp = gpByChannel.get(channel);
       const price = ownPrice.get(`${channel}:${menu.recipe_id}`) ?? (menu.selling_price === null ? null : Number(menu.selling_price));
@@ -194,14 +199,15 @@ async function readMoney(supabase: Supabase, organizationId: string) {
     monthProfit: num(totals.net_received) - num(totals.food_cost) - num(totals.expenses),
     missingYesterday,
     losing,
+    costAlertsAvailable,
   };
 }
 
 function MoneyTile({ label, value, hint, tone = "plain" }: { label: string; value: string; hint?: string; tone?: "plain" | "good" | "bad" }) {
   return (
-    <div className="lablarr-panel rounded-2xl p-5">
+    <div className={`lablarr-panel min-w-0 rounded-2xl p-4 sm:p-5 ${tone === "good" ? "bg-[#f1f7eb]" : tone === "bad" ? "bg-[#fcf6e9]" : ""}`}>
       <p className="text-sm text-slate-600">{label}</p>
-      <p className={`mt-1 text-2xl font-bold tabular-nums ${tone === "bad" ? "text-red-700" : tone === "good" ? "text-emerald-800" : "text-slate-900"}`}>
+      <p className={`mt-1 break-words text-2xl font-bold tabular-nums ${tone === "bad" ? "text-red-700" : tone === "good" ? "text-emerald-800" : "text-slate-900"}`}>
         {value}
       </p>
       {hint && <p className="mt-1 text-xs text-slate-500">{hint}</p>}
@@ -227,7 +233,9 @@ async function MoneySummary({ supabase, organizationId }: { supabase: Supabase; 
     <section aria-labelledby="money-overview" className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
         <h2 id="money-overview" className="text-xl font-bold text-emerald-950 sm:text-2xl">ยอดขายและกำไร</h2>
-        <Link href="/finance" className="text-sm font-semibold text-emerald-800 underline underline-offset-2">ดูบัญชีเต็ม</Link>
+        <Link href="/finance" className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-[#dce5d5] bg-[#fffefa] px-3 text-sm font-semibold text-emerald-900 transition-colors hover:bg-[#e8f2e6]">
+          ดูบัญชีเต็ม <ArrowRight className="size-4" aria-hidden="true" />
+        </Link>
       </div>
       <div className="grid gap-4 sm:grid-cols-3">
         <MoneyTile
@@ -241,13 +249,13 @@ async function MoneySummary({ supabase, organizationId }: { supabase: Supabase; 
           value={baht.format(money.monthSales)}
           hint={change === null
             ? "เดือนที่แล้วยังไม่มีข้อมูลให้เทียบ"
-            : `${change >= 0 ? "▲" : "▼"} ${percent.format(Math.abs(change))} เทียบเดือนที่แล้วถึงวันที่ ${Number(money.lastMonthEnd.slice(8))} (${baht.format(money.lastMonthSales)})`}
-          tone={change === null ? "plain" : change >= 0 ? "good" : "bad"}
+            : `${change === 0 ? "เท่าเดิม" : `${change > 0 ? "เพิ่ม" : "ลด"} ${percent.format(Math.abs(change))}`} เทียบเดือนที่แล้วถึงวันที่ ${Number(money.lastMonthEnd.slice(8))} (${baht.format(money.lastMonthSales)})`}
+          tone={change === null || change === 0 ? "plain" : change > 0 ? "good" : "bad"}
         />
         <MoneyTile
-          label="กำไรสุทธิเดือนนี้"
+          label="กำไรเดือนนี้ตามที่บันทึก"
           value={baht.format(money.monthProfit)}
-          hint="เงินที่แอปโอน − ต้นทุนอาหาร − ค่าใช้จ่าย"
+          hint="ยอดรับจริงหรือประมาณการ หักต้นทุนและค่าใช้จ่าย"
           tone={money.monthProfit >= 0 ? "good" : "bad"}
         />
       </div>
@@ -259,6 +267,7 @@ async function MoneySummary({ supabase, organizationId }: { supabase: Supabase; 
         </p>
       )}
 
+      {!money.costAlertsAvailable && <p role="status" className="text-sm text-slate-600">โหลดข้อมูลราคาและต้นทุนสำหรับแจ้งเตือนกำไรไม่ครบ</p>}
       {money.losing.length > 0 && (
         <AlertSection
           title="เมนูที่ขายแล้วขาดทุนหลังหัก GP"
@@ -297,16 +306,29 @@ async function DashboardAlerts() {
   if (!membership) return <p>ไม่พบข้อมูลร้านอาหารสำหรับบัญชีนี้</p>;
 
   const canSeeMoney = membership.role === "owner" || membership.role === "manager";
+  return (
+    <div className="space-y-6 md:space-y-8">
+      {canSeeMoney && (
+        <Suspense fallback={<p role="status" className="text-sm text-slate-600">กำลังโหลดยอดขายและกำไร…</p>}>
+          <MoneySummary supabase={supabase} organizationId={membership.organization_id} />
+        </Suspense>
+      )}
+      <Suspense fallback={<p role="status" className="text-sm text-slate-600">กำลังโหลดรายการแจ้งเตือนสต็อก…</p>}>
+        <StockSummary supabase={supabase} organizationId={membership.organization_id} />
+      </Suspense>
+    </div>
+  );
+}
+
+async function StockSummary({ supabase, organizationId }: { supabase: Supabase; organizationId: string }) {
   let alerts: Awaited<ReturnType<typeof readAlerts>>;
   try {
-    alerts = await readAlerts(supabase, membership.organization_id);
+    alerts = await readAlerts(supabase, organizationId);
   } catch {
     return <p role="alert" className="text-red-700">โหลดรายการแจ้งเตือนสต็อกไม่สำเร็จ กรุณาลองใหม่</p>;
   }
 
   return (
-    <div className="space-y-6 md:space-y-8">
-    {canSeeMoney && <MoneySummary supabase={supabase} organizationId={membership.organization_id} />}
     <section aria-labelledby="stock-overview" className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
         <h2 id="stock-overview" className="text-xl font-bold text-emerald-950 sm:text-2xl">สิ่งที่ต้องดูในคลัง</h2>
@@ -355,7 +377,6 @@ async function DashboardAlerts() {
         </AlertSection>
       </div>
     </section>
-    </div>
   );
 }
 

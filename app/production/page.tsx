@@ -415,7 +415,7 @@ export default function ProductionPage() {
     <main className="min-h-screen bg-[#F5F7FB] p-4 text-slate-800 sm:p-6">
       <div className="mx-auto max-w-5xl space-y-6">
         <header>
-          <h1 className="text-2xl font-bold text-slate-900">บันทึกการผลิต</h1>
+          <h1 className="text-2xl font-bold text-emerald-950">บันทึกการผลิต</h1>
           <p className="mt-1 text-sm text-slate-500">
             เลือกเมนูและจำนวนที่ทำ ระบบจะตัดวัตถุดิบออกจากคลังตามสูตร (ล็อตที่ใกล้หมดอายุก่อน)
           </p>
@@ -638,7 +638,7 @@ export default function ProductionPage() {
             <button
               type="submit"
               disabled={saving || !canSubmit}
-              className="shrink-0 rounded-lg bg-blue-600 px-6 py-3 font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+              className="shrink-0 rounded-lg bg-emerald-800 px-6 py-3 font-semibold text-white shadow-sm transition hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {saving ? "กำลังบันทึก..." : "ยืนยันการผลิต"}
             </button>

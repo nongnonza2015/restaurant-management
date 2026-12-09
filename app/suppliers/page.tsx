@@ -406,10 +406,10 @@ export default function SuppliersPage() {
         <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <p className="text-xs font-medium tracking-wide text-slate-500">
-              PURCHASING / SUPPLIER MANAGEMENT
+              ลับแล · จัดซื้อ
             </p>
 
-            <h1 className="mt-2 text-2xl font-bold text-slate-900">
+            <h1 className="mt-2 text-2xl font-bold text-emerald-950">
               จัดการผู้จำหน่าย
             </h1>
 
@@ -427,7 +427,7 @@ export default function SuppliersPage() {
             />
 
             {realtimeConnected
-              ? "Realtime Connected"
+              ? "อัปเดตสดอยู่"
               : "กำลังเชื่อมต่อ"}
           </div>
         </header>
@@ -515,7 +515,7 @@ export default function SuppliersPage() {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="เช่น ร้านหมูสดตลาดสด"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                 />
               </div>
 
@@ -528,7 +528,7 @@ export default function SuppliersPage() {
                   value={contactName}
                   onChange={(e) => setContactName(e.target.value)}
                   placeholder="ชื่อเจ้าของร้านหรือพนักงานขาย"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                 />
               </div>
 
@@ -542,7 +542,7 @@ export default function SuppliersPage() {
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="เช่น 0812345678"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                 />
               </div>
 
@@ -555,7 +555,7 @@ export default function SuppliersPage() {
                   value={lineId}
                   onChange={(e) => setLineId(e.target.value)}
                   placeholder="LINE ID ผู้จำหน่าย"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                 />
               </div>
 
@@ -569,7 +569,7 @@ export default function SuppliersPage() {
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
                   placeholder="ที่อยู่ร้านหรือจุดจัดส่ง"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                 />
               </div>
 
@@ -583,7 +583,7 @@ export default function SuppliersPage() {
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="เช่น ส่งของทุกเช้า รับชำระเงินปลายเดือน..."
-                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                 />
               </div>
 
@@ -591,7 +591,7 @@ export default function SuppliersPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-lg bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="rounded-lg bg-emerald-800 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
                 >
                   {saving
                     ? "กำลังบันทึก..."
@@ -639,7 +639,7 @@ export default function SuppliersPage() {
               type="checkbox"
               checked={showInactive}
               onChange={(e) => setShowInactive(e.target.checked)}
-              className="h-4 w-4 accent-blue-600"
+              className="h-4 w-4 accent-emerald-700"
             />
             แสดงผู้จำหน่ายที่ปิดใช้งานด้วย
           </label>
@@ -748,7 +748,7 @@ export default function SuppliersPage() {
         </section>
 
         <footer className="pb-6 text-center text-xs text-slate-400">
-          Restaurant Management System · Supplier Management
+          ลับแล lablarr · ระบบจัดการร้าน
         </footer>
       </div>
     </main>

@@ -158,11 +158,11 @@ export default function RecipesPage() {
   const inactiveCount = recipes.length - activeCount;
 
   return (
-    <main className="min-h-screen bg-slate-50 p-4 md:p-8">
+    <main className="min-h-screen lablarr-workspace p-4 md:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
         <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">
+            <h1 className="text-2xl font-bold text-emerald-950">
               สูตรอาหาร (Recipes)
             </h1>
             <p className="mt-1 text-sm text-slate-500">
@@ -172,7 +172,7 @@ export default function RecipesPage() {
 
           <Link
             href="/recipes/new"
-            className="inline-flex items-center justify-center rounded-lg bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700"
+            className="inline-flex items-center justify-center rounded-lg bg-emerald-800 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-900"
           >
             + สร้างสูตรอาหาร
           </Link>
@@ -232,7 +232,7 @@ export default function RecipesPage() {
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               placeholder="ค้นหาชื่อสูตร / รหัส / หมวดหมู่"
-              className="w-full rounded-lg border border-slate-300 px-4 py-2 text-sm outline-none focus:border-blue-500 sm:max-w-sm"
+              className="w-full rounded-lg border border-slate-300 px-4 py-2 text-sm outline-none focus:border-emerald-600 sm:max-w-sm"
             />
           </div>
 
@@ -282,7 +282,7 @@ export default function RecipesPage() {
                       <td className="px-4 py-4">
                         <Link
                           href={`/recipes/${recipe.id}`}
-                          className="font-semibold text-blue-700 underline hover:text-blue-900"
+                          className="font-semibold text-emerald-800 underline hover:text-emerald-950"
                         >
                           {recipe.name}
                         </Link>
@@ -290,7 +290,7 @@ export default function RecipesPage() {
                           <Link
                             href={`/recipes/${recipe.id}/edit`}
                             aria-label={`แก้ไขสูตร ${recipe.name}`}
-                            className="mt-1 block w-fit text-xs font-medium text-blue-700 underline hover:text-blue-900"
+                            className="mt-1 block w-fit text-xs font-medium text-emerald-800 underline hover:text-emerald-950"
                           >
                             แก้ไขสูตร
                           </Link>

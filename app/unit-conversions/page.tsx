@@ -341,7 +341,7 @@ export default function UnitConversionsPage() {
 
   if (loading) {
     return (
-      <main className="min-h-screen bg-slate-50 p-6">
+      <main className="min-h-screen lablarr-workspace p-6">
         <div className="rounded-xl bg-white p-8 text-center">
           กำลังโหลดข้อมูล...
         </div>
@@ -354,7 +354,7 @@ export default function UnitConversionsPage() {
   // ========================================
 
   return (
-    <main className="min-h-screen bg-slate-50 p-4 sm:p-6">
+    <main className="min-h-screen lablarr-workspace p-4 sm:p-6">
       <div className="mx-auto max-w-5xl space-y-6">
 
         {/* HEADER */}
@@ -363,7 +363,7 @@ export default function UnitConversionsPage() {
             Inventory / Unit Conversion
           </p>
 
-          <h1 className="mt-1 text-2xl font-bold text-slate-900">
+          <h1 className="mt-1 text-2xl font-bold text-emerald-950">
             จัดการหน่วยแปลง
           </h1>
 
@@ -379,8 +379,8 @@ export default function UnitConversionsPage() {
               }
             />
             {realtimeConnected
-              ? "Realtime Connected"
-              : "กำลังเชื่อมต่อ Realtime"}
+              ? "อัปเดตสดอยู่"
+              : "กำลังเชื่อมต่อ…"}
           </div>
         </header>
 
@@ -448,18 +448,18 @@ export default function UnitConversionsPage() {
 
               {selectedIngredient && baseUnit && (
                 <>
-                  <div className="rounded-lg bg-blue-50 p-4">
-                    <p className="text-xs text-blue-700">
+                  <div className="rounded-lg bg-emerald-50 p-4">
+                    <p className="text-xs text-emerald-800">
                       หน่วยฐานของวัตถุดิบ
                     </p>
 
-                    <p className="mt-1 font-semibold text-blue-900">
+                    <p className="mt-1 font-semibold text-emerald-950">
                       {BASE_UNIT_LABELS[
                         selectedIngredient.base_unit_code
                       ]}
                     </p>
 
-                    <p className="mt-1 text-xs text-blue-700">
+                    <p className="mt-1 text-xs text-emerald-800">
                       ระบบจะเก็บจำนวนสต๊อกทั้งหมดด้วยหน่วยนี้
                     </p>
                   </div>
@@ -524,7 +524,7 @@ export default function UnitConversionsPage() {
                   !selectedIngredient ||
                   !selectedUnit
                 }
-                className="w-full rounded-lg bg-blue-600 px-5 py-3 font-medium text-white hover:bg-blue-700 disabled:opacity-50 sm:w-auto"
+                className="w-full rounded-lg bg-emerald-800 px-5 py-3 font-medium text-white hover:bg-emerald-900 disabled:opacity-50 sm:w-auto"
               >
                 {saving ? "กำลังบันทึก..." : "+ เพิ่มหน่วยแปลง"}
               </button>

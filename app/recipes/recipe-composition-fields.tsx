@@ -206,7 +206,7 @@ export function RecipeComponentEditor({ rows, options, disabled, onChange }: {
           type="button"
           onClick={() => onChange([...rows, { key: `component-${++nextKey.current}`, child_recipe_id: "", quantity: "" }])}
           disabled={disabled || !available}
-          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+          className="rounded-lg bg-emerald-800 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-900 disabled:opacity-50"
         >
           + เพิ่มสูตรย่อย
         </button>

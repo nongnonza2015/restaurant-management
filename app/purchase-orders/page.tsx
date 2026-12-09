@@ -67,7 +67,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 const STATUS_STYLES: Record<string, string> = {
   draft: "bg-slate-100 text-slate-700",
-  submitted: "bg-blue-100 text-blue-700",
+  submitted: "bg-emerald-100 text-emerald-800",
   approved: "bg-green-100 text-green-700",
   partially_received: "bg-amber-100 text-amber-800",
   received: "bg-emerald-100 text-emerald-800",
@@ -331,14 +331,14 @@ export default function PurchaseOrdersPage() {
   );
 
   return (
-    <main className="min-h-screen bg-slate-50 p-4 sm:p-6">
+    <main className="min-h-screen lablarr-workspace p-4 sm:p-6">
       <div className="mx-auto max-w-7xl space-y-6">
         <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <p className="text-sm text-slate-500">
               Purchasing
             </p>
-            <h1 className="mt-1 text-2xl font-bold text-slate-900">
+            <h1 className="mt-1 text-2xl font-bold text-emerald-950">
               Purchase Orders
             </h1>
             <p className="mt-1 text-sm text-slate-500">
@@ -350,7 +350,7 @@ export default function PurchaseOrdersPage() {
             type="button"
             onClick={() => router.push("/purchase-orders/new")}
             disabled={!canSubmit}
-            className="rounded-lg bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-lg bg-emerald-800 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-50"
           >
             + Create Purchase Order
           </button>
@@ -400,7 +400,7 @@ export default function PurchaseOrdersPage() {
                   void loadPurchaseOrders(organizationId);
                 }
               }}
-              className="text-sm font-medium text-blue-600 hover:text-blue-800"
+              className="text-sm font-medium text-emerald-700 hover:text-emerald-900"
             >
               Refresh
             </button>
@@ -497,7 +497,7 @@ export default function PurchaseOrdersPage() {
                                     "submit"
                                   )
                                 }
-                                className="rounded-md bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                                className="rounded-md bg-emerald-800 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
                               >
                                 {savingId === order.id
                                   ? "Saving..."
@@ -536,7 +536,7 @@ export default function PurchaseOrdersPage() {
         </section>
 
         <footer className="pb-6 text-center text-xs text-slate-400">
-          Restaurant Management System · Purchase Orders
+          ลับแล lablarr · ระบบจัดการร้าน
         </footer>
       </div>
     </main>

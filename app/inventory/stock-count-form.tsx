@@ -168,7 +168,7 @@ export function StockCountForm({
   }
 
   return (
-    <form onSubmit={save} className="mb-5 space-y-4 rounded-lg border border-blue-200 bg-blue-50 p-4">
+    <form onSubmit={save} className="mb-5 space-y-4 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 ref={heading} tabIndex={-1} className="font-semibold text-slate-900">
           นับสต็อกจริง · {label}
@@ -237,10 +237,10 @@ export function StockCountForm({
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       <div className="flex flex-wrap items-center gap-4">
         <button type="submit" disabled={!lot || saving || loading}
-          className="rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+          className="rounded-md bg-emerald-800 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
           {saving ? "กำลังบันทึก…" : "บันทึกยอดนับจริง"}
         </button>
-        <button type="button" disabled={saving || loading} onClick={reloadLots} className="text-sm font-medium text-blue-800 underline">
+        <button type="button" disabled={saving || loading} onClick={reloadLots} className="text-sm font-medium text-emerald-900 underline">
           โหลดล็อตใหม่
         </button>
       </div>

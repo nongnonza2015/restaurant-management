@@ -191,7 +191,7 @@ export function ThaiDateInput({
             <button
               type="button"
               onClick={() => update(bangkokToday())}
-              className="font-medium text-blue-600 hover:underline"
+              className="font-medium text-emerald-700 hover:underline"
             >
               วันนี้
             </button>

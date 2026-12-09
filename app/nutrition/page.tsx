@@ -254,7 +254,7 @@ export default function NutritionPage() {
     <main className="min-h-screen bg-[#F5F7FB] p-4 text-slate-800 sm:p-6">
       <div className="mx-auto max-w-6xl space-y-6">
         <header>
-          <h1 className="text-2xl font-bold text-slate-900">ข้อมูลโภชนาการ</h1>
+          <h1 className="text-2xl font-bold text-emerald-950">ข้อมูลโภชนาการ</h1>
           <p className="mt-1 text-sm text-slate-500">
             กรอกค่าโภชนาการของวัตถุดิบ (ของดิบ ต่อ 100 กรัม หรือ 100 มล.) เช่น จากฉลากสินค้า หรือตาราง
             คุณค่าทางโภชนาการของอาหารไทย (กรมอนามัย) — ระบบจะคำนวณโภชนาการต่อจานในหน้าสูตรอาหารให้
@@ -297,7 +297,7 @@ export default function NutritionPage() {
                         onClick={() => selectIngredient(item.id)}
                         className={
                           "flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm " +
-                          (active ? "bg-blue-50 text-blue-700" : "hover:bg-slate-50")
+                          (active ? "bg-emerald-50 text-emerald-800" : "hover:bg-slate-50")
                         }
                       >
                         <span>{item.name}</span>
@@ -333,8 +333,8 @@ export default function NutritionPage() {
                 </div>
 
                 {selected.base_unit_code === "pcs" && (
-                  <div className="rounded-lg bg-blue-50 p-4">
-                    <label className="mb-1 block text-sm font-medium text-blue-900">
+                  <div className="rounded-lg bg-emerald-50 p-4">
+                    <label className="mb-1 block text-sm font-medium text-emerald-950">
                       น้ำหนักเฉลี่ยต่อ 1 ชิ้น (กรัม) *
                     </label>
                     <input
@@ -346,9 +346,9 @@ export default function NutritionPage() {
                       value={form.grams_per_piece}
                       onChange={(e) => setForm({ ...form, grams_per_piece: e.target.value })}
                       placeholder="เช่น ไข่ไก่ 1 ฟอง ≈ 50"
-                      className="w-full max-w-xs rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm"
+                      className="w-full max-w-xs rounded-lg border border-emerald-200 bg-white px-3 py-2 text-sm"
                     />
-                    <p className="mt-1 text-xs text-blue-800">
+                    <p className="mt-1 text-xs text-emerald-900">
                       วัตถุดิบนี้นับเป็นชิ้น ระบบต้องรู้น้ำหนักจึงจะคิดโภชนาการได้
                     </p>
                   </div>
@@ -395,7 +395,7 @@ export default function NutritionPage() {
                   <button
                     type="submit"
                     disabled={saving}
-                    className="rounded-lg bg-blue-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                    className="rounded-lg bg-emerald-800 px-6 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
                   >
                     {saving ? "กำลังบันทึก..." : "บันทึก"}
                   </button>

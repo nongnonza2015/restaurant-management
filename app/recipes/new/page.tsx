@@ -234,17 +234,17 @@ export default function NewRecipePage() {
   }
 
   return (
-    <main className="min-h-screen bg-slate-50 p-6">
+    <main className="min-h-screen lablarr-workspace p-6">
       <div className="mx-auto max-w-5xl space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <Link
               href="/recipes"
-              className="text-sm text-blue-600 hover:underline"
+              className="text-sm text-emerald-700 hover:underline"
             >
               ← กลับหน้าสูตรอาหาร
             </Link>
-            <h1 className="mt-2 text-2xl font-bold text-slate-900">
+            <h1 className="mt-2 text-2xl font-bold text-emerald-950">
               เพิ่มสูตรอาหาร
             </h1>
             <p className="mt-1 text-sm text-slate-500">
@@ -342,7 +342,7 @@ export default function NewRecipePage() {
                   type="button"
                   onClick={addItem}
                   disabled={lineLimitReached || ingredients.length === 0}
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="rounded-lg bg-emerald-800 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-900 disabled:opacity-50"
                 >
                   + เพิ่มวัตถุดิบ
                 </button>
@@ -477,7 +477,7 @@ export default function NewRecipePage() {
             <button
               type="submit"
               disabled={!ready || saving}
-              className="rounded-lg bg-blue-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg bg-emerald-800 px-6 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {saving ? "กำลังบันทึก..." : "บันทึกสูตรอาหาร"}
             </button>

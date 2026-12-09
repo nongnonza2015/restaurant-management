@@ -452,7 +452,7 @@ export default function IngredientsPage() {
 
   if (loading) {
     return (
-      <main className="min-h-screen bg-slate-50 p-6">
+      <main className="min-h-screen lablarr-workspace p-6">
         <div className="mx-auto max-w-6xl rounded-xl bg-white p-8 text-center shadow-sm">
           กำลังโหลดข้อมูลร้านอาหาร...
         </div>
@@ -465,17 +465,17 @@ export default function IngredientsPage() {
   // ========================================
 
   return (
-    <main className="min-h-screen bg-slate-50 p-4 text-slate-800 sm:p-6">
+    <main className="min-h-screen lablarr-workspace p-4 text-slate-800 sm:p-6">
       <div className="mx-auto max-w-6xl space-y-6">
 
         {/* HEADER */}
         <header className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <div>
             <p className="text-sm text-slate-500">
-              Restaurant Management / Inventory
+              ลับแล · คลังสินค้า
             </p>
 
-            <h1 className="mt-1 text-2xl font-bold text-slate-900">
+            <h1 className="mt-1 text-2xl font-bold text-emerald-950">
               จัดการวัตถุดิบ
             </h1>
 
@@ -494,8 +494,8 @@ export default function IngredientsPage() {
               }
             />
             {realtimeConnected
-              ? "Realtime Connected"
-              : "กำลังเชื่อมต่อ Realtime"}
+              ? "อัปเดตสดอยู่"
+              : "กำลังเชื่อมต่อ…"}
           </div>
         </header>
 
@@ -587,7 +587,7 @@ export default function IngredientsPage() {
                   onChange={(e) => setName(e.target.value)}
                   required
                   placeholder="เช่น หมูสับ"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
                 />
               </div>
 
@@ -601,7 +601,7 @@ export default function IngredientsPage() {
                   value={sku}
                   onChange={(e) => setSku(e.target.value)}
                   placeholder="เช่น MEAT-001"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
                 />
               </div>
 
@@ -752,7 +752,7 @@ export default function IngredientsPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="rounded-lg bg-emerald-800 px-5 py-2.5 text-sm font-medium text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {saving
                     ? "กำลังบันทึก..."
@@ -773,7 +773,7 @@ export default function IngredientsPage() {
             </form>
           )}
 
-          <div className="mt-4 rounded-lg bg-blue-50 p-3 text-xs text-blue-800">
+          <div className="mt-4 rounded-lg bg-emerald-50 p-3 text-xs text-emerald-900">
             หมายเหตุ: หน่วยฐานของระบบคือ g, ml และ pcs
             ส่วนกิโลกรัม ลิตร หรือแพ็ก จะตั้งค่าอัตราแปลงหน่วยในขั้นตอนถัดไป
           </div>
@@ -933,7 +933,7 @@ export default function IngredientsPage() {
         </section>
 
         <footer className="pb-6 text-center text-xs text-slate-400">
-          Restaurant Management System · Inventory Module
+          ลับแล lablarr · ระบบจัดการร้าน
         </footer>
       </div>
     </main>

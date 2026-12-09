@@ -41,7 +41,7 @@ export function DateRangeForm({ from, to, group, profit, service }: {
         <button
           type="submit"
           disabled={!start || !end || reversed}
-          className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+          className="rounded-lg bg-emerald-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
         >
           ดูรายงาน
         </button>
