@@ -6,16 +6,20 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   Apple,
   ArrowLeftRight,
+  Bike,
   Boxes,
   ChartColumn,
   ChefHat,
   FolderSearch,
+  Landmark,
   LayoutDashboard,
   PieChart,
   LogOut,
   Menu,
   Package,
   PackagePlus,
+  Percent,
+  Receipt,
   Ruler,
   ShoppingCart,
   Truck,
@@ -54,6 +58,15 @@ const NAV: NavGroup[] = [
       { href: "/dashboard", label: "หน้าหลัก", icon: LayoutDashboard, roles: ALL },
       { href: "/reports", label: "รายงาน", icon: ChartColumn, roles: MANAGEMENT },
       { href: "/cost-analysis", label: "วิเคราะห์ต้นทุน (กราฟ)", icon: PieChart, roles: MANAGEMENT },
+    ],
+  },
+  {
+    title: "การเงิน",
+    items: [
+      { href: "/finance", label: "บัญชีและสถิติ", icon: Landmark, roles: MANAGEMENT },
+      { href: "/sales", label: "บันทึกยอดขายรายวัน", icon: Bike, roles: MANAGEMENT },
+      { href: "/expenses", label: "รายจ่ายของร้าน", icon: Receipt, roles: MANAGEMENT },
+      { href: "/sales-channels", label: "ตั้งค่า GP / ราคาในแอป", icon: Percent, roles: MANAGEMENT },
     ],
   },
   {
@@ -275,14 +288,14 @@ function Sidebar({ pathname }: { pathname: string }) {
             onClick={() => setOpen(false)}
             aria-hidden="true"
           />
-          <aside className="absolute inset-y-0 left-0 w-72 max-w-[85%] bg-white shadow-xl">
+          <aside className="absolute inset-y-0 left-0 w-72 max-w-[85%] bg-[#fffefa] shadow-xl">
             {content}
           </aside>
         </div>
       )}
 
       {/* Desktop sidebar */}
-      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 border-r border-slate-200 bg-white lg:block">
+      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 border-r border-[#dce5d5] bg-[#fffefa] lg:block">
         {content}
       </aside>
     </>

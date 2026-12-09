@@ -1,0 +1,411 @@
+import { Suspense } from "react";
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { FlexibleChart, type ChartDatum } from "@/components/charts/flexible-chart";
+import { CsvDownloadButton } from "@/components/csv-download-button";
+import {
+  CHANNEL_LABELS,
+  EXPENSE_LABELS,
+  FINANCE_MIGRATION_HINT,
+  isMissingFinanceTable,
+  type ExpenseCategory,
+  type SalesChannel,
+} from "@/lib/finance";
+import { createClient } from "@/lib/supabase/server";
+import { hasEnvVars } from "@/lib/utils";
+import { FinanceRangeForm } from "./range-form";
+
+type SearchParams = Promise<Record<string, string | string[] | undefined>>;
+
+type Totals = {
+  gross_sales: number;
+  shop_discount: number;
+  app_fees: number;
+  net_received: number;
+  food_cost: number;
+  expenses: number;
+  order_count: number;
+  items_sold: number;
+  sales_days: number;
+  has_missing_cost: boolean;
+  purchases: number;
+};
+
+type Month = Omit<Totals, "items_sold" | "sales_days" | "has_missing_cost" | "purchases"> & { period_start: string };
+
+type MenuRow = { recipe_name: string; quantity: number; gross: number; net: number; food_cost: number; profit: number };
+
+type FinanceReport = {
+  totals: Totals;
+  monthly: Month[];
+  daily_sales: ChartDatum[];
+  daily_net: ChartDatum[];
+  sales_by_channel: ChartDatum[];
+  fees_by_channel: ChartDatum[];
+  menus: MenuRow[];
+  expenses_by_category: ChartDatum[];
+};
+
+const bangkokDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Bangkok" });
+const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
+const number = new Intl.NumberFormat("th-TH", { maximumFractionDigits: 0 });
+const percent = new Intl.NumberFormat("th-TH", { style: "percent", maximumFractionDigits: 1 });
+const thaiMonth = new Intl.DateTimeFormat("th-TH", { month: "short", year: "2-digit", timeZone: "UTC" });
+const thaiDay = new Intl.DateTimeFormat("th-TH", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+function isIsoDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function shiftMonths(isoDate: string, months: number) {
+  const d = new Date(`${isoDate.slice(0, 7)}-01T00:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return d.toISOString().slice(0, 10);
+}
+
+function lastDayOfMonth(isoDate: string) {
+  const d = new Date(`${shiftMonths(isoDate, 1)}T00:00:00Z`);
+  d.setUTCDate(0);
+  return d.toISOString().slice(0, 10);
+}
+
+const n = (v: unknown) => Number(v) || 0;
+
+function Tile({ label, value, hint, tone = "plain" }: { label: string; value: string; hint?: string; tone?: "plain" | "good" | "bad" }) {
+  return (
+    <div className="lablarr-panel rounded-2xl p-5">
+      <p className="text-sm text-slate-600">{label}</p>
+      <p className={`mt-1 text-2xl font-bold tabular-nums ${tone === "bad" ? "text-red-700" : tone === "good" ? "text-emerald-800" : "text-slate-900"}`}>
+        {value}
+      </p>
+      {hint && <p className="mt-1 text-xs text-slate-500">{hint}</p>}
+    </div>
+  );
+}
+
+async function FinanceContent({ searchParams }: { searchParams: SearchParams }) {
+  if (!hasEnvVars) return <p role="alert">กรุณาตั้งค่าการเชื่อมต่อ Supabase ในไฟล์ .env.local</p>;
+
+  const supabase = await createClient();
+  const { data: auth } = await supabase.auth.getClaims();
+  if (!auth?.claims.sub) redirect("/auth/login");
+
+  const { data: membership, error } = await supabase
+    .from("organization_members")
+    .select("organization_id, role")
+    .eq("user_id", auth.claims.sub)
+    .limit(1)
+    .maybeSingle();
+
+  if (error) return <p role="alert" className="text-red-700">โหลดข้อมูลร้านไม่สำเร็จ กรุณาลองใหม่</p>;
+  if (membership?.role !== "owner" && membership?.role !== "manager") {
+    return <p className="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">หน้าบัญชีเปิดให้เจ้าของร้านและผู้จัดการ</p>;
+  }
+
+  const params = await searchParams;
+  const today = bangkokDate.format(new Date());
+  const thisMonth = `${today.slice(0, 7)}-01`;
+  const from = isIsoDate(params.from) ? params.from : thisMonth;
+  const to = isIsoDate(params.to) ? params.to : today;
+  const invalid = from > to;
+
+  const presets = [
+    { label: "เดือนนี้", from: thisMonth, to: today },
+    { label: "เดือนที่แล้ว", from: shiftMonths(today, -1), to: lastDayOfMonth(shiftMonths(today, -1)) },
+    { label: "3 เดือนล่าสุด", from: shiftMonths(today, -2), to: today },
+    { label: "ปีนี้", from: `${today.slice(0, 4)}-01-01`, to: today },
+  ];
+
+  const result = invalid ? null : await supabase.rpc("get_finance_report", {
+    p_organization_id: membership.organization_id,
+    p_start_date: from,
+    p_end_date: to,
+  });
+  const report = result?.data as FinanceReport | null | undefined;
+
+  const header = (
+    <section className="lablarr-panel space-y-4 rounded-2xl p-5">
+      <div className="flex flex-wrap gap-2" aria-label="ช่วงเวลาด่วน">
+        {presets.map((p) => {
+          const active = from === p.from && to === p.to;
+          return (
+            <Link
+              key={p.label}
+              href={{ pathname: "/finance", query: { from: p.from, to: p.to } }}
+              prefetch={false}
+              aria-current={active ? "true" : undefined}
+              className={`rounded-full border px-3 py-1 text-sm ${active
+                ? "border-emerald-300 bg-emerald-50 font-medium text-emerald-800"
+                : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}
+            >
+              {p.label}
+            </Link>
+          );
+        })}
+      </div>
+      <FinanceRangeForm key={`${from}:${to}`} from={from} to={to} />
+      {invalid && <p role="alert" className="text-sm text-red-700">กรุณาเลือกช่วงวันที่ให้ถูกต้อง</p>}
+    </section>
+  );
+
+  if (result?.error) {
+    return (
+      <>
+        {header}
+        <p role="alert" className="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">
+          {isMissingFinanceTable(result.error) ? FINANCE_MIGRATION_HINT : "โหลดข้อมูลบัญชีไม่สำเร็จ กรุณาลองใหม่"}
+        </p>
+      </>
+    );
+  }
+  if (!report) return header;
+
+  const t = report.totals;
+  const gross = n(t.gross_sales);
+  const fees = n(t.app_fees);
+  const discount = n(t.shop_discount);
+  const netReceived = n(t.net_received);
+  const food = n(t.food_cost);
+  const expenses = n(t.expenses);
+  const grossProfit = netReceived - food;
+  const netProfit = grossProfit - expenses;
+  const orders = n(t.order_count);
+
+  // Where 100 baht of sales goes. Only positive parts can be drawn as a share.
+  const whereMoneyGoes: ChartDatum[] = [
+    { label: "ค่า GP / ค่าธรรมเนียมแอป", value: fees },
+    { label: "ส่วนลดที่ร้านออก", value: discount },
+    { label: "ต้นทุนอาหารและบรรจุภัณฑ์", value: food },
+    { label: "ค่าใช้จ่ายร้าน", value: expenses },
+    { label: "กำไรสุทธิ", value: Math.max(0, netProfit) },
+  ];
+
+  const plLines: { label: string; key: keyof Month | "gross_profit" | "net_profit"; sign: "" | "−"; strong?: boolean }[] = [
+    { label: "ยอดขาย (ราคาเมนู)", key: "gross_sales", sign: "" },
+    { label: "ส่วนลดที่ร้านออก", key: "shop_discount", sign: "−" },
+    { label: "ค่า GP / ค่าธรรมเนียมแอป", key: "app_fees", sign: "−" },
+    { label: "เงินที่ร้านได้รับจริง", key: "net_received", sign: "", strong: true },
+    { label: "ต้นทุนอาหาร (ตามสูตร)", key: "food_cost", sign: "−" },
+    { label: "กำไรขั้นต้น", key: "gross_profit", sign: "", strong: true },
+    { label: "ค่าใช้จ่ายร้าน", key: "expenses", sign: "−" },
+    { label: "กำไรสุทธิ", key: "net_profit", sign: "", strong: true },
+  ];
+  const plValue = (m: Partial<Month>, key: (typeof plLines)[number]["key"]) => {
+    if (key === "gross_profit") return n(m.net_received) - n(m.food_cost);
+    if (key === "net_profit") return n(m.net_received) - n(m.food_cost) - n(m.expenses);
+    return n(m[key as keyof Month]);
+  };
+  const totalColumn: Partial<Month> = { gross_sales: gross, shop_discount: discount, app_fees: fees, net_received: netReceived, food_cost: food, expenses };
+
+  const csvRows: (string | number | null)[][] = [
+    ["งบกำไรขาดทุน ร้านลับแล", `${from} ถึง ${to}`],
+    [],
+    ["รายการ", ...report.monthly.map((m) => m.period_start.slice(0, 7)), "รวม"],
+    ...plLines.map((line) => [
+      line.label,
+      ...report.monthly.map((m) => plValue(m, line.key).toFixed(2)),
+      plValue(totalColumn, line.key).toFixed(2),
+    ]),
+    [],
+    ["เมนู", "จำนวนจาน", "ยอดขาย", "ได้รับจริง", "ต้นทุนอาหาร", "กำไรขั้นต้น"],
+    ...report.menus.map((m) => [m.recipe_name, n(m.quantity), n(m.gross), n(m.net), n(m.food_cost), n(m.profit)]),
+    [],
+    ["หมวดค่าใช้จ่าย", "จำนวนเงิน"],
+    ...report.expenses_by_category.map((e) => [EXPENSE_LABELS[e.label as ExpenseCategory] ?? e.label, n(e.value)]),
+  ];
+
+  const channelData = (rows: ChartDatum[]) =>
+    rows.map((r) => ({ label: CHANNEL_LABELS[r.label as SalesChannel] ?? r.label, value: n(r.value) }));
+
+  const noSales = gross === 0 && expenses === 0;
+
+  return (
+    <>
+      {header}
+
+      {noSales ? (
+        <section className="lablarr-panel rounded-2xl p-8 text-center">
+          <p className="text-lg font-semibold text-slate-900">ยังไม่มีข้อมูลในช่วงนี้</p>
+          <p className="mt-1 text-sm text-slate-600">เริ่มจากบันทึกยอดขายประจำวัน และรายจ่ายของร้าน</p>
+          <div className="mt-4 flex justify-center gap-3">
+            <Link href="/sales" className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800">บันทึกยอดขาย</Link>
+            <Link href="/expenses" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">บันทึกรายจ่าย</Link>
+          </div>
+        </section>
+      ) : (
+        <>
+          {/* Hero figure */}
+          <section className="lablarr-panel flex flex-wrap items-end justify-between gap-4 rounded-2xl p-6">
+            <div>
+              <p className="text-sm font-medium text-slate-600">กำไรสุทธิ {thaiDay.format(new Date(`${from}T00:00:00Z`))} – {thaiDay.format(new Date(`${to}T00:00:00Z`))}</p>
+              <p className={`mt-1 text-5xl font-bold tabular-nums ${netProfit < 0 ? "text-red-700" : "text-emerald-800"}`}>
+                {baht.format(netProfit)}
+              </p>
+              <p className="mt-1 text-sm text-slate-600">
+                {gross > 0
+                  ? <>ขาย 100 บาท เหลือเป็นกำไร <strong>{baht.format((netProfit / gross) * 100)}</strong></>
+                  : "ยังไม่มียอดขาย"}
+                {netProfit < 0 && " · ขาดทุน — ลองดูว่าส่วนไหนกินเงินมากที่สุดในกราฟด้านล่าง"}
+              </p>
+            </div>
+            <CsvDownloadButton filename={`lablarr-profit-loss-${from}-${to}.csv`} rows={csvRows} />
+          </section>
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <Tile label="ยอดขาย" value={baht.format(gross)} hint={`${number.format(orders)} ออเดอร์ · ${number.format(n(t.items_sold))} จาน`} />
+            <Tile label="ร้านได้รับจริง" value={baht.format(netReceived)} hint={gross > 0 ? `แอปหักไป ${percent.format((gross - netReceived) / gross)}` : undefined} />
+            <Tile label="ต้นทุนอาหาร" value={baht.format(food)}
+              hint={netReceived > 0 ? `${percent.format(food / netReceived)} ของเงินที่ได้จริง` : undefined}
+              tone={netReceived > 0 && food / netReceived > 0.45 ? "bad" : "plain"} />
+            <Tile label="ค่าใช้จ่ายร้าน" value={baht.format(expenses)} />
+            <Tile label="เฉลี่ยต่อออเดอร์" value={orders > 0 ? baht.format(gross / orders) : "—"}
+              hint={n(t.sales_days) > 0 ? `ขายเฉลี่ยวันละ ${baht.format(gross / n(t.sales_days))}` : undefined} />
+          </div>
+
+          {t.has_missing_cost && (
+            <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+              บางเมนูยังคิดต้นทุนไม่ครบ (วัตถุดิบบางตัวยังไม่มีราคา) ต้นทุนอาหารจึงต่ำกว่าความจริง — ดูที่{" "}
+              <Link href="/sales-channels" className="underline">ตั้งค่าแอปขาย</Link>
+            </p>
+          )}
+          {n(t.purchases) > 0 && (
+            <p className="rounded-lg bg-slate-100 p-3 text-sm text-slate-700">
+              ช่วงนี้ซื้อวัตถุดิบเข้าคลัง <strong>{baht.format(n(t.purchases))}</strong> เทียบกับต้นทุนตามสูตรของที่ขายไป{" "}
+              <strong>{baht.format(food)}</strong>
+              {n(t.purchases) > food * 1.3 && food > 0 && " — ซื้อมากกว่าที่ใช้ขายค่อนข้างมาก ตรวจดูของเสีย/ของค้างสต็อก"}
+            </p>
+          )}
+
+          <div className="grid gap-6 xl:grid-cols-2">
+            <FlexibleChart
+              title="ขาย 100 บาท เงินไปไหน"
+              description="สัดส่วนของยอดขายที่กลายเป็น GP ต้นทุน ค่าใช้จ่าย และกำไร"
+              data={whereMoneyGoes}
+              kinds={["pie", "bar"]}
+            />
+            <FlexibleChart
+              title="ยอดขายรายวัน"
+              data={report.daily_sales}
+              kinds={["column", "line"]}
+              labelType="day"
+            />
+            <FlexibleChart title="ยอดขายแยกตามแอป" data={channelData(report.sales_by_channel)} kinds={["pie", "bar"]} />
+            <FlexibleChart
+              title="ค่า GP ที่จ่ายให้แต่ละแอป"
+              data={channelData(report.fees_by_channel)}
+              kinds={["bar", "pie"]}
+            />
+            <FlexibleChart
+              title="เมนูขายดี (จำนวนจาน)"
+              data={report.menus.map((m) => ({ label: m.recipe_name, value: n(m.quantity) }))}
+              kinds={["bar", "pie"]}
+              unit="จาน"
+            />
+            <FlexibleChart
+              title="ค่าใช้จ่ายร้านแยกตามหมวด"
+              data={report.expenses_by_category.map((e) => ({ label: EXPENSE_LABELS[e.label as ExpenseCategory] ?? e.label, value: n(e.value) }))}
+              kinds={["bar", "pie"]}
+              emptyText="ยังไม่มีรายจ่ายในช่วงนี้"
+            />
+          </div>
+
+          {/* P&L statement */}
+          <section className="lablarr-panel space-y-3 rounded-2xl p-5">
+            <h2 className="text-lg font-semibold text-slate-900">งบกำไรขาดทุน</h2>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] text-sm">
+                <thead className="bg-slate-50 text-slate-700">
+                  <tr>
+                    <th scope="col" className="px-3 py-2 text-left">รายการ</th>
+                    {report.monthly.length > 1 && report.monthly.map((m) => (
+                      <th key={m.period_start} scope="col" className="px-3 py-2 text-right">
+                        {thaiMonth.format(new Date(`${m.period_start}T00:00:00Z`))}
+                      </th>
+                    ))}
+                    <th scope="col" className="px-3 py-2 text-right">รวม</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 tabular-nums">
+                  {plLines.map((line) => {
+                    const total = plValue(totalColumn, line.key);
+                    return (
+                      <tr key={line.key} className={line.strong ? "bg-emerald-50/50 font-semibold" : undefined}>
+                        <th scope="row" className="px-3 py-2 text-left font-medium">{line.sign && <span className="text-slate-400">{line.sign} </span>}{line.label}</th>
+                        {report.monthly.length > 1 && report.monthly.map((m) => {
+                          const v = plValue(m, line.key);
+                          return <td key={m.period_start} className={`px-3 py-2 text-right ${v < 0 ? "text-red-700" : ""}`}>{baht.format(v)}</td>;
+                        })}
+                        <td className={`px-3 py-2 text-right ${total < 0 ? "text-red-700" : ""}`}>{baht.format(total)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* Menu profitability */}
+          {report.menus.length > 0 && (
+            <section className="lablarr-panel space-y-3 rounded-2xl p-5">
+              <h2 className="text-lg font-semibold text-slate-900">กำไรแต่ละเมนู</h2>
+              <p className="text-sm text-slate-600">&quot;ได้รับจริง&quot; หัก GP และส่วนลดตามสัดส่วนแล้ว</p>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[720px] text-sm">
+                  <thead className="bg-slate-50 text-slate-700">
+                    <tr>
+                      <th scope="col" className="px-3 py-2 text-left">เมนู</th>
+                      <th scope="col" className="px-3 py-2 text-right">จาน</th>
+                      <th scope="col" className="px-3 py-2 text-right">ยอดขาย</th>
+                      <th scope="col" className="px-3 py-2 text-right">ได้รับจริง</th>
+                      <th scope="col" className="px-3 py-2 text-right">ต้นทุน</th>
+                      <th scope="col" className="px-3 py-2 text-right">กำไรขั้นต้น</th>
+                      <th scope="col" className="px-3 py-2 text-right">กำไร/จาน</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 tabular-nums">
+                    {[...report.menus].sort((a, b) => n(b.profit) - n(a.profit)).map((m) => (
+                      <tr key={m.recipe_name}>
+                        <th scope="row" className="px-3 py-2 text-left font-medium">{m.recipe_name}</th>
+                        <td className="px-3 py-2 text-right">{number.format(n(m.quantity))}</td>
+                        <td className="px-3 py-2 text-right">{baht.format(n(m.gross))}</td>
+                        <td className="px-3 py-2 text-right">{baht.format(n(m.net))}</td>
+                        <td className="px-3 py-2 text-right">{baht.format(n(m.food_cost))}</td>
+                        <td className={`px-3 py-2 text-right font-semibold ${n(m.profit) < 0 ? "text-red-700" : "text-emerald-800"}`}>{baht.format(n(m.profit))}</td>
+                        <td className="px-3 py-2 text-right">{n(m.quantity) > 0 ? baht.format(n(m.profit) / n(m.quantity)) : "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+export default function FinancePage({ searchParams }: { searchParams: SearchParams }) {
+  return (
+    <main className="lablarr-workspace min-h-screen p-4 md:p-8">
+      <div className="mx-auto max-w-7xl space-y-6">
+        <header className="lablarr-hero rounded-3xl p-6 md:p-8">
+          <h1 className="text-3xl font-bold">บัญชีและสถิติ</h1>
+          <p className="mt-2 text-sm leading-relaxed text-emerald-50">
+            ยอดขาย LINE MAN / Grab หัก GP ต้นทุนอาหาร และค่าใช้จ่ายร้าน = กำไรสุทธิ · ทุกกราฟสลับวงกลม / แท่ง / ตารางได้
+          </p>
+          <div className="mt-4 flex flex-wrap gap-2 text-sm">
+            <Link href="/sales" className="rounded-full bg-white/15 px-3 py-1 font-medium hover:bg-white/25">+ บันทึกยอดขาย</Link>
+            <Link href="/expenses" className="rounded-full bg-white/15 px-3 py-1 font-medium hover:bg-white/25">+ บันทึกรายจ่าย</Link>
+            <Link href="/sales-channels" className="rounded-full bg-white/15 px-3 py-1 font-medium hover:bg-white/25">ตั้งค่า GP / ราคาในแอป</Link>
+          </div>
+        </header>
+        <Suspense fallback={<p role="status" className="text-sm text-slate-600">กำลังโหลดบัญชี…</p>}>
+          <FinanceContent searchParams={searchParams} />
+        </Suspense>
+      </div>
+    </main>
+  );
+}

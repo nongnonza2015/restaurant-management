@@ -1,0 +1,269 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import type { FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import { createClient } from "@/lib/supabase/client";
+import {
+  CHANNEL_LABELS,
+  FINANCE_MIGRATION_HINT,
+  SALES_CHANNELS,
+  isMissingFinanceTable,
+  type SalesChannel,
+} from "@/lib/finance";
+
+type Menu = { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null };
+
+const TARGET_FOOD_COST = 0.35; // food cost ≤ 35% of the money the app pays the shop
+
+const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
+
+export default function SalesChannelsPage() {
+  const router = useRouter();
+  const supabase = useMemo(() => createClient(), []);
+
+  const [organizationId, setOrganizationId] = useState("");
+  const [allowed, setAllowed] = useState(true);
+  const [menus, setMenus] = useState<Menu[]>([]);
+  const [gp, setGp] = useState<Record<SalesChannel, string>>({ lineman: "", grab: "" });
+  const [prices, setPrices] = useState<Record<string, string>>({}); // key `${channel}:${recipeId}`
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function initialize() {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (cancelled) return;
+      if (!user) { router.replace("/auth/login"); return; }
+
+      const { data: member } = await supabase
+        .from("organization_members").select("organization_id, role").eq("user_id", user.id).limit(1).maybeSingle();
+      if (cancelled) return;
+      if (!member || (member.role !== "owner" && member.role !== "manager")) {
+        setAllowed(false);
+        setLoading(false);
+        return;
+      }
+      const orgId = member.organization_id as string;
+      setOrganizationId(orgId);
+
+      const [settingsResult, priceResult, menuResult] = await Promise.all([
+        supabase.from("sales_channel_settings").select("channel, gp_percent").eq("organization_id", orgId),
+        supabase.from("channel_menu_prices").select("channel, recipe_id, price").eq("organization_id", orgId),
+        supabase.rpc("get_recipe_profit_report", { p_organization_id: orgId, p_service_mode: "takeaway" }),
+      ]);
+      if (cancelled) return;
+
+      if (isMissingFinanceTable(settingsResult.error) || isMissingFinanceTable(priceResult.error)) {
+        setError(FINANCE_MIGRATION_HINT);
+      } else if (settingsResult.error || priceResult.error || menuResult.error) {
+        setError((settingsResult.error ?? priceResult.error ?? menuResult.error)!.message);
+      }
+
+      const nextGp: Record<SalesChannel, string> = { lineman: "", grab: "" };
+      for (const row of (settingsResult.data ?? []) as { channel: SalesChannel; gp_percent: number }[]) {
+        nextGp[row.channel] = String(Number(row.gp_percent));
+      }
+      setGp(nextGp);
+
+      const nextPrices: Record<string, string> = {};
+      for (const row of (priceResult.data ?? []) as { channel: string; recipe_id: string; price: number }[]) {
+        nextPrices[`${row.channel}:${row.recipe_id}`] = String(Number(row.price));
+      }
+      setPrices(nextPrices);
+      setMenus((menuResult.data ?? []) as Menu[]);
+      setLoading(false);
+    }
+
+    initialize();
+    return () => { cancelled = true; };
+  }, [supabase, router]);
+
+  function priceFor(channel: SalesChannel, menu: Menu) {
+    const own = prices[`${channel}:${menu.recipe_id}`];
+    if (own !== undefined && own !== "") return Number(own);
+    return menu.selling_price === null ? null : Number(menu.selling_price);
+  }
+
+  async function handleSave(event: FormEvent) {
+    event.preventDefault();
+    setError(""); setMessage("");
+
+    for (const channel of SALES_CHANNELS) {
+      const value = gp[channel] === "" ? 0 : Number(gp[channel]);
+      if (!(value >= 0 && value <= 100)) {
+        setError(`GP ของ ${CHANNEL_LABELS[channel]} ต้องอยู่ระหว่าง 0–100%`);
+        return;
+      }
+    }
+
+    const upserts: { organization_id: string; channel: SalesChannel; recipe_id: string; price: number }[] = [];
+    const removals: { channel: SalesChannel; recipe_id: string }[] = [];
+    for (const channel of SALES_CHANNELS) {
+      for (const menu of menus) {
+        const raw = prices[`${channel}:${menu.recipe_id}`];
+        if (raw === undefined) continue;
+        if (raw === "") { removals.push({ channel, recipe_id: menu.recipe_id }); continue; }
+        const price = Number(raw);
+        if (!(price >= 0 && price <= 999999)) {
+          setError(`ราคา ${menu.recipe_name} ใน ${CHANNEL_LABELS[channel]} ไม่ถูกต้อง`);
+          return;
+        }
+        upserts.push({ organization_id: organizationId, channel, recipe_id: menu.recipe_id, price: Math.round(price * 100) / 100 });
+      }
+    }
+
+    setSaving(true);
+    const settingsResult = await supabase.from("sales_channel_settings").upsert(
+      SALES_CHANNELS.map((channel) => ({
+        organization_id: organizationId,
+        channel,
+        gp_percent: gp[channel] === "" ? 0 : Number(gp[channel]),
+        updated_at: new Date().toISOString(),
+      }))
+    );
+    const priceResult = upserts.length
+      ? await supabase.from("channel_menu_prices").upsert(upserts)
+      : { error: null };
+    let removeError = null;
+    for (const r of removals) {
+      const { error: e } = await supabase.from("channel_menu_prices").delete()
+        .eq("organization_id", organizationId).eq("channel", r.channel).eq("recipe_id", r.recipe_id);
+      if (e) removeError = e;
+    }
+    setSaving(false);
+
+    const failed = settingsResult.error ?? priceResult.error ?? removeError;
+    if (failed) {
+      setError(isMissingFinanceTable(failed) ? FINANCE_MIGRATION_HINT : failed.message);
+      return;
+    }
+    setMessage("บันทึกการตั้งค่าแล้ว");
+  }
+
+  const input = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums";
+
+  return (
+    <main className="lablarr-workspace min-h-screen p-4 md:p-8">
+      <div className="mx-auto max-w-7xl space-y-6">
+        <header className="lablarr-hero rounded-3xl p-6 md:p-8">
+          <h1 className="text-3xl font-bold">ตั้งค่าแอปขาย (GP และราคา)</h1>
+          <p className="mt-2 text-sm leading-relaxed text-emerald-50">
+            ใส่ % ที่แอปหัก และราคาที่ตั้งในแอป ระบบจะคำนวณว่าแต่ละจานได้เงินจริงและกำไรเท่าไร
+          </p>
+        </header>
+
+        {!allowed ? (
+          <p className="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">หน้านี้เปิดให้เจ้าของร้านและผู้จัดการ</p>
+        ) : loading ? (
+          <p role="status" className="text-sm text-slate-600">กำลังโหลด…</p>
+        ) : (
+          <form onSubmit={handleSave} className="space-y-6">
+            {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+            {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p>}
+
+            <section className="grid gap-4 sm:grid-cols-2">
+              {SALES_CHANNELS.map((channel) => (
+                <label key={channel} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <span className="block text-lg font-semibold text-slate-900">{CHANNEL_LABELS[channel]}</span>
+                  <span className="mt-1 block text-sm text-slate-600">GP ที่แอปหัก (%) — รวม VAT ของค่า GP ด้วย ถ้ามี</span>
+                  <div className="mt-2 flex items-center gap-2">
+                    <input
+                      className={`${input} max-w-32 text-lg`}
+                      type="number" inputMode="decimal" min="0" max="100" step="0.01"
+                      value={gp[channel]}
+                      onChange={(e) => setGp((g) => ({ ...g, [channel]: e.target.value }))}
+                      placeholder="เช่น 30"
+                    />
+                    <span className="text-lg text-slate-700">%</span>
+                  </div>
+                  {gp[channel] !== "" && Number(gp[channel]) > 0 && (
+                    <span className="mt-2 block text-sm text-slate-600">
+                      ขาย 100 บาท ร้านได้ประมาณ <strong>{baht.format(100 - Number(gp[channel]))}</strong>
+                    </span>
+                  )}
+                </label>
+              ))}
+            </section>
+
+            <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">ราคาเมนูในแต่ละแอป</h2>
+                <p className="text-sm text-slate-600">
+                  เว้นว่าง = ใช้ราคาขายจากหน้าสูตร · ต้นทุนคิดแบบกลับบ้าน (รวมบรรจุภัณฑ์) ·
+                  &quot;ราคาแนะนำ&quot; คือราคาที่ทำให้ต้นทุนอาหารไม่เกิน {TARGET_FOOD_COST * 100}% ของเงินที่ได้จริง
+                </p>
+              </div>
+              {menus.length === 0 ? (
+                <p className="text-sm text-slate-600">ยังไม่มีเมนูที่เปิดขาย (เพิ่มได้ที่หน้าสูตรอาหาร)</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[900px] text-sm">
+                    <thead className="bg-slate-50 text-slate-700">
+                      <tr>
+                        <th scope="col" className="px-3 py-2 text-left">เมนู</th>
+                        <th scope="col" className="px-3 py-2 text-right">ต้นทุน/จาน</th>
+                        {SALES_CHANNELS.map((channel) => (
+                          <th key={channel} scope="col" className="px-3 py-2 text-left">{CHANNEL_LABELS[channel]}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {menus.map((menu) => (
+                        <tr key={menu.recipe_id}>
+                          <th scope="row" className="px-3 py-3 text-left font-medium text-slate-900">{menu.recipe_name}</th>
+                          <td className="px-3 py-3 text-right tabular-nums">
+                            {menu.cost_per_serving === null ? <span className="text-amber-700">ต้นทุนไม่ครบ</span> : baht.format(menu.cost_per_serving)}
+                          </td>
+                          {SALES_CHANNELS.map((channel) => {
+                            const price = priceFor(channel, menu);
+                            const gpRate = (Number(gp[channel]) || 0) / 100;
+                            const net = price === null ? null : price * (1 - gpRate);
+                            const profit = net === null || menu.cost_per_serving === null ? null : net - menu.cost_per_serving;
+                            const suggested = menu.cost_per_serving !== null && gpRate < 1
+                              ? Math.ceil(menu.cost_per_serving / (TARGET_FOOD_COST * (1 - gpRate)))
+                              : null;
+                            return (
+                              <td key={channel} className="px-3 py-3 align-top">
+                                <input
+                                  className={input}
+                                  type="number" inputMode="decimal" min="0" step="0.01"
+                                  aria-label={`ราคา ${menu.recipe_name} ใน ${CHANNEL_LABELS[channel]}`}
+                                  value={prices[`${channel}:${menu.recipe_id}`] ?? ""}
+                                  placeholder={menu.selling_price === null ? "ราคา" : String(Number(menu.selling_price))}
+                                  onChange={(e) => setPrices((p) => ({ ...p, [`${channel}:${menu.recipe_id}`]: e.target.value }))}
+                                />
+                                <p className="mt-1 text-xs text-slate-600">
+                                  {net === null ? "ยังไม่ตั้งราคา" : <>ได้จริง {baht.format(net)}</>}
+                                  {profit !== null && (
+                                    <> · <span className={profit < 0 ? "font-semibold text-red-700" : "font-semibold text-emerald-700"}>
+                                      กำไร {baht.format(profit)}
+                                    </span></>
+                                  )}
+                                </p>
+                                {suggested !== null && <p className="text-xs text-slate-500">ราคาแนะนำ ≥ {baht.format(suggested)}</p>}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            <button type="submit" disabled={saving}
+              className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">
+              {saving ? "กำลังบันทึก…" : "บันทึกการตั้งค่า"}
+            </button>
+          </form>
+        )}
+      </div>
+    </main>
+  );
+}

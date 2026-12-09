@@ -48,6 +48,7 @@ const EMPHASIS = "#008a17";
 const DEEMPHASIS = "#94a3b8";
 
 const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
+const plainNumber = new Intl.NumberFormat("th-TH", { maximumFractionDigits: 2 });
 const bahtShort = new Intl.NumberFormat("th-TH", { notation: "compact", maximumFractionDigits: 1 });
 const percent = new Intl.NumberFormat("th-TH", { style: "percent", maximumFractionDigits: 1 });
 const thaiMonth = new Intl.DateTimeFormat("th-TH", { month: "short", year: "2-digit", timeZone: "UTC" });
@@ -69,18 +70,19 @@ function foldTail(data: ChartDatum[], keep: number): ChartDatum[] {
 
 type TooltipPayload = { payload?: ChartDatum & { display?: string } };
 
-function ChartTooltip({ active, payload, total, suffix = "" }: {
+function ChartTooltip({ active, payload, total, suffix = "", format = (v: number) => baht.format(v) }: {
   active?: boolean;
   payload?: TooltipPayload[];
   total: number;
   suffix?: string;
+  format?: (value: number) => string;
 }) {
   const item = payload?.[0]?.payload;
   if (!active || !item) return null;
   return (
     <div className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm shadow-md">
       <p className="font-medium text-slate-900">{item.display ?? item.label}</p>
-      <p className="tabular-nums text-slate-700">{baht.format(item.value)}{suffix}</p>
+      <p className="tabular-nums text-slate-700">{format(item.value)}{suffix}</p>
       {total > 0 && <p className="text-xs text-slate-500">{percent.format(item.value / total)} ของทั้งหมด</p>}
     </div>
   );
@@ -97,6 +99,7 @@ export function FlexibleChart({
   measure = "amount",
   valueSuffix = "",
   highlightFirst = false,
+  unit,
 }: {
   title: string;
   description?: string;
@@ -110,14 +113,19 @@ export function FlexibleChart({
   valueSuffix?: string;
   /** Emphasis: colour the first bar (e.g. the cheapest) and grey the rest. */
   highlightFirst?: boolean;
+  /** Show plain numbers with this unit (e.g. "จาน") instead of baht. */
+  unit?: string;
 }) {
+  const fmt = (value: number) => (unit ? `${plainNumber.format(value)} ${unit}` : baht.format(value));
   const [kind, setKind] = useState<ChartKind>(defaultKind ?? kinds[0]);
   const [showTable, setShowTable] = useState(false);
   const headingId = useId();
 
   const clean = useMemo(
-    () => data.map((d) => ({ label: d.label, value: Number(d.value) || 0 })).filter((d) => d.value > 0),
-    [data]
+    () => data
+      .map((d) => ({ label: d.label, value: Number(d.value) }))
+      .filter((d) => Number.isFinite(d.value) && (kind === "line" || kind === "column" || d.value > 0)),
+    [data, kind]
   );
   const isRate = measure === "rate";
   const total = isRate ? 0 : clean.reduce((sum, d) => sum + d.value, 0);
@@ -175,7 +183,7 @@ export function FlexibleChart({
             <thead className="bg-slate-50 text-slate-700">
               <tr>
                 <th scope="col" className="px-3 py-2 text-left">รายการ</th>
-                <th scope="col" className="px-3 py-2 text-right">{isRate ? "ราคา" : "จำนวนเงิน"}</th>
+                <th scope="col" className="px-3 py-2 text-right">{isRate ? "ราคา" : unit ? "จำนวน" : "จำนวนเงิน"}</th>
                 {!isRate && <th scope="col" className="px-3 py-2 text-right">สัดส่วน</th>}
               </tr>
             </thead>
@@ -183,13 +191,13 @@ export function FlexibleChart({
               {clean.map((d) => (
                 <tr key={d.label}>
                   <th scope="row" className="px-3 py-2 text-left font-medium">{formatLabel(d.label, labelType)}</th>
-                  <td className="px-3 py-2 text-right">{baht.format(d.value)}{valueSuffix}</td>
+                  <td className="px-3 py-2 text-right">{fmt(d.value)}{valueSuffix}</td>
                   {!isRate && <td className="px-3 py-2 text-right">{percent.format(d.value / total)}</td>}
                 </tr>
               ))}
               {!isRate && <tr className="bg-slate-50 font-semibold">
                 <th scope="row" className="px-3 py-2 text-left">รวม</th>
-                <td className="px-3 py-2 text-right">{baht.format(total)}</td>
+                <td className="px-3 py-2 text-right">{fmt(total)}</td>
                 <td className="px-3 py-2 text-right">100%</td>
               </tr>}
             </tbody>
@@ -212,7 +220,7 @@ export function FlexibleChart({
                 >
                   {shown.map((d, i) => <Cell key={d.label} fill={colorFor(i, d.label)} />)}
                 </Pie>
-                <Tooltip content={<ChartTooltip total={total} suffix={valueSuffix} />} />
+                <Tooltip content={<ChartTooltip total={total} suffix={valueSuffix} format={fmt} />} />
               </PieChart>
             </ResponsiveContainer>
           </div>
@@ -222,7 +230,7 @@ export function FlexibleChart({
                 <span aria-hidden className="h-3 w-3 shrink-0 rounded-sm" style={{ background: colorFor(i, d.label) }} />
                 <span className="min-w-0 flex-1 truncate text-slate-800" title={d.display}>{d.display}</span>
                 <span className="tabular-nums text-slate-600">{percent.format(d.value / total)}</span>
-                <span className="w-24 text-right tabular-nums font-medium text-slate-900">{baht.format(d.value)}</span>
+                <span className="w-24 text-right tabular-nums font-medium text-slate-900">{fmt(d.value)}</span>
               </li>
             ))}
           </ul>
@@ -241,13 +249,13 @@ export function FlexibleChart({
                 axisLine={false}
                 tick={{ fill: TEXT_PRIMARY, fontSize: 13 }}
               />
-              <Tooltip cursor={{ fill: "#f1f5f9" }} content={<ChartTooltip total={total} suffix={valueSuffix} />} />
+              <Tooltip cursor={{ fill: "#f1f5f9" }} content={<ChartTooltip total={total} suffix={valueSuffix} format={fmt} />} />
               <Bar dataKey="value" fill={SINGLE_HUE} radius={[0, 4, 4, 0]} maxBarSize={26} isAnimationActive={false}>
                 {shown.map((d, i) => <Cell key={d.label} fill={barColor(i, d.label)} />)}
                 <LabelList
                   dataKey="value"
                   position="right"
-                  formatter={(v: unknown) => baht.format(Number(v)) + valueSuffix}
+                  formatter={(v: unknown) => fmt(Number(v)) + valueSuffix}
                   style={{ fill: TEXT_SECONDARY, fontSize: 12 }}
                 />
               </Bar>
@@ -263,7 +271,7 @@ export function FlexibleChart({
                 <XAxis dataKey="display" tickLine={false} axisLine={{ stroke: GRID }} tick={{ fill: TEXT_SECONDARY, fontSize: 12 }} />
                 <YAxis tickLine={false} axisLine={false} width={48} tick={{ fill: TEXT_SECONDARY, fontSize: 12 }}
                   tickFormatter={(v: number) => bahtShort.format(v)} />
-                <Tooltip cursor={{ fill: "#f1f5f9" }} content={<ChartTooltip total={total} suffix={valueSuffix} />} />
+                <Tooltip cursor={{ fill: "#f1f5f9" }} content={<ChartTooltip total={total} suffix={valueSuffix} format={fmt} />} />
                 <Bar dataKey="value" fill={SINGLE_HUE} radius={[4, 4, 0, 0]} maxBarSize={48} isAnimationActive={false} />
               </BarChart>
             ) : (
@@ -272,7 +280,7 @@ export function FlexibleChart({
                 <XAxis dataKey="display" tickLine={false} axisLine={{ stroke: GRID }} tick={{ fill: TEXT_SECONDARY, fontSize: 12 }} />
                 <YAxis tickLine={false} axisLine={false} width={48} tick={{ fill: TEXT_SECONDARY, fontSize: 12 }}
                   tickFormatter={(v: number) => bahtShort.format(v)} />
-                <Tooltip cursor={{ stroke: TEXT_SECONDARY, strokeDasharray: "3 3" }} content={<ChartTooltip total={total} suffix={valueSuffix} />} />
+                <Tooltip cursor={{ stroke: TEXT_SECONDARY, strokeDasharray: "3 3" }} content={<ChartTooltip total={total} suffix={valueSuffix} format={fmt} />} />
                 <Line type="monotone" dataKey="value" stroke={SINGLE_HUE} strokeWidth={2}
                   dot={{ r: 4, fill: SINGLE_HUE, stroke: "#ffffff", strokeWidth: 2 }} isAnimationActive={false} />
               </LineChart>
