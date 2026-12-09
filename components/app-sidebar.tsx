@@ -10,6 +10,7 @@ import {
   Boxes,
   ChartColumn,
   ChefHat,
+  DatabaseBackup,
   FolderSearch,
   Landmark,
   LayoutDashboard,
@@ -99,6 +100,7 @@ const NAV: NavGroup[] = [
       { href: "/unit-conversions", label: "การแปลงหน่วย", icon: Ruler, roles: BUYING },
       { href: "/recipes", label: "สูตรอาหาร", icon: ChefHat, roles: ALL },
       { href: "/nutrition", label: "ข้อมูลโภชนาการ", icon: Apple, roles: ALL },
+      { href: "/backup", label: "สำรองข้อมูล", icon: DatabaseBackup, roles: MANAGEMENT },
     ],
   },
 ];
