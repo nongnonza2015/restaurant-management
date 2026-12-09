@@ -331,6 +331,10 @@ export default function IngredientsPage() {
         setPageError(
           "ชื่อวัตถุดิบหรือรหัส SKU นี้มีอยู่แล้ว กรุณาตรวจสอบอีกครั้ง"
         );
+      } else if (/base unit cannot change/i.test(result.error.message)) {
+        setPageError(
+          "เปลี่ยนหน่วยหลักไม่ได้ เพราะวัตถุดิบนี้มีประวัติสต็อกแล้ว ถ้าหน่วยผิดให้สร้างวัตถุดิบใหม่ด้วยหน่วยที่ถูกต้อง"
+        );
       } else {
         setPageError("บันทึกไม่สำเร็จ: " + result.error.message);
       }

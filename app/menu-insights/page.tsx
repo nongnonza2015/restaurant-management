@@ -1,7 +1,12 @@
-import { Suspense, type ReactNode } from "react";
+import { Suspense } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { CalendarCheck, Lightbulb, Scale, Target, Trash2 } from "lucide-react";
+import { Lightbulb, Scale, Target, Trash2 } from "lucide-react";
+import { Empty, Panel } from "@/components/panel";
+import { PrepPlanPanel } from "@/components/prep-plan-panel";
+import { readPrepPlan } from "@/lib/prep-plan";
+import { LoadingPanel } from "@/components/skeleton";
+import { addDays } from "@/lib/format";
 import { createClient } from "@/lib/supabase/server";
 import { hasEnvVars } from "@/lib/utils";
 import { readAll } from "@/lib/read-all";
@@ -16,25 +21,14 @@ type Totals = {
 };
 
 const RANGES = [30, 60, 90] as const;
-const HISTORY_DAYS = 56; // eight weeks of same-weekday history for the prep plan
-const MAX_PREP_MENUS = 20;
 
 const bangkokDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Bangkok" });
 const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
 const number = new Intl.NumberFormat("th-TH", { maximumFractionDigits: 1 });
 const qtyFormat = new Intl.NumberFormat("th-TH", { maximumFractionDigits: 3 });
-const thaiDay = new Intl.DateTimeFormat("th-TH", { weekday: "long", day: "numeric", month: "short", timeZone: "UTC" });
-const WEEKDAYS = ["อาทิตย์", "จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์"];
 
 const n = (v: unknown) => Number(v) || 0;
 
-function shiftDays(iso: string, days: number) {
-  const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
-const weekday = (iso: string) => new Date(`${iso}T00:00:00Z`).getUTCDay();
 
 // ---------- menu engineering ----------
 
@@ -82,81 +76,6 @@ function classify(menus: MenuRow[]) {
   return { items, popularityLine, marginLine };
 }
 
-// ---------- prep plan ----------
-
-async function readPrepPlan(supabase: Supabase, organizationId: string, today: string) {
-  const tomorrow = shiftDays(today, 1);
-  const summaries = await readAll<{ id: string; sale_date: string }>((from, to) => supabase.from("daily_sales_summaries")
-    .select("id, sale_date", { count: "exact" }).eq("organization_id", organizationId)
-    .gte("sale_date", shiftDays(today, -HISTORY_DAYS)).lte("sale_date", today)
-    .order("id").range(from, to));
-  if (summaries.length === 0) return { tomorrow, basis: "none" as const, days: 0, menus: [], ingredients: [], partial: false };
-
-  const dateById = new Map(summaries.map((s) => [s.id, s.sale_date]));
-  const items: { summary_id: string; recipe_id: string; recipe_name: string; quantity: number }[] = [];
-  const ids = [...dateById.keys()];
-  for (let i = 0; i < ids.length; i += 100) {
-    const chunk = ids.slice(i, i + 100);
-    items.push(...await readAll<{ summary_id: string; recipe_id: string; recipe_name: string; quantity: number }>((from, to) =>
-      supabase.from("daily_sales_items").select("summary_id, recipe_id, recipe_name, quantity", { count: "exact" })
-        .eq("organization_id", organizationId).in("summary_id", chunk)
-        .order("summary_id").order("recipe_id").range(from, to)));
-  }
-
-  const salesDates = [...new Set(summaries.map((s) => s.sale_date))];
-  const sameWeekday = salesDates.filter((d) => weekday(d) === weekday(tomorrow));
-  // Need at least two same-weekday samples; otherwise fall back to every sales day.
-  const basisDates = new Set(sameWeekday.length >= 2 ? sameWeekday : salesDates);
-  const basis = sameWeekday.length >= 2 ? ("weekday" as const) : ("all" as const);
-
-  const byRecipe = new Map<string, { name: string; total: number; perDay: Map<string, number> }>();
-  for (const item of items) {
-    const date = dateById.get(item.summary_id);
-    if (!date || !basisDates.has(date)) continue;
-    const entry = byRecipe.get(item.recipe_id) ?? { name: item.recipe_name, total: 0, perDay: new Map() };
-    entry.total += n(item.quantity);
-    entry.perDay.set(date, (entry.perDay.get(date) ?? 0) + n(item.quantity));
-    byRecipe.set(item.recipe_id, entry);
-  }
-  const menus = [...byRecipe].map(([recipeId, e]) => {
-    const average = e.total / basisDates.size;
-    return { recipeId, name: e.name, average, plan: Math.ceil(average), most: Math.max(...e.perDay.values()) };
-  }).filter((m) => m.plan > 0).sort((a, b) => b.average - a.average);
-
-  // Raw ingredients for the plan, using the same breakdown as production (sub-recipes included).
-  const planned = menus.slice(0, MAX_PREP_MENUS);
-  const { data: recipeRows } = await supabase.from("menu_recipes").select("id, yield_servings")
-    .eq("organization_id", organizationId).in("id", planned.map((m) => m.recipeId));
-  const yieldById = new Map(((recipeRows ?? []) as { id: string; yield_servings: number }[]).map((r) => [r.id, n(r.yield_servings)]));
-  const costs = await Promise.all(planned.map((m) => supabase.rpc("calculate_recipe_cost", { p_recipe_id: m.recipeId, p_service_mode: "takeaway" })));
-  const need = new Map<string, { name: string; unit: string; qty: number }>();
-  let partial = menus.length > planned.length;
-  planned.forEach((m, index) => {
-    const result = costs[index];
-    const servings = yieldById.get(m.recipeId) ?? 0;
-    if (result.error || servings <= 0) { partial = true; return; }
-    for (const line of (result.data ?? []) as { ingredient_id: string; ingredient_name: string; base_unit_code: string; raw_quantity_to_deduct_base: number }[]) {
-      const entry = need.get(line.ingredient_id) ?? { name: line.ingredient_name, unit: line.base_unit_code, qty: 0 };
-      entry.qty += (n(line.raw_quantity_to_deduct_base) / servings) * m.plan;
-      need.set(line.ingredient_id, entry);
-    }
-  });
-
-  // Usable stock (not expired) to show what must be bought.
-  const stock = new Map<string, number>();
-  if (need.size > 0) {
-    const lots = await readAll<{ id: string; ingredient_id: string; remaining_qty_base: number }>((from, to) => supabase.from("inventory_lots")
-      .select("id, ingredient_id, remaining_qty_base", { count: "exact" }).eq("organization_id", organizationId)
-      .gt("remaining_qty_base", 0).gte("expiry_date", today).in("ingredient_id", [...need.keys()])
-      .order("id").range(from, to));
-    for (const lot of lots) stock.set(lot.ingredient_id, (stock.get(lot.ingredient_id) ?? 0) + n(lot.remaining_qty_base));
-  }
-  const ingredients = [...need].map(([id, e]) => ({ id, ...e, have: stock.get(id) ?? 0 }))
-    .sort((a, b) => Number(b.qty > b.have) - Number(a.qty > a.have) || a.name.localeCompare(b.name, "th"));
-
-  return { tomorrow, basis, days: basisDates.size, menus, ingredients, partial };
-}
-
 // ---------- waste and shrinkage ----------
 
 async function readLosses(supabase: Supabase, organizationId: string, from: string, to: string) {
@@ -166,7 +85,7 @@ async function readLosses(supabase: Supabase, organizationId: string, from: stri
       .select("id, ingredient_id, movement_type, qty_delta_base, unit_cost_base, notes", { count: "exact" })
       .eq("organization_id", organizationId)
       .in("movement_type", ["WASTE_OUT", "ADJUSTMENT_OUT", "ADJUSTMENT_IN"])
-      .gte("created_at", `${from}T00:00:00+07:00`).lt("created_at", `${shiftDays(to, 1)}T00:00:00+07:00`)
+      .gte("created_at", `${from}T00:00:00+07:00`).lt("created_at", `${addDays(to, 1)}T00:00:00+07:00`)
       .order("id").range(start, end));
   const value = (r: (typeof rows)[number]) => Math.abs(n(r.qty_delta_base)) * n(r.unit_cost_base);
   const waste = rows.filter((r) => r.movement_type === "WASTE_OUT");
@@ -198,29 +117,6 @@ async function readLosses(supabase: Supabase, organizationId: string, from: stri
 
 // ---------- UI ----------
 
-function Panel({ icon: Icon, title, description, children }: {
-  icon: typeof Target; title: string; description: string; children: ReactNode;
-}) {
-  return (
-    <section className="lablarr-panel space-y-4 rounded-2xl p-4 sm:p-5">
-      <div className="flex items-start gap-3">
-        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#e8f2e6] text-emerald-800">
-          <Icon className="size-5" aria-hidden="true" />
-        </span>
-        <div>
-          <h2 className="text-lg font-bold text-emerald-950 sm:text-xl">{title}</h2>
-          <p className="mt-0.5 text-sm text-slate-600">{description}</p>
-        </div>
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function Empty({ children }: { children: ReactNode }) {
-  return <p className="rounded-xl bg-[#f7f8f0] p-4 text-sm text-slate-600">{children}</p>;
-}
-
 async function InsightsContent({ searchParams }: { searchParams: SearchParams }) {
   if (!hasEnvVars) return <p role="alert">กรุณาตั้งค่าการเชื่อมต่อ Supabase ในไฟล์ .env.local</p>;
   const supabase = await createClient();
@@ -238,8 +134,8 @@ async function InsightsContent({ searchParams }: { searchParams: SearchParams })
   const params = await searchParams;
   const days = RANGES.find((r) => String(r) === params.days) ?? 30;
   const today = bangkokDate.format(new Date());
-  const to = shiftDays(today, -1); // complete days only
-  const from = shiftDays(to, -(days - 1));
+  const to = addDays(today, -1); // complete days only
+  const from = addDays(to, -(days - 1));
 
   const report = await supabase.rpc("get_finance_report", { p_organization_id: organizationId, p_start_date: from, p_end_date: to });
   if (isMissingFinanceTable(report.error)) return <p className="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">{FINANCE_MIGRATION_HINT}</p>;
@@ -247,12 +143,7 @@ async function InsightsContent({ searchParams }: { searchParams: SearchParams })
   const data = report.data as { totals: Totals; menus: MenuRow[] };
   const totals = data.totals;
 
-  let prep: Awaited<ReturnType<typeof readPrepPlan>> | null = null;
-  try {
-    prep = await readPrepPlan(supabase, organizationId, today);
-  } catch {
-    prep = null;
-  }
+  const prep = await readPrepPlan(supabase, organizationId, today, membership.role as string);
 
   let losses: Awaited<ReturnType<typeof readLosses>> | null = null;
   try {
@@ -426,82 +317,8 @@ async function InsightsContent({ searchParams }: { searchParams: SearchParams })
         )}
       </Panel>
 
-      {/* 3. Prep plan */}
-      <Panel icon={CalendarCheck} title={prep ? `แผนเตรียมของ วัน${WEEKDAYS[weekday(prep.tomorrow)]}พรุ่งนี้` : "แผนเตรียมของพรุ่งนี้"}
-        description="ประมาณจากยอดขายจริงย้อนหลัง 8 สัปดาห์ ใช้เตรียมวัตถุดิบไม่ให้ขาดและไม่ให้เหลือทิ้ง">
-        {!prep ? (
-          <Empty>โหลดข้อมูลแผนเตรียมของไม่สำเร็จ กรุณาลองใหม่</Empty>
-        ) : prep.basis === "none" || prep.menus.length === 0 ? (
-          <Empty>ยังไม่มียอดขายย้อนหลังให้คำนวณ เมื่อบันทึกยอดขายไปสักสัปดาห์ แผนนี้จะเริ่มแม่นขึ้น</Empty>
-        ) : (
-          <div className="space-y-4">
-            <p className="text-sm text-slate-700">
-              {thaiDay.format(new Date(`${prep.tomorrow}T00:00:00Z`))} ·{" "}
-              {prep.basis === "weekday"
-                ? `เฉลี่ยจากวัน${WEEKDAYS[weekday(prep.tomorrow)]}ที่มีขาย ${prep.days} วัน`
-                : `ยังมีข้อมูลวัน${WEEKDAYS[weekday(prep.tomorrow)]}ไม่พอ จึงเฉลี่ยจากทุกวันที่มีขาย ${prep.days} วัน`}
-            </p>
-            <div className="grid gap-4 lg:grid-cols-2">
-              <div>
-                <h3 className="mb-2 font-semibold text-emerald-950">เมนูที่ควรเตรียม</h3>
-                <table className="w-full text-sm">
-                  <thead className="bg-[#f7f8f0] text-slate-700">
-                    <tr>
-                      <th scope="col" className="px-3 py-2 text-left">เมนู</th>
-                      <th scope="col" className="px-3 py-2 text-right">เตรียม</th>
-                      <th scope="col" className="px-3 py-2 text-right">มากสุดที่เคยขาย</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#edf1e9]">
-                    {prep.menus.map((m) => (
-                      <tr key={m.recipeId}>
-                        <th scope="row" className="px-3 py-2 text-left font-medium text-slate-900">{m.name}</th>
-                        <td className="px-3 py-2 text-right font-semibold tabular-nums">{m.plan} จาน</td>
-                        <td className="px-3 py-2 text-right tabular-nums text-slate-600">{m.most}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div>
-                <h3 className="mb-2 font-semibold text-emerald-950">วัตถุดิบที่ต้องใช้ (รวมสูตรย่อย บรรจุภัณฑ์ และ % yield)</h3>
-                {prep.ingredients.length === 0 ? (
-                  <Empty>คำนวณวัตถุดิบไม่ได้ ตรวจว่าสูตรมีรายการวัตถุดิบครบ</Empty>
-                ) : (
-                  <table className="w-full text-sm">
-                    <thead className="bg-[#f7f8f0] text-slate-700">
-                      <tr>
-                        <th scope="col" className="px-3 py-2 text-left">วัตถุดิบ</th>
-                        <th scope="col" className="px-3 py-2 text-right">ต้องใช้</th>
-                        <th scope="col" className="px-3 py-2 text-right">มีในคลัง</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#edf1e9]">
-                      {prep.ingredients.map((i) => {
-                        const short = i.qty > i.have;
-                        return (
-                          <tr key={i.id} className={short ? "bg-[#fbf4e4]" : undefined}>
-                            <th scope="row" className="px-3 py-2 text-left font-medium text-slate-900">
-                              {i.name}
-                              {short && <span className="block text-xs font-semibold text-amber-900">ต้องซื้อเพิ่ม {qtyFormat.format(i.qty - i.have)} {i.unit}</span>}
-                            </th>
-                            <td className="px-3 py-2 text-right tabular-nums">{qtyFormat.format(i.qty)} {i.unit}</td>
-                            <td className="px-3 py-2 text-right tabular-nums text-slate-600">{qtyFormat.format(i.have)} {i.unit}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                )}
-                {prep.partial && <p className="mt-2 text-xs text-amber-800">บางเมนูคำนวณวัตถุดิบไม่ได้ หรือมีเกิน {MAX_PREP_MENUS} เมนู ตัวเลขวัตถุดิบอาจต่ำกว่าจริง</p>}
-              </div>
-            </div>
-            <p className="text-xs text-slate-500">
-              เป็นค่าประมาณเฉลี่ย ถ้ามีโปรโมชันหรือวันหยุดยาว ควรเผื่อเพิ่ม · คลังนับเฉพาะล็อตที่ยังไม่หมดอายุ
-            </p>
-          </div>
-        )}
-      </Panel>
+      {/* 3. Prep plan (also available to every role at /prep-plan) */}
+      <PrepPlanPanel result={prep} />
     </div>
   );
 }
@@ -523,7 +340,7 @@ export default function MenuInsightsPage({ searchParams }: { searchParams: Searc
             </div>
           </div>
         </header>
-        <Suspense fallback={<p role="status" className="text-sm text-slate-600">กำลังวิเคราะห์…</p>}>
+        <Suspense fallback={<LoadingPanel label="กำลังวิเคราะห์…" rows={5} />}>
           <InsightsContent searchParams={searchParams} />
         </Suspense>
       </div>

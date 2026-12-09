@@ -6,12 +6,15 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   Apple,
   ArrowLeftRight,
+  Banknote,
   Bike,
   Boxes,
   ChartColumn,
   ChefHat,
+  ClipboardList,
   DatabaseBackup,
   FolderSearch,
+  History,
   Landmark,
   LayoutDashboard,
   Lightbulb,
@@ -54,6 +57,7 @@ const ALL: Role[] = ["owner", "manager", "purchasing", "kitchen"];
 const BUYING: Role[] = ["owner", "manager", "purchasing"];
 const KITCHEN: Role[] = ["owner", "manager", "kitchen"];
 const MANAGEMENT: Role[] = ["owner", "manager"];
+const OWNER: Role[] = ["owner"];
 
 const NAV: NavGroup[] = [
   {
@@ -70,6 +74,7 @@ const NAV: NavGroup[] = [
     items: [
       { href: "/finance", label: "บัญชีและสถิติ", icon: Landmark, roles: MANAGEMENT },
       { href: "/sales", label: "บันทึกยอดขายรายวัน", icon: Bike, roles: MANAGEMENT },
+      { href: "/payouts", label: "ยอดโอนจากแอป", icon: Banknote, roles: MANAGEMENT },
       { href: "/expenses", label: "รายจ่ายของร้าน", icon: Receipt, roles: MANAGEMENT },
       { href: "/sales-channels", label: "ตั้งค่า GP / ราคาในแอป", icon: Percent, roles: MANAGEMENT },
       { href: "/marketing", label: "โปรโมชันและรีวิว", icon: Megaphone, roles: MANAGEMENT },
@@ -78,6 +83,7 @@ const NAV: NavGroup[] = [
   {
     title: "ครัว",
     items: [
+      { href: "/prep-plan", label: "แผนเตรียมของ", icon: ClipboardList, roles: ALL },
       { href: "/production", label: "บันทึกการผลิต", icon: UtensilsCrossed, roles: KITCHEN },
     ],
   },
@@ -105,6 +111,7 @@ const NAV: NavGroup[] = [
       { href: "/recipes", label: "สูตรอาหาร", icon: ChefHat, roles: ALL },
       { href: "/nutrition", label: "ข้อมูลโภชนาการ", icon: Apple, roles: ALL },
       { href: "/backup", label: "สำรองข้อมูล", icon: DatabaseBackup, roles: MANAGEMENT },
+      { href: "/audit", label: "ประวัติการแก้ไข", icon: History, roles: OWNER },
     ],
   },
 ];
@@ -144,7 +151,11 @@ function Sidebar({ pathname }: { pathname: string }) {
   const router = useRouter();
   const [role, setRole] = useState<Role | null>(null);
   const [email, setEmail] = useState("");
-  const [open, setOpen] = useState(false);
+  // The drawer is open for exactly the page it was opened on, so navigating
+  // closes it without an effect that resets state.
+  const [openedOn, setOpenedOn] = useState<string | null>(null);
+  const open = openedOn === pathname;
+  const setOpen = (next: boolean) => setOpenedOn(next ? pathname : null);
 
   useEffect(() => {
     let cancelled = false;
@@ -183,18 +194,15 @@ function Sidebar({ pathname }: { pathname: string }) {
 
   const drawer = useRef<HTMLDialogElement>(null);
 
-  // Keep the modal and scroll lock in sync with navigation and viewport changes.
-  useEffect(() => {
-    setOpen(false);
-  }, [pathname]);
-
+  // Keep the modal and scroll lock in sync with the drawer and viewport changes.
   useEffect(() => {
     const dialog = drawer.current;
     if (!dialog || !open) return;
     const desktop = window.matchMedia("(min-width: 1024px)");
-    if (desktop.matches) { setOpen(false); return; }
+    // The open button only exists below lg, so a desktop match means there is nothing to show.
+    if (desktop.matches) return;
     const closeOnDesktop = (event: MediaQueryListEvent) => {
-      if (event.matches) setOpen(false);
+      if (event.matches) setOpenedOn(null);
     };
     desktop.addEventListener("change", closeOnDesktop);
     const overflow = document.body.style.overflow;

@@ -1,21 +1,31 @@
 import Link from "next/link";
 import Image from "next/image";
-import { ArrowRight, ArrowUpRight, CalendarClock, CircleCheck, ClipboardList, FolderSearch, PackageOpen, PackageSearch, TrendingDown } from "lucide-react";
+import {
+  ArrowRight, ArrowUpRight, Banknote, Bike, CalendarClock, CircleCheck, ClipboardList, Landmark,
+  Lightbulb, Lock, PackageOpen, PackagePlus, PackageSearch, ShoppingCart, TrendingDown, UtensilsCrossed,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { redirect } from "next/navigation";
 import { Suspense, type ReactNode } from "react";
+import type { Role } from "@/components/app-sidebar";
+import { LoadingPanel, LoadingTiles } from "@/components/skeleton";
+import { addDays } from "@/lib/format";
 import { createClient } from "@/lib/supabase/server";
 import { hasEnvVars } from "@/lib/utils";
 import { readAll } from "@/lib/read-all";
 import {
+  APP_CHANNELS,
   CHANNEL_LABELS,
   FINANCE_MIGRATION_HINT,
-  SALES_CHANNELS,
+  isAppChannel,
   isMissingFinanceTable,
+  SALES_CHANNELS,
   type SalesChannel,
+  vatStatus,
 } from "@/lib/finance";
 
 const EXPIRY_DAYS = 7;
+const STALE_PAYOUT_DAYS = 14; // app sales older than this with no matched transfer are worth a look
 const STOCK_QUANTITY_SCALE = 1_000;
 const quantity = new Intl.NumberFormat("th-TH", { maximumFractionDigits: 3 });
 const bangkokDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Bangkok" });
@@ -118,15 +128,17 @@ function AlertSection({ title, description, count, empty, icon: Icon, children }
 }
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
-type ReportTotals = { gross_sales: number; net_received: number; food_cost: number; expenses: number; order_count: number };
+type ReportTotals = { gross_sales: number; net_received: number; food_cost: number; expenses: number; order_count: number; has_missing_cost?: boolean };
+
+// A section's data is started once at the top of the page and awaited by every part that needs it.
+type Loaded<T> = { ok: true; value: T } | { ok: false };
+function settle<T>(promise: Promise<T>): Promise<Loaded<T>> {
+  return promise.then((value) => ({ ok: true as const, value }), () => ({ ok: false as const }));
+}
+type MoneyData = Awaited<ReturnType<typeof readMoney>>;
+type StockData = Awaited<ReturnType<typeof readAlerts>>;
 
 const num = (v: unknown) => Number(v) || 0;
-
-function shiftDays(isoDate: string, days: number) {
-  const d = new Date(`${isoDate}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
 
 function sameDayLastMonth(isoDate: string) {
   const [y, m, day] = isoDate.split("-").map(Number);
@@ -135,20 +147,24 @@ function sameDayLastMonth(isoDate: string) {
   return d.toISOString().slice(0, 10);
 }
 
-async function readMoney(supabase: Supabase, organizationId: string) {
+async function readMoney(supabase: Supabase, organizationId: string, role: Role) {
   const today = bangkokDate.format(new Date());
-  const yesterday = shiftDays(today, -1);
+  const yesterday = addDays(today, -1);
   const monthStart = `${today.slice(0, 7)}-01`;
   const lastMonthEnd = sameDayLastMonth(today);
   const lastMonthStart = `${lastMonthEnd.slice(0, 7)}-01`;
 
   const count = (table: string) => supabase.from(table)
     .select("id", { count: "exact", head: true }).eq("organization_id", organizationId);
-  const [thisMonth, lastMonth, recent, settings, prices, menus, lotCount, productionCount, salesCount] = await Promise.all([
+  const prevMonthEnd = addDays(monthStart, -1);
+  const prevMonthStart = `${prevMonthEnd.slice(0, 7)}-01`;
+  const [thisMonth, lastMonth, yearToDate, recent, settings, prices, menus, lotCount, productionCount, salesCount,
+    stalePayouts, lock, prevMonthSales] = await Promise.all([
     supabase.rpc("get_finance_report", { p_organization_id: organizationId, p_start_date: monthStart, p_end_date: today }),
     supabase.rpc("get_finance_report", { p_organization_id: organizationId, p_start_date: lastMonthStart, p_end_date: lastMonthEnd }),
+    supabase.rpc("get_finance_report", { p_organization_id: organizationId, p_start_date: `${today.slice(0, 4)}-01-01`, p_end_date: today }),
     supabase.from("daily_sales_summaries").select("channel, sale_date, gross_amount, order_count")
-      .eq("organization_id", organizationId).gte("sale_date", shiftDays(today, -14)).lte("sale_date", yesterday),
+      .eq("organization_id", organizationId).gte("sale_date", addDays(today, -14)).lte("sale_date", yesterday),
     supabase.from("sales_channel_settings").select("channel, gp_percent").eq("organization_id", organizationId),
     readAll<{ channel: string; recipe_id: string; price: number }>((from, to) =>
       supabase.from("channel_menu_prices").select("channel, recipe_id, price").eq("organization_id", organizationId)
@@ -158,6 +174,14 @@ async function readMoney(supabase: Supabase, organizationId: string) {
     count("inventory_lots"),
     count("production_batches"),
     count("daily_sales_summaries"),
+    // The three below belong to later migrations (payouts, closing the books). If they are not installed
+    // yet the read simply errors and the matching to-do is left out, so the app can be deployed first.
+    supabase.from("daily_sales_summaries").select("sale_date", { count: "exact" })
+      .eq("organization_id", organizationId).in("channel", [...APP_CHANNELS])
+      .is("payout_batch_id", null).is("payout_amount", null)
+      .lt("sale_date", addDays(today, -STALE_PAYOUT_DAYS)).order("sale_date").limit(1),
+    supabase.from("accounting_locks").select("closed_through").eq("organization_id", organizationId).maybeSingle(),
+    count("daily_sales_summaries").gte("sale_date", prevMonthStart).lte("sale_date", prevMonthEnd),
   ]);
 
   const missingTable = [thisMonth, recent, settings].some((r) => isMissingFinanceTable(r.error));
@@ -168,7 +192,8 @@ async function readMoney(supabase: Supabase, organizationId: string) {
   const before = (lastMonth.data as { totals: ReportTotals }).totals;
   const recentRows = (recent.data ?? []) as { channel: SalesChannel; sale_date: string; gross_amount: number; order_count: number }[];
   const yesterdayRows = recentRows.filter((r) => r.sale_date === yesterday);
-  const usedChannels = SALES_CHANNELS.filter((c) => recentRows.some((r) => r.channel === c));
+  // Only the delivery apps are nagged about: a quiet day at the counter is normal, a missing app day is not.
+  const usedChannels = APP_CHANNELS.filter((c) => recentRows.some((r) => r.channel === c));
   const missingYesterday = usedChannels.filter((c) => !yesterdayRows.some((r) => r.channel === c));
 
   // Menus that lose money on an app after GP (needs GP set and a full cost).
@@ -184,7 +209,8 @@ async function readMoney(supabase: Supabase, organizationId: string) {
   const availableMenus = costAlertsAvailable ? menus.data ?? [] : [];
   const losing = (availableMenus as { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null }[])
     .flatMap((menu) => SALES_CHANNELS.flatMap((channel) => {
-      const gp = gpByChannel.get(channel);
+      // Walk-in sales have no GP: an unset value means 0%. Apps without a GP are skipped.
+      const gp = gpByChannel.get(channel) ?? (isAppChannel(channel) ? undefined : 0);
       const price = ownPrice.get(`${channel}:${menu.recipe_id}`) ?? (menu.selling_price === null ? null : Number(menu.selling_price));
       if (gp === undefined || price === null || menu.cost_per_serving === null) return [];
       const profit = price * (1 - gp) - Number(menu.cost_per_serving);
@@ -205,7 +231,7 @@ async function readMoney(supabase: Supabase, organizationId: string) {
   // Getting-started checklist for a shop still in its trial period. Hidden once everything is done.
   const menuCount = (menus.data ?? []).length;
   const setup = [
-    { done: SALES_CHANNELS.every((c) => gpByChannel.has(c)), label: "ตั้ง % GP ครบทุกแอป (รวม VAT เช่น 32.1)", href: "/sales-channels" },
+    { done: APP_CHANNELS.every((c) => gpByChannel.has(c)), label: "ตั้ง % GP ครบทุกแอป (รวม VAT เช่น 32.1)", href: "/sales-channels" },
     { done: menuCount > 0, label: "สร้างสูตรเมนูที่จะขาย", href: "/recipes/new" },
     { done: menuCount > 0 && incomplete.length === 0, label: "ใส่ต้นทุนและราคาเมนูให้ครบ", href: "/recipes" },
     { done: (lotCount.count ?? 0) > 0, label: "รับวัตถุดิบเข้าคลังครั้งแรก", href: "/stock-receiving" },
@@ -224,6 +250,16 @@ async function readMoney(supabase: Supabase, organizationId: string) {
     lastMonthSales: num(before.gross_sales),
     lastMonthEnd,
     monthProfit: num(totals.net_received) - num(totals.food_cost) - num(totals.expenses),
+    monthExpenses: num(totals.expenses),
+    // Null when the year-to-date read failed, so a failed read never looks like "far from the limit".
+    vat: yearToDate.error ? null : vatStatus(num((yearToDate.data as { totals: ReportTotals }).totals.gross_sales)),
+    monthMissingCost: Boolean(totals.has_missing_cost),
+    stalePayouts: stalePayouts.error ? null : { count: stalePayouts.count ?? 0, oldest: (stalePayouts.data?.[0] as { sale_date: string } | undefined)?.sale_date ?? null },
+    // Only the owner can close the books, and only from the 5th (give the month a chance to finish its paperwork).
+    closeReminder: role === "owner" && !lock.error && !prevMonthSales.error && (prevMonthSales.count ?? 0) > 0
+      && Number(today.slice(8, 10)) >= 5
+      && (lock.data === null || (lock.data as { closed_through: string }).closed_through < prevMonthEnd)
+      ? { monthEnd: prevMonthEnd } : null,
     missingYesterday,
     losing,
     incomplete,
@@ -243,13 +279,12 @@ function MoneyTile({ label, value, hint, tone = "plain" }: { label: string; valu
   );
 }
 
-async function MoneySummary({ supabase, organizationId }: { supabase: Supabase; organizationId: string }) {
-  let money: Awaited<ReturnType<typeof readMoney>>;
-  try {
-    money = await readMoney(supabase, organizationId);
-  } catch {
+async function MoneySummary({ result }: { result: Promise<Loaded<MoneyData>> }) {
+  const loaded = await result;
+  if (!loaded.ok) {
     return <p role="alert" className="text-red-700">โหลดสรุปยอดขายไม่สำเร็จ กรุณาลองใหม่</p>;
   }
+  const money = loaded.value;
   if (money.kind === "missing") {
     return <p className="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">{FINANCE_MIGRATION_HINT}</p>;
   }
@@ -269,7 +304,7 @@ async function MoneySummary({ supabase, organizationId }: { supabase: Supabase; 
         <MoneyTile
           label={`ยอดขายเมื่อวาน (${yesterdayLabel})`}
           value={money.yesterdayRecorded ? baht.format(money.yesterdaySales) : "ยังไม่บันทึก"}
-          hint={money.yesterdayRecorded ? `${quantity.format(money.yesterdayOrders)} ออเดอร์ · ทุกแอปรวมกัน` : "กรอกได้ที่หน้าบันทึกยอดขาย"}
+          hint={money.yesterdayRecorded ? `${quantity.format(money.yesterdayOrders)} ออเดอร์ · ทุกช่องทางรวมกัน` : "กรอกได้ที่หน้าบันทึกยอดขาย"}
           tone={money.yesterdayRecorded ? "plain" : "bad"}
         />
         <MoneyTile
@@ -283,7 +318,7 @@ async function MoneySummary({ supabase, organizationId }: { supabase: Supabase; 
         <MoneyTile
           label="กำไรเดือนนี้ตามที่บันทึก"
           value={baht.format(money.monthProfit)}
-          hint="ยอดรับจริงหรือประมาณการ หักต้นทุนและค่าใช้จ่าย"
+          hint={`ยอดรับ − ต้นทุนอาหาร − รายจ่ายที่จดไว้ ${baht.format(money.monthExpenses)}${money.monthMissingCost ? " · ต้นทุนบางเมนูไม่ครบ กำไรอาจสูงกว่าจริง" : ""}`}
           tone={money.monthProfit >= 0 ? "good" : "bad"}
         />
       </div>
@@ -316,13 +351,6 @@ async function MoneySummary({ supabase, organizationId }: { supabase: Supabase; 
             ))}
           </ol>
         </section>
-      )}
-
-      {money.missingYesterday.length > 0 && (
-        <p role="status" className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-          ยังไม่ได้บันทึกยอดขายเมื่อวานของ {money.missingYesterday.map((c) => CHANNEL_LABELS[c]).join(", ")}
-          <Link href="/sales" className="font-semibold underline underline-offset-2">ไปบันทึกยอดขาย</Link>
-        </p>
       )}
 
       {!money.costAlertsAvailable && <p role="status" className="text-sm text-slate-600">โหลดข้อมูลราคาและต้นทุนสำหรับแจ้งเตือนกำไรไม่ครบ</p>}
@@ -365,6 +393,140 @@ async function MoneySummary({ supabase, organizationId }: { supabase: Supabase; 
   );
 }
 
+const ROLES: Role[] = ["owner", "manager", "purchasing", "kitchen"];
+
+type Shortcut = { href: string; label: string; summary: string; icon: LucideIcon; color: string };
+
+const GREEN = "bg-[#e8f2e6] text-emerald-900";
+const AMBER = "bg-[#f8eedc] text-amber-900";
+const TEAL = "bg-[#e5efec] text-teal-900";
+
+// The three things each role most often opens the app to do.
+const SHORTCUTS: Record<Role, Shortcut[]> = {
+  owner: [
+    { href: "/sales", label: "บันทึกยอดขายรายวัน", summary: "กรอกจำนวนจานของแต่ละแอป", icon: Bike, color: GREEN },
+    { href: "/menu-insights", label: "วิเคราะห์เมนู", summary: "เมนูที่ควรดัน คุ้มทุน และแผนเตรียมของ", icon: Lightbulb, color: AMBER },
+    { href: "/finance", label: "บัญชีและสถิติ", summary: "กำไร ค่าใช้จ่าย และ GP ที่จ่ายแอป", icon: Landmark, color: TEAL },
+  ],
+  manager: [],
+  purchasing: [
+    { href: "/stock-receiving", label: "รับสินค้าเข้าคลัง", summary: "บันทึกของที่ส่งมาถึง", icon: PackagePlus, color: GREEN },
+    { href: "/purchase-orders", label: "ใบสั่งซื้อ", summary: "สั่งซื้อและติดตามของ", icon: ShoppingCart, color: AMBER },
+    { href: "/prep-plan", label: "แผนเตรียมของ", summary: "พรุ่งนี้ต้องซื้อและเตรียมอะไร", icon: ClipboardList, color: TEAL },
+  ],
+  kitchen: [
+    { href: "/production", label: "บันทึกการผลิต", summary: "ตัดวัตถุดิบออกจากสต็อก", icon: UtensilsCrossed, color: GREEN },
+    { href: "/inventory", label: "สต็อกคงเหลือ", summary: "ดูยอดและนับของในคลัง", icon: PackageOpen, color: AMBER },
+    { href: "/prep-plan", label: "แผนเตรียมของ", summary: "พรุ่งนี้ควรทำกี่จาน ใช้อะไรเท่าไร", icon: ClipboardList, color: TEAL },
+  ],
+};
+SHORTCUTS.manager = SHORTCUTS.owner;
+
+function QuickLinks({ role }: { role: Role }) {
+  return (
+    <nav aria-label="ทางลัดจัดการร้าน" className="grid gap-3 sm:grid-cols-3">
+      {SHORTCUTS[role].map(({ href, label, summary, icon: Icon, color }) => (
+        <Link key={href} href={href} className="lablarr-panel group flex min-w-0 items-center gap-3 rounded-2xl p-3.5 text-emerald-950 transition-colors hover:border-emerald-500 sm:flex-col sm:items-start xl:flex-row xl:items-center">
+          <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${color}`}><Icon className="size-5" aria-hidden="true" /></span>
+          <span className="min-w-0">
+            <span className="block text-sm font-bold">{label}</span>
+            <span className="mt-0.5 block text-xs leading-relaxed text-slate-600">{summary}</span>
+          </span>
+          <ArrowUpRight className="ml-auto size-4 shrink-0 text-emerald-700 transition-transform motion-safe:group-hover:-translate-y-0.5 sm:hidden xl:block" aria-hidden="true" />
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+type Todo = { key: string; label: string; detail?: string; count: number | string; href: string; icon: LucideIcon };
+
+/** One glance at everything that needs a decision today, linking to where it is handled. */
+async function TodayStrip({ money, stock }: { money: Promise<Loaded<MoneyData>> | null; stock: Promise<Loaded<StockData>> }) {
+  const [moneyResult, stockResult] = await Promise.all([money, stock]);
+  const todos: Todo[] = [];
+
+  if (moneyResult?.ok && moneyResult.value.kind === "ok") {
+    const m = moneyResult.value;
+    if (m.missingYesterday.length > 0) {
+      todos.push({
+        key: "sales", icon: Bike, href: "/sales", count: m.missingYesterday.length,
+        label: "แอปที่ยังไม่ลงยอดเมื่อวาน", detail: m.missingYesterday.map((c) => CHANNEL_LABELS[c]).join(", "),
+      });
+    }
+    if (m.stalePayouts && m.stalePayouts.count > 0) {
+      todos.push({
+        key: "payouts", icon: Banknote, href: "/payouts", count: m.stalePayouts.count,
+        label: "วันที่ขายผ่านแอปแต่ยังไม่เทียบยอดโอน",
+        detail: `ค้างเกิน ${STALE_PAYOUT_DAYS} วัน${m.stalePayouts.oldest ? ` · เก่าสุด ${thaiDate.format(new Date(`${m.stalePayouts.oldest}T00:00:00Z`))}` : ""}`,
+      });
+    }
+    if (m.closeReminder) {
+      todos.push({
+        key: "close", icon: Lock, href: "/finance#close", count: "เดือนที่แล้ว",
+        label: "ยังไม่ได้ปิดงวดบัญชี", detail: "ปิดงวดเพื่อล็อกตัวเลขหลังส่งให้นักบัญชี",
+      });
+    }
+    if (m.losing.length > 0) {
+      todos.push({ key: "losing", icon: TrendingDown, href: "/sales-channels", count: m.losing.length, label: "เมนูขายแล้วขาดทุนหลังหัก GP" });
+    }
+    if (m.vat && m.vat.level !== "ok") {
+      todos.push({
+        key: "vat", icon: Landmark, href: "/finance", count: percent.format(m.vat.ratio),
+        label: m.vat.level === "over" ? "ยอดขายสะสมปีนี้เกินเกณฑ์จด VAT แล้ว" : "ยอดขายสะสมปีนี้ใกล้เกณฑ์จด VAT",
+        detail: "ปรึกษานักบัญชีล่วงหน้า",
+      });
+    }
+    if (m.incomplete.length > 0) {
+      todos.push({ key: "incomplete", icon: ClipboardList, href: "/recipes", count: m.incomplete.length, label: "เมนูที่ต้นทุนหรือราคายังไม่ครบ" });
+    }
+  }
+  if (stockResult.ok) {
+    if (stockResult.value.lowStock.length > 0) {
+      todos.push({ key: "low", icon: PackageSearch, href: "/inventory", count: stockResult.value.lowStock.length, label: "วัตถุดิบใกล้หมด" });
+    }
+    if (stockResult.value.expiring.length > 0) {
+      todos.push({ key: "expiring", icon: CalendarClock, href: "/inventory", count: stockResult.value.expiring.length, label: `ล็อตหมดอายุใน ${EXPIRY_DAYS} วัน` });
+    }
+  }
+
+  // Only say "all clear" when every source this person can see actually loaded.
+  const everythingLoaded = stockResult.ok && (money === null || (moneyResult?.ok === true && moneyResult.value.kind === "ok"));
+  if (todos.length === 0) {
+    return everythingLoaded ? (
+      <p role="status" className="lablarr-panel flex items-center gap-3 rounded-2xl bg-[#f1f7eb] p-4 text-sm font-medium text-emerald-900 sm:p-5">
+        <CircleCheck className="size-5 shrink-0 text-emerald-700" aria-hidden="true" />
+        วันนี้ยังไม่มีเรื่องที่ต้องรีบจัดการ
+      </p>
+    ) : null;
+  }
+
+  return (
+    <section aria-labelledby="today-title" className="space-y-3">
+      <h2 id="today-title" className="text-xl font-bold text-emerald-950 sm:text-2xl">วันนี้ต้องดู</h2>
+      <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {todos.map(({ key, label, detail, count, href, icon: Icon }) => (
+          <li key={key}>
+            <Link href={href} className="lablarr-panel group flex min-h-16 items-center gap-3 rounded-2xl bg-[#fcf6e9] p-3.5 transition-colors hover:border-amber-500">
+              <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-[#f9eed8] text-amber-900">
+                <Icon className="size-5" aria-hidden="true" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-bold text-slate-900">{label}</span>
+                {detail && <span className="mt-0.5 block truncate text-xs text-slate-600">{detail}</span>}
+              </span>
+              <span className="shrink-0 rounded-full bg-amber-100 px-3 py-1 text-base font-bold tabular-nums text-amber-900">
+                {typeof count === "number" ? quantity.format(count) : count}
+              </span>
+              <ArrowRight className="size-4 shrink-0 text-amber-800 transition-transform motion-safe:group-hover:translate-x-0.5" aria-hidden="true" />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 async function DashboardAlerts() {
   if (!hasEnvVars) {
     return <p role="alert">กรุณาตั้งค่าการเชื่อมต่อ Supabase ในไฟล์ .env.local</p>;
@@ -379,28 +541,38 @@ async function DashboardAlerts() {
   if (error) return <p role="alert" className="text-red-700">โหลดข้อมูลร้านอาหารไม่สำเร็จ กรุณาลองใหม่</p>;
   if (!membership) return <p>ไม่พบข้อมูลร้านอาหารสำหรับบัญชีนี้</p>;
 
-  const canSeeMoney = membership.role === "owner" || membership.role === "manager";
+  // Unknown roles get the narrowest view.
+  const role = ROLES.find((r) => r === membership.role) ?? "kitchen";
+  const canSeeMoney = role === "owner" || role === "manager";
+
+  // Start every read now so the sections load side by side, not one after another.
+  const money = canSeeMoney ? settle(readMoney(supabase, membership.organization_id, role)) : null;
+  const stock = settle(readAlerts(supabase, membership.organization_id));
+
   return (
     <div className="space-y-6 md:space-y-8">
-      {canSeeMoney && (
-        <Suspense fallback={<p role="status" className="text-sm text-slate-600">กำลังโหลดยอดขายและกำไร…</p>}>
-          <MoneySummary supabase={supabase} organizationId={membership.organization_id} />
+      <Suspense fallback={<LoadingTiles label="กำลังรวบรวมสิ่งที่ต้องดูวันนี้…" count={3} />}>
+        <TodayStrip money={money} stock={stock} />
+      </Suspense>
+      <QuickLinks role={role} />
+      {money && (
+        <Suspense fallback={<LoadingTiles label="กำลังโหลดยอดขายและกำไร…" count={3} />}>
+          <MoneySummary result={money} />
         </Suspense>
       )}
-      <Suspense fallback={<p role="status" className="text-sm text-slate-600">กำลังโหลดรายการแจ้งเตือนสต็อก…</p>}>
-        <StockSummary supabase={supabase} organizationId={membership.organization_id} />
+      <Suspense fallback={<LoadingPanel label="กำลังโหลดรายการแจ้งเตือนสต็อก…" rows={2} />}>
+        <StockSummary result={stock} />
       </Suspense>
     </div>
   );
 }
 
-async function StockSummary({ supabase, organizationId }: { supabase: Supabase; organizationId: string }) {
-  let alerts: Awaited<ReturnType<typeof readAlerts>>;
-  try {
-    alerts = await readAlerts(supabase, organizationId);
-  } catch {
+async function StockSummary({ result }: { result: Promise<Loaded<StockData>> }) {
+  const loaded = await result;
+  if (!loaded.ok) {
     return <p role="alert" className="text-red-700">โหลดรายการแจ้งเตือนสต็อกไม่สำเร็จ กรุณาลองใหม่</p>;
   }
+  const alerts = loaded.value;
 
   return (
     <section aria-labelledby="stock-overview" className="space-y-4">
@@ -411,43 +583,80 @@ async function StockSummary({ supabase, organizationId }: { supabase: Supabase; 
         </time>
       </div>
       <div className="grid items-start gap-4 xl:grid-cols-2">
-        <AlertSection  
-          title="วัตถุดิบใกล้หมด"  
-          description="ยอดที่ยังใช้ได้รวมจากคลังที่เปิดใช้งาน ต่ำกว่าหรือเท่ากับขั้นต่ำที่ตั้งไว้"  
-          count={alerts.lowStock.length}  
-          empty="ไม่มีวัตถุดิบที่ถึงระดับขั้นต่ำ"  
-          icon={PackageSearch}  
-        >  
-          {alerts.lowStock.map((item) => (  
-            <li key={item.id} className="py-3">  
-              <p className="font-semibold text-slate-900">{item.name}</p>  
-              <p className="text-sm text-slate-600">  
-                คงเหลือ {quantity.format(item.usable)} / ขั้นต่ำ {quantity.format(item.minimum)} {item.base_unit_code}  
-              </p>  
-            </li>  
-          ))}  
-        </AlertSection>  
-        <AlertSection  
-          title="ล็อตใกล้หมดอายุ"  
-          description={`ล็อตที่ยังมีของเหลือและหมดอายุตั้งแต่วันนี้ถึง ${EXPIRY_DAYS} วันข้างหน้า`}  
-          count={alerts.expiring.length}  
-          empty="ไม่มีล็อตใกล้หมดอายุในช่วงนี้"  
-          icon={CalendarClock}  
-        >  
-          {alerts.expiring.map((lot) => (  
-            <li key={lot.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 py-3">  
-              <div className="min-w-0">  
-                <p className="font-semibold text-slate-900">{lot.ingredient.name}</p>  
-                <p className="text-sm text-slate-600">  
-                  ล็อต {lot.lot_code} · เหลือ {quantity.format(lot.remaining)} {lot.ingredient.base_unit_code}  
-                </p>  
-                {lot.warehouse && <p className="text-xs text-slate-600">{lot.warehouse.name}</p>}  
-              </div>  
-              <time dateTime={lot.expiry_date} className="rounded-lg bg-[#f9eed8] px-2 py-1 text-xs font-medium text-amber-950">  
-                หมดอายุ {thaiDate.format(new Date(`${lot.expiry_date}T00:00:00Z`))}  
-              </time>  
-            </li>  
-          ))}  
+        <AlertSection
+  
+          title="วัตถุดิบใกล้หมด"
+  
+          description="ยอดที่ยังใช้ได้รวมจากคลังที่เปิดใช้งาน ต่ำกว่าหรือเท่ากับขั้นต่ำที่ตั้งไว้"
+  
+          count={alerts.lowStock.length}
+  
+          empty="ไม่มีวัตถุดิบที่ถึงระดับขั้นต่ำ"
+  
+          icon={PackageSearch}
+  
+        >
+  
+          {alerts.lowStock.map((item) => (
+  
+            <li key={item.id} className="py-3">
+  
+              <p className="font-semibold text-slate-900">{item.name}</p>
+  
+              <p className="text-sm text-slate-600">
+  
+                คงเหลือ {quantity.format(item.usable)} / ขั้นต่ำ {quantity.format(item.minimum)} {item.base_unit_code}
+  
+              </p>
+  
+            </li>
+  
+          ))}
+  
+        </AlertSection>
+  
+        <AlertSection
+  
+          title="ล็อตใกล้หมดอายุ"
+  
+          description={`ล็อตที่ยังมีของเหลือและหมดอายุตั้งแต่วันนี้ถึง ${EXPIRY_DAYS} วันข้างหน้า`}
+  
+          count={alerts.expiring.length}
+  
+          empty="ไม่มีล็อตใกล้หมดอายุในช่วงนี้"
+  
+          icon={CalendarClock}
+  
+        >
+  
+          {alerts.expiring.map((lot) => (
+  
+            <li key={lot.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 py-3">
+  
+              <div className="min-w-0">
+  
+                <p className="font-semibold text-slate-900">{lot.ingredient.name}</p>
+  
+                <p className="text-sm text-slate-600">
+  
+                  ล็อต {lot.lot_code} · เหลือ {quantity.format(lot.remaining)} {lot.ingredient.base_unit_code}
+  
+                </p>
+  
+                {lot.warehouse && <p className="text-xs text-slate-600">{lot.warehouse.name}</p>}
+  
+              </div>
+  
+              <time dateTime={lot.expiry_date} className="rounded-lg bg-[#f9eed8] px-2 py-1 text-xs font-medium text-amber-950">
+  
+                หมดอายุ {thaiDate.format(new Date(`${lot.expiry_date}T00:00:00Z`))}
+  
+              </time>
+  
+            </li>
+  
+          ))}
+  
         </AlertSection>
       </div>
     </section>
@@ -458,34 +667,16 @@ export default function DashboardPage() {
   return (
     <main className="lablarr-workspace min-h-screen px-4 py-5 md:px-8 md:py-7">
       <div className="mx-auto max-w-7xl space-y-6 md:space-y-8">
+        {/* Kept short on purpose: the numbers below are what the owner opens this page for. */}
         <header className="lablarr-hero lablarr-dashboard-hero rounded-3xl">
           <div className="lablarr-dashboard-photo absolute inset-0" aria-hidden="true">
             <Image src="/lablarr/clean-food-hero.webp" alt="" fill preload sizes="(min-width: 1280px) 950px, (min-width: 1024px) 72vw, 100vw" className="object-cover" />
           </div>
-          <div className="relative max-w-xl px-5 pb-6 pt-40 sm:px-8 sm:pb-9 sm:pt-36 lg:p-12 lg:py-16">
+          <div className="relative max-w-xl px-5 pb-5 pt-20 sm:px-8 sm:pb-7 sm:pt-24 lg:p-10 lg:py-12">
             <h1 className="text-3xl font-bold tracking-tight sm:text-4xl xl:text-5xl">ภาพรวมร้านลับแล</h1>
-            <p className="mt-3 max-w-[26rem] text-sm leading-relaxed text-emerald-50 sm:text-base">ดูวัตถุดิบที่ต้องเติม และล็อตที่ควรใช้ก่อนหมดอายุ</p>
-            <Link href="/inventory" className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#faf5e7] px-4 py-2 text-sm font-bold text-emerald-950 transition-colors hover:bg-white">
-              เปิดคลังสินค้า <ArrowRight className="size-4" aria-hidden="true" />
-            </Link>
+            <p className="mt-2 max-w-[26rem] text-sm leading-relaxed text-emerald-50 sm:text-base">ยอดขาย กำไร และของในคลัง สรุปไว้ในหน้าเดียว</p>
           </div>
         </header>
-        <nav aria-label="ทางลัดจัดการร้าน" className="grid gap-3 sm:grid-cols-3">
-          {[
-            { href: "/inventory", label: "สต็อกคงเหลือ", summary: "ดูยอดและนับของในคลัง", icon: PackageOpen, color: "bg-[#e8f2e6] text-emerald-900" },
-            { href: "/recipes", label: "สูตรและต้นทุนเมนู", summary: "ดูสูตรและต้นทุนต่อจาน", icon: ClipboardList, color: "bg-[#f8eedc] text-amber-900" },
-            { href: "/price-compare", label: "แฟ้มเปรียบเทียบราคา", summary: "เทียบราคาซื้อจากหลายแหล่ง", icon: FolderSearch, color: "bg-[#e5efec] text-teal-900" },
-          ].map(({ href, label, summary, icon: Icon, color }) => (
-            <Link key={href} href={href} className="lablarr-panel group flex min-w-0 items-center gap-3 rounded-2xl p-3.5 text-emerald-950 transition-colors hover:border-emerald-500 sm:flex-col sm:items-start xl:flex-row xl:items-center">
-              <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${color}`}><Icon className="size-5" aria-hidden="true" /></span>
-              <span className="min-w-0">
-                <span className="block text-sm font-bold">{label}</span>
-                <span className="mt-0.5 block text-xs leading-relaxed text-slate-600">{summary}</span>
-              </span>
-              <ArrowUpRight className="ml-auto size-4 shrink-0 text-emerald-700 transition-transform motion-safe:group-hover:-translate-y-0.5 sm:hidden xl:block" aria-hidden="true" />
-            </Link>
-          ))}
-        </nav>
         <Suspense fallback={<p role="status" className="text-sm text-slate-600">กำลังโหลดรายการแจ้งเตือน…</p>}>
           <DashboardAlerts />
         </Suspense>

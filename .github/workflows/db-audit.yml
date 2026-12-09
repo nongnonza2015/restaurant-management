@@ -1,0 +1,70 @@
+# Weekly read-only check of the live database: row level security, who can call what, and whether every
+# migration in supabase/migrations is installed. Nothing is changed. The result is shown on the run's
+# summary page, and the run turns red if a check fails.
+#
+# It also saves the current database structure (no data) as the `db-audit` artifact. Download it once and
+# commit it as supabase/schema-snapshot.sql if you want the base tables in git (see docs/HANDOVER.md).
+#
+# Needs the same repository secret as the backup: SUPABASE_DB_URL (the "Session pooler" connection string).
+
+name: Database audit
+
+on:
+  schedule:
+    - cron: "0 1 * * 1" # Monday 08:00 Asia/Bangkok
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Check secret
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "::error::Add the SUPABASE_DB_URL repository secret first (same one the backup uses)."
+            exit 1
+          fi
+
+      - name: Install PostgreSQL 17 client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-17
+
+      - name: Run the audit and save the structure
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          PG=/usr/lib/postgresql/17/bin
+          "$PG/psql" "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 --csv -f scripts/audit-security.sql > out/audit.csv
+          "$PG/pg_dump" "$SUPABASE_DB_URL" --schema-only --no-owner --schema=public --schema=private \
+            --file=out/schema-snapshot.sql
+
+      - name: Summary
+        run: node scripts/summarize-audit.mjs out/audit.csv | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: db-audit
+          path: out/
+          retention-days: 30

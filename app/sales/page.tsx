@@ -7,13 +7,16 @@ import { useRouter } from "next/navigation";
 import { Minus, Plus } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
+import { useBangkokToday } from "@/lib/use-today";
 import {
   CHANNEL_LABELS,
   FINANCE_MIGRATION_HINT,
   SALES_CHANNELS,
-  bangkokToday,
+  isAppChannel,
   isMissingFinanceTable,
   type SalesChannel,
+  WALK_IN_CHANNEL,
+  WALK_IN_MIGRATION_HINT,
 } from "@/lib/finance";
 
 type Menu = { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null; archived?: boolean };
@@ -38,12 +41,25 @@ type Line = { quantity: string; price: string };
 const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
 const thaiDate = new Intl.DateTimeFormat("th-TH", { weekday: "short", day: "numeric", month: "short", year: "2-digit", timeZone: "UTC" });
 
-function describeRpcError(error: { code?: string; message: string }) {
+function describeRpcError(error: { code?: string; message: string }, channel?: SalesChannel) {
   if (isMissingFinanceTable(error)) return FINANCE_MIGRATION_HINT;
+  // Before 202612090012 the database does not know the walk-in channel and calls it an invalid sale.
+  if (channel === WALK_IN_CHANNEL && (/Invalid daily sales/i.test(error.message) || error.code === "23514")) {
+    return WALK_IN_MIGRATION_HINT;
+  }
+  if (/confirmed payout/i.test(error.message)) {
+    return "วันนี้ถูกจับคู่กับยอดโอนจากแอปแล้ว แก้ไขไม่ได้ — ลบการจับคู่ที่หน้ายอดโอนจากแอปก่อน";
+  }
+  if (/accounting period is closed/i.test(error.message)) {
+    return "วันที่นี้อยู่ในงวดบัญชีที่ปิดแล้ว แก้ไขไม่ได้ — เจ้าของร้านเปิดงวดได้ที่หน้าบัญชีและสถิติ";
+  }
   if (error.code === "42703" && error.message.includes("has_missing_cost")) {
     return "กรุณาติดตั้ง migration 202612090006_sales_history.sql ก่อนแก้ไขยอดขายเดิม";
   }
   if (error.code === "42501") return "บันทึกยอดขายได้เฉพาะเจ้าของร้านและผู้จัดการ";
+  if (/GP is not set/i.test(error.message)) {
+    return "ยังไม่ได้ตั้ง GP ของแอปนี้ ตั้งที่หน้าตั้งค่า GP / ราคาในแอปก่อน หรือกรอก \"ยอดที่แอปโอนให้จริง\"";
+  }
   if (/Invalid daily sales/i.test(error.message)) return "ข้อมูลไม่ถูกต้อง (วันที่ต้องไม่อยู่ในอนาคต และตัวเลขต้องไม่ติดลบ)";
   if (/Invalid sales item/i.test(error.message)) return "จำนวนจานต้องเป็นจำนวนเต็มบวก และราคาต้องไม่ติดลบ";
   return error.message;
@@ -60,8 +76,9 @@ export default function SalesPage() {
   const [channelPrices, setChannelPrices] = useState<Record<string, number>>({});
   const [recent, setRecent] = useState<Summary[]>([]);
 
-  const [saleDate, setSaleDate] = useState("");
-  const [today, setToday] = useState("");
+  const today = useBangkokToday();
+  const [pickedDate, setSaleDate] = useState("");
+  const saleDate = pickedDate || today;
   const [channel, setChannel] = useState<SalesChannel>("lineman");
   const [lines, setLines] = useState<Record<string, Line>>({});
   const [orderCount, setOrderCount] = useState("");
@@ -103,10 +120,6 @@ export default function SalesPage() {
   // ---------- initial load ----------
   useEffect(() => {
     let cancelled = false;
-    const now = bangkokToday();
-    setToday(now);
-    setSaleDate((d) => d || now);
-
     async function initialize() {
       const { data: { user } } = await supabase.auth.getUser();
       if (cancelled) return;
@@ -239,8 +252,8 @@ export default function SalesPage() {
       if (line.price === "" || !(price >= 0)) { setError(`กรุณาใส่ราคาของ ${menu.recipe_name}`); return; }
       items.push({ recipe_id: menu.recipe_id, quantity: qty, unit_price: price });
     }
-    if (!existing && gpByChannel[channel] === undefined && payout === "" && items.length > 0) {
-      setError(`ยังไม่ได้ตั้ง GP ของ ${CHANNEL_LABELS[channel]} ระบบจะคิดเป็น 0% ซึ่งทำให้กำไรสูงเกินจริง — ตั้ง GP ที่หน้าตั้งค่าแอปขายก่อน หรือกรอก "ยอดที่แอปโอนให้จริง"`);
+    if (isAppChannel(channel) && !existing && gpByChannel[channel] === undefined && payout === "" && items.length > 0) {
+      setError(`ยังไม่ได้ตั้ง GP ของ ${CHANNEL_LABELS[channel]} ระบบจะคิดเป็น 0% ซึ่งทำให้กำไรสูงเกินจริง — ตั้ง GP ที่หน้าตั้งค่าแอปขายก่อน (ถ้าแอปนี้ไม่หัก GP จริง ให้กรอก 0) หรือกรอก "ยอดที่แอปโอนให้จริง"`);
       return;
     }
     if (existing && items.length === 0 && !Number(orderCount) && !Number(shopDiscount) && payout === ""
@@ -258,7 +271,7 @@ export default function SalesPage() {
       p_items: items,
     });
     setSaving(false);
-    if (e) { setError(describeRpcError(e)); return; }
+    if (e) { setError(describeRpcError(e, channel)); return; }
 
     await loadRecent(organizationId);
     const cleared = (data as { cleared?: boolean } | null)?.cleared;
@@ -269,7 +282,10 @@ export default function SalesPage() {
   }
 
   const input = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums";
-  const gpMissing = gpByChannel[channel] === undefined;
+  // Not `input`: its w-full would stretch the stepper and push the price field off a phone screen.
+  const quantityInput = "w-16 rounded-lg border border-slate-300 bg-white px-2 py-2 text-center text-base tabular-nums sm:w-20";
+  const isWalkIn = channel === WALK_IN_CHANNEL;
+  const gpMissing = isAppChannel(channel) && gpByChannel[channel] === undefined;
 
   return (
     <main className="lablarr-workspace min-h-screen p-4 md:p-8">
@@ -277,7 +293,7 @@ export default function SalesPage() {
         <header className="lablarr-hero rounded-3xl p-6 md:p-8">
           <h1 className="text-3xl font-bold">บันทึกยอดขายรายวัน</h1>
           <p className="mt-2 text-sm leading-relaxed text-emerald-50">
-            ปิดร้านแล้วเปิดสรุปยอดในแอป LINE MAN / Grab / ShopeeFood แล้วกรอกจำนวนจานที่ขายได้ของแต่ละเมนู ·
+            ปิดร้านแล้วเปิดสรุปยอดในแอป LINE MAN / Grab / ShopeeFood (หรือสมุดขายหน้าร้าน) แล้วกรอกจำนวนจานที่ขายได้ของแต่ละเมนู ·
             หน้านี้ไม่ได้ตัดสต็อก (ตัดสต็อกที่หน้าบันทึกการผลิต)
           </p>
         </header>
@@ -297,7 +313,7 @@ export default function SalesPage() {
                   <legend className="mb-1.5 text-sm font-medium text-slate-700">วันที่ขาย</legend>
                   <ThaiDateInput label="วันที่ขาย" value={saleDate} onChange={setSaleDate} required yearsForward={0} showToday disabled={saving} />
                 </fieldset>
-                <div role="group" aria-label="เลือกแอป" className="flex w-full gap-1 rounded-xl bg-[#eef3e9] p-1 sm:w-auto">
+                <div role="group" aria-label="เลือกช่องทางขาย" className="grid w-full grid-cols-2 gap-1 rounded-xl bg-[#eef3e9] p-1 sm:flex sm:w-auto">
                   {SALES_CHANNELS.map((ch) => (
                     <button
                       key={ch}
@@ -305,7 +321,7 @@ export default function SalesPage() {
                       disabled={saving}
                       onClick={() => setChannel(ch)}
                       aria-pressed={ch === channel}
-                      className={`min-h-11 flex-1 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors ${ch === channel
+                      className={`min-h-11 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors sm:flex-1 ${ch === channel
                         ? "bg-emerald-800 text-white shadow-sm"
                         : "text-emerald-950 hover:bg-white"}`}
                     >
@@ -319,10 +335,16 @@ export default function SalesPage() {
               </section>
 
               <fieldset disabled={!dayReady || saving} className="min-w-0 space-y-6 disabled:opacity-60">
+              {isWalkIn && !existing && (
+                <p className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">
+                  ขายหน้าร้านไม่มี GP แอป — ยอดรับ = ยอดขาย − ส่วนลด{gpByChannel[WALK_IN_CHANNEL] ? ` − ค่าธรรมเนียมรับชำระ ${gpByChannel[WALK_IN_CHANNEL]}%` : ""}.{" "}
+                  ถ้ามีค่าธรรมเนียมบัตร/QR ตั้งได้ที่ <Link href="/sales-channels" className="font-semibold underline">ตั้งค่า GP / ราคาในแอป</Link>
+                </p>
+              )}
               {gpMissing && !existing && (
                 <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
                   ยังไม่ได้ตั้ง GP ของ {CHANNEL_LABELS[channel]} — <Link href="/sales-channels" className="font-semibold underline">ตั้งค่าที่นี่</Link>{" "}
-                  (หรือกรอก &quot;ยอดที่แอปโอนให้จริง&quot; ด้านล่าง)
+                  (กรอก 0 ถ้าแอปนี้ไม่หัก GP หรือกรอก &quot;ยอดที่แอปโอนให้จริง&quot; ด้านล่าง)
                 </p>
               )}
 
@@ -345,7 +367,7 @@ export default function SalesPage() {
                             <button type="button" onClick={() => bump(menu.recipe_id, -1)} aria-label={`ลด ${menu.recipe_name}`}
                               className="rounded-md border border-slate-300 p-2 hover:bg-slate-50"><Minus className="h-4 w-4" /></button>
                             <input
-                              className={`${input} w-20 text-center text-base`}
+                              className={quantityInput}
                               type="number" inputMode="numeric" min="0" step="1"
                               aria-label={`จำนวน ${menu.recipe_name}`}
                               value={line.quantity}
@@ -387,9 +409,9 @@ export default function SalesPage() {
                     value={shopDiscount} onChange={(e) => setShopDiscount(e.target.value)} placeholder="0" />
                 </label>
                 <label className="text-sm font-medium text-slate-700">
-                  ยอดที่แอปโอนให้จริง (ถ้ารู้)
+                  {isWalkIn ? "ยอดเงินที่ได้รับจริง (ถ้ารู้)" : "ยอดที่แอปโอนให้จริง (ถ้ารู้)"}
                   <input className={`${input} mt-1`} type="number" inputMode="decimal" min="0" step="0.01"
-                    value={payout} onChange={(e) => setPayout(e.target.value)} placeholder="เว้นว่าง = คำนวณจาก GP" />
+                    value={payout} onChange={(e) => setPayout(e.target.value)} placeholder={isWalkIn ? "เว้นว่าง = ยอดขาย − ส่วนลด" : "เว้นว่าง = คำนวณจาก GP"} />
                 </label>
                 <label className="text-sm font-medium text-slate-700">
                   หมายเหตุ
@@ -403,8 +425,10 @@ export default function SalesPage() {
                 {[
                   { label: "ยอดขาย", value: baht.format(totals.gross), sub: `${totals.plates} จาน` },
                   { label: "ส่วนลดร้าน", value: totals.discount ? `−${baht.format(totals.discount)}` : "—" },
-                  { label: totals.fees < 0 ? "ยอดปรับเพิ่มจากแอป" : payout !== "" ? "ค่าธรรมเนียมแอป" : `GP ${existing?.gp_percent ?? gpByChannel[channel] ?? 0}%`, value: baht.format(-totals.fees) },
-                  { label: payout === "" ? "ยอดรับประมาณการ" : "ยอดที่แอปโอน", value: baht.format(totals.net), strong: true },
+                  isWalkIn
+                    ? { label: totals.fees < 0 ? "ยอดปรับเพิ่ม" : payout !== "" ? "ค่าธรรมเนียม/ส่วนต่าง" : `ค่าธรรมเนียมรับชำระ ${existing?.gp_percent ?? gpByChannel[channel] ?? 0}%`, value: baht.format(-totals.fees) }
+                    : { label: totals.fees < 0 ? "ยอดปรับเพิ่มจากแอป" : payout !== "" ? "ค่าธรรมเนียมแอป" : `GP ${existing?.gp_percent ?? gpByChannel[channel] ?? 0}%`, value: baht.format(-totals.fees) },
+                  { label: payout === "" ? (isWalkIn ? "ยอดรับ" : "ยอดรับประมาณการ") : (isWalkIn ? "ยอดเงินที่ได้รับ" : "ยอดที่แอปโอน"), value: baht.format(totals.net), strong: true },
                   { label: "ต้นทุนอาหาร", value: `−${baht.format(totals.food)}`, sub: totals.missing ? "บางเมนูต้นทุนไม่ครบ" : undefined },
                   { label: "กำไรขั้นต้น", value: baht.format(totals.profit), strong: true, bad: totals.profit < 0 },
                 ].map((t) => (

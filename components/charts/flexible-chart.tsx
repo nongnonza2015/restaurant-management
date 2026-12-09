@@ -36,11 +36,12 @@ const KIND_LABELS: Record<ChartKind, string> = {
   line: "เส้น",
 };
 
-// Validated categorical order (dataviz reference palette, light mode).
-// Colour follows the entity's position in the data, never re-cycled.
-const SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2"];
+// Categorical order starts with the brand emerald, then hues that stay apart from it
+// (orange, blue, amber, pink, violet, cyan). Colour follows the entity's position in
+// the data, never re-cycled.
+const SERIES = ["#0f7a5a", "#f47230", "#257de0", "#f2a600", "#ee7fac", "#6a4ce2", "#0e9fbc"];
 const OTHER_COLOR = "#a3a3a3";
-const SINGLE_HUE = "#257de0";
+const SINGLE_HUE = "#0f7a5a";
 const TEXT_PRIMARY = "#1e293b";
 const TEXT_SECONDARY = "#64748b";
 const GRID = "#e2e8f0";
@@ -227,11 +228,12 @@ export function FlexibleChart({
           </div>
           <ul className="space-y-2 text-sm">
             {shown.map((d, i) => (
-              <li key={d.label} className="flex items-center gap-2">
-                <span aria-hidden className="h-3 w-3 shrink-0 rounded-sm" style={{ background: colorFor(i, d.label) }} />
-                <span className="min-w-0 flex-1 truncate text-slate-800" title={d.display}>{d.display}</span>
-                <span className="tabular-nums text-slate-600">{percent.format(d.value / total)}</span>
-                <span className="w-24 text-right tabular-nums font-medium text-slate-900">{fmt(d.value)}</span>
+              <li key={d.label} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-x-2">
+                <span aria-hidden className="h-3 w-3 shrink-0 translate-y-0.5 rounded-sm" style={{ background: colorFor(i, d.label) }} />
+                <span className="text-slate-800 [overflow-wrap:anywhere]">{d.display}</span>
+                <span className="text-right tabular-nums font-medium text-slate-900">{fmt(d.value)}</span>
+                <span aria-hidden />
+                <span className="col-span-2 text-xs tabular-nums text-slate-500">{percent.format(d.value / total)} ของทั้งหมด</span>
               </li>
             ))}
           </ul>

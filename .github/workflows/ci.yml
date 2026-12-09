@@ -1,0 +1,49 @@
+# Runs on every push and pull request: type check, lint and a production build.
+# The build only needs placeholder Supabase values; nothing here talks to a real database.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: placeholder-key
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Production audit
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Tests (helpers + money SQL in an in-memory Postgres)
+        run: npm test
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build (also generates route types)
+        run: npm run build
+
+      - name: Type check
+        run: npm run typecheck

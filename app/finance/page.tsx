@@ -2,15 +2,20 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { FlexibleChart, type ChartDatum } from "@/components/charts/flexible-chart";
+import { CloseBooksForm } from "@/components/close-books-form";
 import { CsvDownloadButton } from "@/components/csv-download-button";
 import {
   CHANNEL_LABELS,
   EXPENSE_LABELS,
   FINANCE_MIGRATION_HINT,
+  VAT_REGISTRATION_THRESHOLD,
   isMissingFinanceTable,
+  projectYearSales,
+  vatStatus,
   type ExpenseCategory,
   type SalesChannel,
 } from "@/lib/finance";
+import { LoadingPanel } from "@/components/skeleton";
 import { createClient } from "@/lib/supabase/server";
 import { hasEnvVars } from "@/lib/utils";
 import { FinanceRangeForm } from "./range-form";
@@ -85,6 +90,52 @@ function Tile({ label, value, hint, tone = "plain" }: { label: string; value: st
   );
 }
 
+const VAT_STYLE = {
+  ok: { bar: "bg-emerald-600", text: "text-emerald-800", note: "ยังห่างจากเกณฑ์" },
+  near: { bar: "bg-amber-500", text: "text-amber-900", note: "ใกล้ถึงเกณฑ์จดทะเบียน VAT แล้ว ควรปรึกษานักบัญชีล่วงหน้า" },
+  over: { bar: "bg-red-600", text: "text-red-700", note: "ยอดขายเกินเกณฑ์แล้ว ควรปรึกษานักบัญชีเรื่องการจดทะเบียน VAT โดยเร็ว" },
+} as const;
+
+/** Year-to-date sales against the VAT registration threshold. A warning only, not tax advice. */
+function VatMeter({ yearToDate, today }: { yearToDate: number; today: string }) {
+  const { ratio, level } = vatStatus(yearToDate);
+  const style = VAT_STYLE[level];
+  const projected = projectYearSales(yearToDate, today);
+  const shown = Math.min(100, Math.round(ratio * 100));
+
+  return (
+    <section aria-labelledby="vat-title" className="lablarr-panel space-y-3 rounded-2xl p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="vat-title" className="text-lg font-semibold text-slate-900">
+          ยอดขายสะสมปี {Number(today.slice(0, 4)) + 543} เทียบเกณฑ์จด VAT
+        </h2>
+        <p className={`text-sm font-semibold ${style.text}`}>{percent.format(ratio)} ของเกณฑ์</p>
+      </div>
+      <div
+        role="progressbar"
+        aria-labelledby="vat-title"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={shown}
+        aria-valuetext={`${percent.format(ratio)} ของเกณฑ์ ${baht.format(VAT_REGISTRATION_THRESHOLD)}`}
+        className="h-3 overflow-hidden rounded-full bg-slate-100"
+      >
+        <div className={`h-full rounded-full ${style.bar}`} style={{ width: `${shown}%` }} />
+      </div>
+      <p className="text-sm text-slate-700">
+        <strong className="tabular-nums">{baht.format(yearToDate)}</strong> จากเกณฑ์{" "}
+        <span className="tabular-nums">{baht.format(VAT_REGISTRATION_THRESHOLD)}</span> ต่อปี · {style.note}
+        {projected !== null && (
+          <> · ถ้าขายในอัตรานี้ตลอดปี ≈ <span className="tabular-nums">{baht.format(projected)}</span></>
+        )}
+      </p>
+      <p className="text-xs text-slate-500">
+        นับจากยอดขายก่อนหัก GP ที่บันทึกไว้ตั้งแต่ 1 ม.ค. ใช้เตือนล่วงหน้าเท่านั้น ไม่ใช่คำแนะนำด้านภาษี กรุณายืนยันกับนักบัญชีหรือสรรพากร
+      </p>
+    </section>
+  );
+}
+
 async function FinanceContent({ searchParams }: { searchParams: SearchParams }) {
   if (!hasEnvVars) return <p role="alert">กรุณาตั้งค่าการเชื่อมต่อ Supabase ในไฟล์ .env.local</p>;
 
@@ -116,14 +167,33 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
     { label: "เดือนที่แล้ว", from: shiftMonths(today, -1), to: lastDayOfMonth(shiftMonths(today, -1)) },
     { label: "3 เดือนล่าสุด", from: shiftMonths(today, -2), to: today },
     { label: "ปีนี้", from: `${today.slice(0, 4)}-01-01`, to: today },
+    { label: "ปีที่แล้ว", from: `${Number(today.slice(0, 4)) - 1}-01-01`, to: `${Number(today.slice(0, 4)) - 1}-12-31` },
   ];
-
-  const result = invalid ? null : await supabase.rpc("get_finance_report", {
-    p_organization_id: membership.organization_id,
-    p_start_date: from,
-    p_end_date: to,
+  // Month ends the owner can close the books through: the last six complete months.
+  const closeOptions = [1, 2, 3, 4, 5, 6].map((k) => {
+    const end = lastDayOfMonth(shiftMonths(today, -k));
+    return { value: end, label: `สิ้นเดือน ${thaiMonth.format(new Date(`${end}T00:00:00Z`))}` };
   });
+
+  const [result, yearToDateResult, lockResult] = await Promise.all([
+    invalid ? null : supabase.rpc("get_finance_report", {
+      p_organization_id: membership.organization_id,
+      p_start_date: from,
+      p_end_date: to,
+    }),
+    supabase.rpc("get_finance_report", {
+      p_organization_id: membership.organization_id,
+      p_start_date: `${today.slice(0, 4)}-01-01`,
+      p_end_date: today,
+    }),
+    // Needs migration 202612090014; without it the card is simply left out.
+    supabase.from("accounting_locks").select("closed_through")
+      .eq("organization_id", membership.organization_id).maybeSingle(),
+  ]);
   const report = result?.data as FinanceReport | null | undefined;
+  const yearToDateSales = yearToDateResult.error
+    ? null
+    : n((yearToDateResult.data as FinanceReport | null)?.totals.gross_sales);
 
   const header = (
     <section className="lablarr-panel space-y-4 rounded-2xl p-5">
@@ -175,7 +245,7 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
 
   // Where 100 baht of sales goes. Only positive parts can be drawn as a share.
   const whereMoneyGoes: ChartDatum[] = [
-    { label: "ค่า GP / ค่าธรรมเนียมแอป", value: fees },
+    { label: "ค่า GP / ค่าธรรมเนียม", value: fees },
     { label: "ส่วนลดที่ร้านออก", value: discount },
     { label: "ต้นทุนอาหารและบรรจุภัณฑ์", value: food },
     { label: "ค่าใช้จ่ายร้าน", value: expenses },
@@ -185,7 +255,7 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
   const plLines: { label: string; key: keyof Month | "gross_profit" | "net_profit"; sign: "" | "−"; strong?: boolean }[] = [
     { label: "ยอดขาย (ราคาเมนู)", key: "gross_sales", sign: "" },
     { label: "ส่วนลดที่ร้านออก", key: "shop_discount", sign: "−" },
-    { label: "ค่า GP / ค่าธรรมเนียมแอป", key: "app_fees", sign: "−" },
+    { label: "ค่า GP / ค่าธรรมเนียม", key: "app_fees", sign: "−" },
     { label: "ยอดรับหลังหักค่าธรรมเนียม", key: "net_received", sign: "", strong: true },
     { label: "ต้นทุนอาหาร (ตามสูตร)", key: "food_cost", sign: "−" },
     { label: "กำไรขั้นต้น", key: "gross_profit", sign: "", strong: true },
@@ -209,6 +279,13 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
       plValue(totalColumn, line.key).toFixed(2),
     ]),
     [],
+    ["ช่องทางขาย", "ยอดขาย", "ค่า GP / ค่าธรรมเนียม"],
+    ...report.sales_by_channel.map((c) => [
+      CHANNEL_LABELS[c.label as SalesChannel] ?? c.label,
+      n(c.value),
+      n(report.fees_by_channel.find((f) => f.label === c.label)?.value),
+    ]),
+    [],
     ["เมนู", "จำนวนจาน", "ยอดขาย", "ได้รับจริง", "ต้นทุนอาหาร", "กำไรขั้นต้น"],
     ...report.menus.map((m) => [m.recipe_name, n(m.quantity), n(m.gross), n(m.net), n(m.food_cost), n(m.profit)]),
     [],
@@ -220,6 +297,14 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
     rows.map((r) => ({ label: CHANNEL_LABELS[r.label as SalesChannel] ?? r.label, value: n(r.value) }));
 
   const noSales = n(t.sales_days) === 0 && expenses === 0 && n(t.purchases) === 0;
+  const closeCard = lockResult.error ? null : (
+    <CloseBooksForm
+      organizationId={membership.organization_id}
+      closedThrough={(lockResult.data as { closed_through: string } | null)?.closed_through ?? null}
+      options={closeOptions}
+      canEdit={membership.role === "owner"}
+    />
+  );
 
   return (
     <>
@@ -266,9 +351,10 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
           {t.has_missing_cost && (
             <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
               บางเมนูยังคิดต้นทุนไม่ครบ (วัตถุดิบบางตัวยังไม่มีราคา) ต้นทุนอาหารจึงต่ำกว่าความจริง — ดูที่{" "}
-              <Link href="/sales-channels" className="underline">ตั้งค่าแอปขาย</Link>
+              <Link href="/sales-channels" className="underline">ตั้งค่าช่องทางขาย</Link>
             </p>
           )}
+          {yearToDateSales !== null && <VatMeter yearToDate={yearToDateSales} today={today} />}
           {n(t.purchases) > 0 && (
             <p className="rounded-lg bg-slate-100 p-3 text-sm text-slate-700">
               ช่วงนี้ซื้อวัตถุดิบเข้าคลัง <strong>{baht.format(n(t.purchases))}</strong> เทียบกับต้นทุนตามสูตรของที่ขายไป{" "}
@@ -290,9 +376,9 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
               kinds={["column", "line"]}
               labelType="day"
             />
-            <FlexibleChart title="ยอดขายแยกตามแอป" data={channelData(report.sales_by_channel)} kinds={["pie", "bar"]} />
+            <FlexibleChart title="ยอดขายแยกตามช่องทาง" data={channelData(report.sales_by_channel)} kinds={["pie", "bar"]} />
             <FlexibleChart
-              title="ค่าธรรมเนียมสุทธิแยกตามแอป"
+              title="ค่าธรรมเนียมสุทธิแยกตามช่องทาง"
               description="ค่าติดลบคือยอดโอนที่สูงกว่ายอดขายหลังหักส่วนลดของร้าน"
               data={channelData(report.fees_by_channel)}
               kinds={report.fees_by_channel.some((entry) => n(entry.value) < 0) ? ["column"] : ["column", "pie"]}
@@ -383,6 +469,7 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
           )}
         </>
       )}
+      {closeCard}
     </>
   );
 }
@@ -394,7 +481,7 @@ export default function FinancePage({ searchParams }: { searchParams: SearchPara
         <header className="lablarr-hero rounded-3xl p-6 md:p-8">
           <h1 className="text-3xl font-bold">บัญชีและสถิติ</h1>
           <p className="mt-2 text-sm leading-relaxed text-emerald-50">
-            ยอดขาย LINE MAN / Grab / ShopeeFood หัก GP ต้นทุนอาหาร และค่าใช้จ่ายร้าน = กำไรสุทธิ · ทุกกราฟสลับวงกลม / แท่ง / ตารางได้
+            ยอดขายจากแอป (LINE MAN / Grab / ShopeeFood) และหน้าร้าน หัก GP ต้นทุนอาหาร และค่าใช้จ่ายร้าน = กำไรสุทธิ · ทุกกราฟสลับวงกลม / แท่ง / ตารางได้
           </p>
           <div className="mt-4 flex flex-wrap gap-2 text-sm">
             <Link href="/sales" className="rounded-full bg-white/15 px-3 py-1 font-medium hover:bg-white/25">+ บันทึกยอดขาย</Link>
@@ -402,7 +489,7 @@ export default function FinancePage({ searchParams }: { searchParams: SearchPara
             <Link href="/sales-channels" className="rounded-full bg-white/15 px-3 py-1 font-medium hover:bg-white/25">ตั้งค่า GP / ราคาในแอป</Link>
           </div>
         </header>
-        <Suspense fallback={<p role="status" className="text-sm text-slate-600">กำลังโหลดบัญชี…</p>}>
+        <Suspense fallback={<LoadingPanel label="กำลังโหลดบัญชี…" rows={5} />}>
           <FinanceContent searchParams={searchParams} />
         </Suspense>
       </div>

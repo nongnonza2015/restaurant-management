@@ -143,11 +143,10 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
   const canEdit = role === "owner" || role === "manager";
 
   const loadRecipe = useCallback(async () => {
-    setError("");
-
     const {
       data: { user },
     } = await supabase.auth.getUser();
+    setError("");
 
     if (!user) {
       setError("กรุณาเข้าสู่ระบบก่อนใช้งาน");
@@ -265,7 +264,8 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
   }, [recipeId, supabase]);
 
   useEffect(() => {
-    if (recipeId) loadRecipe();
+    if (!recipeId) return;
+    (async () => { await loadRecipe(); })();
   }, [recipeId, loadRecipe]);
 
   // ------------------------------------------------

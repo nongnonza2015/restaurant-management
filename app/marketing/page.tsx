@@ -6,22 +6,23 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Megaphone, Star, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { useBangkokToday } from "@/lib/use-today";
 import { readAll } from "@/lib/read-all";
 import { ThaiDateInput } from "@/components/thai-date-input";
 import {
   CHANNEL_LABELS,
-  SALES_CHANNELS,
+  APP_CHANNELS,
   bangkokToday,
   isMissingFinanceTable,
-  type SalesChannel,
+  type AppChannel,
 } from "@/lib/finance";
 
 type Promotion = {
-  id: string; name: string; channel: SalesChannel | null; kind: PromoKind;
+  id: string; name: string; channel: AppChannel | null; kind: PromoKind;
   start_date: string; end_date: string; note: string | null;
 };
-type Rating = { id: string; channel: SalesChannel; rated_on: string; rating: number; review_count: number | null; note: string | null };
-type DaySales = { channel: SalesChannel; sale_date: string; gross_amount: number; net_received: number; food_cost: number; shop_discount: number; order_count: number };
+type Rating = { id: string; channel: AppChannel; rated_on: string; rating: number; review_count: number | null; note: string | null };
+type DaySales = { channel: AppChannel; sale_date: string; gross_amount: number; net_received: number; food_cost: number; shop_discount: number; order_count: number };
 type MarketingExpense = { expense_date: string; amount: number };
 
 type PromoKind = "discount" | "ads" | "free_delivery" | "bundle" | "new_menu" | "other";
@@ -95,7 +96,7 @@ export default function MarketingPage() {
 
   const [organizationId, setOrganizationId] = useState("");
   const [allowed, setAllowed] = useState(true);
-  const [today, setToday] = useState("");
+  const today = useBangkokToday();
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [ratings, setRatings] = useState<Rating[]>([]);
   const [sales, setSales] = useState<DaySales[]>([]);
@@ -106,17 +107,20 @@ export default function MarketingPage() {
   const [message, setMessage] = useState("");
 
   // rating form
-  const [ratingChannel, setRatingChannel] = useState<SalesChannel>("lineman");
-  const [ratedOn, setRatedOn] = useState("");
+  const [ratingChannel, setRatingChannel] = useState<AppChannel>("lineman");
+  const [pickedRatedOn, setRatedOn] = useState("");
+  const ratedOn = pickedRatedOn || today;
   const [ratingValue, setRatingValue] = useState("");
   const [reviewCount, setReviewCount] = useState("");
 
   // promotion form
   const [promoName, setPromoName] = useState("");
-  const [promoChannel, setPromoChannel] = useState<SalesChannel | "">("");
+  const [promoChannel, setPromoChannel] = useState<AppChannel | "">("");
   const [promoKind, setPromoKind] = useState<PromoKind>("discount");
-  const [promoStart, setPromoStart] = useState("");
-  const [promoEnd, setPromoEnd] = useState("");
+  const [pickedPromoStart, setPromoStart] = useState("");
+  const [pickedPromoEnd, setPromoEnd] = useState("");
+  const promoStart = pickedPromoStart || today;
+  const promoEnd = pickedPromoEnd || (today ? shiftDays(today, 6) : "");
   const [promoNote, setPromoNote] = useState("");
 
   const load = useCallback(async (orgId: string, now: string) => {
@@ -131,7 +135,8 @@ export default function MarketingPage() {
           .eq("organization_id", orgId).order("rated_on", { ascending: false }).order("id").range(from, to)),
         readAll<DaySales>((from, to) => supabase.from("daily_sales_summaries")
           .select("channel, sale_date, gross_amount, net_received, food_cost, shop_discount, order_count", { count: "exact" })
-          .eq("organization_id", orgId).gte("sale_date", since).order("id").range(from, to)),
+          // Promotions are an app feature: counter sales must not count towards "all apps".
+          .eq("organization_id", orgId).in("channel", [...APP_CHANNELS]).gte("sale_date", since).order("id").range(from, to)),
         readAll<MarketingExpense>((from, to) => supabase.from("expenses")
           .select("expense_date, amount", { count: "exact" })
           .eq("organization_id", orgId).eq("category", "marketing").gte("expense_date", since)
@@ -148,12 +153,6 @@ export default function MarketingPage() {
 
   useEffect(() => {
     let cancelled = false;
-    const now = bangkokToday();
-    setToday(now);
-    setRatedOn((d) => d || now);
-    setPromoStart((d) => d || now);
-    setPromoEnd((d) => d || shiftDays(now, 6));
-
     (async () => {
       const { data: { user } } = await supabase.auth.getUser();
       if (cancelled) return;
@@ -166,13 +165,13 @@ export default function MarketingPage() {
       }
       const orgId = member.organization_id as string;
       setOrganizationId(orgId);
-      await load(orgId, now);
+      await load(orgId, bangkokToday());
       if (!cancelled) setLoading(false);
     })();
     return () => { cancelled = true; };
   }, [supabase, router, load]);
 
-  const latestByChannel = useMemo(() => SALES_CHANNELS.map((channel) => {
+  const latestByChannel = useMemo(() => APP_CHANNELS.map((channel) => {
     const list = ratings.filter((r) => r.channel === channel); // newest first
     return { channel, latest: list[0], previous: list[1] };
   }), [ratings]);
@@ -286,8 +285,8 @@ export default function MarketingPage() {
 
               <form onSubmit={handleAddRating} className="lablarr-panel grid items-end gap-3 rounded-2xl p-4 sm:grid-cols-2 lg:grid-cols-[1fr_auto_8rem_8rem_auto]">
                 <label className={label}>แอป
-                  <select className={`${input} mt-1`} value={ratingChannel} onChange={(e) => setRatingChannel(e.target.value as SalesChannel)}>
-                    {SALES_CHANNELS.map((c) => <option key={c} value={c}>{CHANNEL_LABELS[c]}</option>)}
+                  <select className={`${input} mt-1`} value={ratingChannel} onChange={(e) => setRatingChannel(e.target.value as AppChannel)}>
+                    {APP_CHANNELS.map((c) => <option key={c} value={c}>{CHANNEL_LABELS[c]}</option>)}
                   </select>
                 </label>
                 <fieldset>
@@ -352,9 +351,9 @@ export default function MarketingPage() {
                   </select>
                 </label>
                 <label className={label}>แอป
-                  <select className={`${input} mt-1`} value={promoChannel} onChange={(e) => setPromoChannel(e.target.value as SalesChannel | "")}>
+                  <select className={`${input} mt-1`} value={promoChannel} onChange={(e) => setPromoChannel(e.target.value as AppChannel | "")}>
                     <option value="">ทุกแอป</option>
-                    {SALES_CHANNELS.map((c) => <option key={c} value={c}>{CHANNEL_LABELS[c]}</option>)}
+                    {APP_CHANNELS.map((c) => <option key={c} value={c}>{CHANNEL_LABELS[c]}</option>)}
                   </select>
                 </label>
                 <fieldset>

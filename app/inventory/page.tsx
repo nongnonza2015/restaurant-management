@@ -11,6 +11,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { useBangkokToday } from "@/lib/use-today";
 import { StockCountForm } from "./stock-count-form";
 
 // =====================================================
@@ -106,16 +107,6 @@ function formatTHB(value: number) {
   }).format(value);
 }
 
-function getBangkokToday() {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Bangkok",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-
-  }).format(new Date());
-}
-
 function addDays(dateString: string, days: number) {
   const [year, month, day] = dateString.split("-").map(Number);
 
@@ -194,8 +185,7 @@ export default function InventoryDashboardPage() {
 
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState("");
-  const [today, setToday] = useState("");
-  
+  const today = useBangkokToday();
 
   // Filters
   const [search, setSearch] = useState("");
@@ -205,11 +195,6 @@ export default function InventoryDashboardPage() {
   // Permission
   const isOwnerOrManager =
     role === "owner" || role === "manager";
-    // Get current Bangkok date after client mount.
-// This avoids unstable Date reads during prerendering.
-useEffect(() => {
-  setToday(getBangkokToday());
-}, []);
 
   // ===================================================
   // LOAD DASHBOARD

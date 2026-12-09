@@ -1,17 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { useBangkokToday } from "@/lib/use-today";
 import { ThaiDateInput } from "@/components/thai-date-input";
 import {
   EXPENSE_CATEGORIES,
   EXPENSE_LABELS,
   FINANCE_MIGRATION_HINT,
-  bangkokToday,
   isMissingFinanceTable,
   type ExpenseCategory,
 } from "@/lib/finance";
@@ -32,6 +32,9 @@ const thaiMonth = new Intl.DateTimeFormat("th-TH", { month: "long", year: "numer
 function describeError(error: { code?: string; message: string }) {
   if (isMissingFinanceTable(error)) return FINANCE_MIGRATION_HINT;
   if (error.code === "42501") return "บันทึกรายจ่ายได้เฉพาะเจ้าของร้านและผู้จัดการ";
+  if (/accounting period is closed/i.test(error.message)) {
+    return "วันที่นี้อยู่ในงวดบัญชีที่ปิดแล้ว เพิ่ม แก้ หรือลบไม่ได้ — เจ้าของร้านเปิดงวดได้ที่หน้าบัญชีและสถิติ";
+  }
   return error.message;
 }
 
@@ -47,10 +50,13 @@ export default function ExpensesPage() {
 
   const [organizationId, setOrganizationId] = useState("");
   const [allowed, setAllowed] = useState(true);
-  const [month, setMonth] = useState(""); // YYYY-MM
+  const today = useBangkokToday();
+  const [pickedMonth, setMonth] = useState(""); // YYYY-MM
+  const month = pickedMonth || today.slice(0, 7);
   const [expenses, setExpenses] = useState<Expense[]>([]);
 
-  const [expenseDate, setExpenseDate] = useState("");
+  const [pickedDate, setExpenseDate] = useState("");
+  const expenseDate = pickedDate || today;
   const [category, setCategory] = useState<ExpenseCategory>("utilities");
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
@@ -61,23 +67,11 @@ export default function ExpensesPage() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  const loadMonth = useCallback(async (orgId: string, ym: string) => {
-    const start = `${ym}-01`;
-    const end = `${shiftMonth(ym, 1)}-01`;
-    const { data, error: e } = await supabase.from("expenses")
-      .select("id, expense_date, category, description, amount, note")
-      .eq("organization_id", orgId).gte("expense_date", start).lt("expense_date", end)
-      .order("expense_date", { ascending: false }).order("created_at", { ascending: false });
-    if (e) { setError(describeError(e)); return; }
-    setExpenses((data ?? []) as Expense[]);
-  }, [supabase]);
+  // Bumped after a save or delete to re-read the month (the effect below does the fetching).
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    const now = bangkokToday();
-    setExpenseDate((d) => d || now);
-    setMonth((m) => m || now.slice(0, 7));
-
     async function initialize() {
       const { data: { user } } = await supabase.auth.getUser();
       if (cancelled) return;
@@ -97,8 +91,21 @@ export default function ExpensesPage() {
   }, [supabase, router]);
 
   useEffect(() => {
-    if (organizationId && month) loadMonth(organizationId, month);
-  }, [organizationId, month, loadMonth]);
+    if (!organizationId || !month) return;
+    let cancelled = false;
+    (async () => {
+      const start = `${month}-01`;
+      const end = `${shiftMonth(month, 1)}-01`;
+      const { data, error: e } = await supabase.from("expenses")
+        .select("id, expense_date, category, description, amount, note")
+        .eq("organization_id", organizationId).gte("expense_date", start).lt("expense_date", end)
+        .order("expense_date", { ascending: false }).order("created_at", { ascending: false });
+      if (cancelled) return; // a newer month was picked while this one was loading
+      if (e) { setError(describeError(e)); return; }
+      setExpenses((data ?? []) as Expense[]);
+    })();
+    return () => { cancelled = true; };
+  }, [supabase, organizationId, month, reloadKey]);
 
   const byCategory = useMemo(() => {
     const totals = new Map<ExpenseCategory, number>();
@@ -129,14 +136,14 @@ export default function ExpensesPage() {
     setDescription(""); setAmount(""); setNote("");
     setMessage("บันทึกรายจ่ายแล้ว");
     const ym = expenseDate.slice(0, 7);
-    if (ym !== month) setMonth(ym); else await loadMonth(organizationId, month);
+    if (ym !== month) setMonth(ym); else setReloadKey((k) => k + 1);
   }
 
   async function handleDelete(expense: Expense) {
     if (!window.confirm(`ลบรายจ่าย "${expense.description}" ${baht.format(Number(expense.amount))}?`)) return;
     const { error: e } = await supabase.from("expenses").delete().eq("id", expense.id);
     if (e) { setError(describeError(e)); return; }
-    await loadMonth(organizationId, month);
+    setReloadKey((k) => k + 1);
   }
 
   const input = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm";

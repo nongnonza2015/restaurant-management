@@ -33,6 +33,11 @@ const TABLES: { name: string; label: string; order?: string[] }[] = [
   { name: "daily_sales_summaries", label: "ยอดขายรายวัน" },
   { name: "daily_sales_items", label: "เมนูที่ขายรายวัน", order: ["summary_id", "recipe_id"] },
   { name: "expenses", label: "รายจ่าย" },
+  { name: "promotions", label: "โปรโมชัน" },
+  { name: "channel_ratings", label: "คะแนนรีวิวแอป" },
+  { name: "payout_batches", label: "ยอดโอนจากแอป" },
+  { name: "accounting_locks", label: "การปิดงวดบัญชี", order: ["organization_id"] },
+  { name: "audit_log", label: "ประวัติการแก้ไข (เจ้าของร้านเท่านั้น)" },
 ];
 
 type Result = { name: string; label: string; rows: number; error?: string };

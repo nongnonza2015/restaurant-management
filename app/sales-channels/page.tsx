@@ -10,6 +10,8 @@ import {
   SALES_CHANNELS,
   isMissingFinanceTable,
   type SalesChannel,
+  isAppChannel,
+  WALK_IN_MIGRATION_HINT,
 } from "@/lib/finance";
 
 type Menu = { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null };
@@ -136,7 +138,11 @@ export default function SalesChannelsPage() {
     setSaving(false);
 
     if (failed) {
-      setError(isMissingFinanceTable(failed) ? "กรุณาติดตั้ง migration 202612090008_atomic_channel_settings.sql" : failed.message);
+      setError(
+        isMissingFinanceTable(failed) ? "กรุณาติดตั้ง migration 202612090008_atomic_channel_settings.sql"
+        : /Invalid sales channel/i.test(failed.message) ? WALK_IN_MIGRATION_HINT
+        : failed.message,
+      );
       return;
     }
     setSaved({ gp, prices });
@@ -149,9 +155,10 @@ export default function SalesChannelsPage() {
     <main className="lablarr-workspace min-h-screen p-4 md:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
         <header className="lablarr-hero rounded-3xl p-6 md:p-8">
-          <h1 className="text-3xl font-bold">ตั้งค่าแอปขาย (GP และราคา)</h1>
+          <h1 className="text-3xl font-bold">ตั้งค่าช่องทางขาย (GP และราคา)</h1>
           <p className="mt-2 text-sm leading-relaxed text-emerald-50">
-            ใส่ % ที่แอปหัก และราคาที่ตั้งในแอป ระบบจะคำนวณว่าแต่ละจานได้เงินจริงและกำไรเท่าไร
+            ใส่ % ที่แอปหัก และราคาที่ตั้งในแต่ละช่องทาง ระบบจะคำนวณว่าแต่ละจานได้เงินจริงและกำไรเท่าไร ·
+            ขายหน้าร้านไม่มี GP แอป (เว้นว่างได้)
           </p>
         </header>
 
@@ -164,11 +171,20 @@ export default function SalesChannelsPage() {
             {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
             {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p>}
 
-            <section className="grid gap-4 sm:grid-cols-3">
+            <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               {SALES_CHANNELS.map((channel) => (
                 <label key={channel} className="lablarr-panel rounded-2xl p-5">
                   <span className="block text-lg font-semibold text-slate-900">{CHANNEL_LABELS[channel]}</span>
-                  <span className="mt-1 block text-sm text-slate-600">GP ที่แอปหัก (%) — รวม VAT ของค่า GP ด้วย เช่น 30% + VAT 7% ให้กรอก 32.1</span>
+                  {isAppChannel(channel) ? (
+                    <span className="mt-1 block text-sm text-slate-600">
+                      GP ที่แอปหัก (%) — รวม VAT ของค่า GP ด้วย เช่น 30% + VAT 7% ให้กรอก 32.1 ·
+                      เว้นว่าง = ยังไม่ตั้ง (บันทึกยอดขายไม่ได้) · ไม่หัก GP จริง ๆ ให้กรอก <strong>0</strong>
+                    </span>
+                  ) : (
+                    <span className="mt-1 block text-sm text-slate-600">
+                      ค่าธรรมเนียมรับชำระ (%) เช่น บัตรเครดิต/QR — เว้นว่างได้ = ไม่มีค่าธรรมเนียม (เงินสดไม่ต้องกรอก)
+                    </span>
+                  )}
                   <div className="mt-2 flex items-center gap-2">
                     <input
                       className={`${input} max-w-32 text-lg`}
@@ -176,7 +192,7 @@ export default function SalesChannelsPage() {
                       value={gp[channel]}
                       disabled={saving || !saved}
                       onChange={(e) => setGp((g) => ({ ...g, [channel]: e.target.value }))}
-                      placeholder="เช่น 30"
+                      placeholder={isAppChannel(channel) ? "เช่น 32.1" : "ไม่มี"}
                     />
                     <span className="text-lg text-slate-700">%</span>
                   </div>
