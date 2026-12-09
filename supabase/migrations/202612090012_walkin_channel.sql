@@ -43,23 +43,29 @@ ALTER TABLE public.daily_sales_summaries
     CHECK (channel IN ('lineman', 'grab', 'shopee', 'walkin'));
 
 -- 2. save_daily_sales: accept 'walkin' and exempt it from the "GP is not set" guard.
+-- The channel list is matched loosely (any spacing / case / extra apps) because the installed function
+-- may have been formatted differently from the file that created it. If it still cannot be found the
+-- error shows the channel lines of the installed function so the patch can be adjusted.
 DO $$
 DECLARE
     v_src text;
-    v_list_old text := 'p_channel NOT IN (''lineman'', ''grab'', ''shopee'')';
-    v_list_new text := 'p_channel NOT IN (''lineman'', ''grab'', ''shopee'', ''walkin'')';
+    v_new text;
     v_guard_old text := 'IF v_gp IS NULL AND p_payout_amount IS NULL AND jsonb_array_length(p_items) > 0 THEN';
     v_guard_new text := 'IF v_gp IS NULL AND p_channel <> ''walkin'' AND p_payout_amount IS NULL AND jsonb_array_length(p_items) > 0 THEN';
+    v_pattern text := 'p_channel\s+NOT\s+IN\s*\(([^)]*)\)';
 BEGIN
     v_src := pg_get_functiondef(
         'public.save_daily_sales(uuid, text, date, integer, numeric, numeric, text, jsonb)'::regprocedure
     );
 
-    IF position(v_list_new IN v_src) = 0 THEN
-        IF position(v_list_old IN v_src) = 0 THEN
-            RAISE EXCEPTION 'save_daily_sales has an unexpected channel check; run 202612090007 first.';
-        END IF;
-        v_src := replace(v_src, v_list_old, v_list_new);
+    IF v_src !~* v_pattern THEN
+        RAISE EXCEPTION 'save_daily_sales has an unexpected channel check. Channel lines found: %',
+            (SELECT left(string_agg(btrim(l), ' || '), 900)
+             FROM unnest(string_to_array(v_src, E'\n')) AS l WHERE l ILIKE '%channel%');
+    END IF;
+
+    IF substring(v_src FROM v_pattern) !~* 'walkin' THEN
+        v_src := regexp_replace(v_src, v_pattern, 'p_channel NOT IN (\1, ''walkin'')', 'i');
     END IF;
 
     IF position(v_guard_new IN v_src) = 0 THEN
@@ -73,23 +79,24 @@ BEGIN
 END;
 $$;
 
--- 3. save_sales_channel_settings: accept 'walkin' (the channel list appears twice in the function).
+-- 3. save_sales_channel_settings: accept 'walkin' (the channel list may appear more than once).
 DO $$
 DECLARE
     v_src text;
-    v_old text := '(''lineman'', ''grab'', ''shopee'')';
-    v_new text := '(''lineman'', ''grab'', ''shopee'', ''walkin'')';
+    v_pattern text := '\(\s*''lineman''\s*,\s*''grab''\s*,\s*''shopee''\s*\)';
 BEGIN
     v_src := pg_get_functiondef('public.save_sales_channel_settings(uuid, jsonb, jsonb)'::regprocedure);
 
-    IF position(v_new IN v_src) > 0 THEN
+    IF v_src ~* 'walkin' THEN
         RETURN; -- already patched
     END IF;
-    IF position(v_old IN v_src) = 0 THEN
-        RAISE EXCEPTION 'save_sales_channel_settings has an unexpected channel check; run 202612090008 first.';
+    IF v_src !~* v_pattern THEN
+        RAISE EXCEPTION 'save_sales_channel_settings has an unexpected channel check. Channel lines found: %',
+            (SELECT left(string_agg(btrim(l), ' || '), 900)
+             FROM unnest(string_to_array(v_src, E'\n')) AS l WHERE l ILIKE '%channel%');
     END IF;
 
-    EXECUTE replace(v_src, v_old, v_new);
+    EXECUTE regexp_replace(v_src, v_pattern, '(''lineman'', ''grab'', ''shopee'', ''walkin'')', 'gi');
 END;
 $$;
 
