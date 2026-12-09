@@ -14,6 +14,8 @@ import {
 
 type Menu = { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null };
 
+const emptyGp = () => Object.fromEntries(SALES_CHANNELS.map((c) => [c, ""])) as Record<SalesChannel, string>;
+
 const TARGET_FOOD_COST = 0.35; // food cost ≤ 35% of the money the app pays the shop
 
 const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
@@ -25,8 +27,9 @@ export default function SalesChannelsPage() {
   const [organizationId, setOrganizationId] = useState("");
   const [allowed, setAllowed] = useState(true);
   const [menus, setMenus] = useState<Menu[]>([]);
-  const [gp, setGp] = useState<Record<SalesChannel, string>>({ lineman: "", grab: "" });
+  const [gp, setGp] = useState<Record<SalesChannel, string>>(emptyGp);
   const [prices, setPrices] = useState<Record<string, string>>({}); // key `${channel}:${recipeId}`
+  const [saved, setSaved] = useState<{ gp: typeof gp; prices: typeof prices } | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -64,7 +67,7 @@ export default function SalesChannelsPage() {
         setError((settingsResult.error ?? priceResult.error ?? menuResult.error)!.message);
       }
 
-      const nextGp: Record<SalesChannel, string> = { lineman: "", grab: "" };
+      const nextGp = emptyGp();
       for (const row of (settingsResult.data ?? []) as { channel: SalesChannel; gp_percent: number }[]) {
         nextGp[row.channel] = String(Number(row.gp_percent));
       }
@@ -75,6 +78,9 @@ export default function SalesChannelsPage() {
         nextPrices[`${row.channel}:${row.recipe_id}`] = String(Number(row.price));
       }
       setPrices(nextPrices);
+      if (!settingsResult.error && !priceResult.error && !menuResult.error) {
+        setSaved({ gp: nextGp, prices: nextPrices });
+      }
       setMenus((menuResult.data ?? []) as Menu[]);
       setLoading(false);
     }
@@ -91,6 +97,7 @@ export default function SalesChannelsPage() {
 
   async function handleSave(event: FormEvent) {
     event.preventDefault();
+    if (!saved || saving) return;
     setError(""); setMessage("");
 
     for (const channel of SALES_CHANNELS) {
@@ -101,47 +108,38 @@ export default function SalesChannelsPage() {
       }
     }
 
-    const upserts: { organization_id: string; channel: SalesChannel; recipe_id: string; price: number }[] = [];
-    const removals: { channel: SalesChannel; recipe_id: string }[] = [];
+    const changes: { channel: SalesChannel; recipe_id: string; price: number | null }[] = [];
     for (const channel of SALES_CHANNELS) {
       for (const menu of menus) {
-        const raw = prices[`${channel}:${menu.recipe_id}`];
-        if (raw === undefined) continue;
-        if (raw === "") { removals.push({ channel, recipe_id: menu.recipe_id }); continue; }
+        const key = `${channel}:${menu.recipe_id}`;
+        const raw = prices[key] ?? "";
+        if (raw === (saved.prices[key] ?? "")) continue;
+        if (raw === "") { changes.push({ channel, recipe_id: menu.recipe_id, price: null }); continue; }
         const price = Number(raw);
         if (!(price >= 0 && price <= 999999)) {
           setError(`ราคา ${menu.recipe_name} ใน ${CHANNEL_LABELS[channel]} ไม่ถูกต้อง`);
           return;
         }
-        upserts.push({ organization_id: organizationId, channel, recipe_id: menu.recipe_id, price: Math.round(price * 100) / 100 });
+        changes.push({ channel, recipe_id: menu.recipe_id, price: Math.round(price * 100) / 100 });
       }
     }
 
     setSaving(true);
-    const settingsResult = await supabase.from("sales_channel_settings").upsert(
-      SALES_CHANNELS.map((channel) => ({
-        organization_id: organizationId,
+    const { error: failed } = await supabase.rpc("save_sales_channel_settings", {
+      p_organization_id: organizationId,
+      p_settings: SALES_CHANNELS.filter((channel) => gp[channel] !== saved.gp[channel]).map((channel) => ({
         channel,
-        gp_percent: gp[channel] === "" ? 0 : Number(gp[channel]),
-        updated_at: new Date().toISOString(),
-      }))
-    );
-    const priceResult = upserts.length
-      ? await supabase.from("channel_menu_prices").upsert(upserts)
-      : { error: null };
-    let removeError = null;
-    for (const r of removals) {
-      const { error: e } = await supabase.from("channel_menu_prices").delete()
-        .eq("organization_id", organizationId).eq("channel", r.channel).eq("recipe_id", r.recipe_id);
-      if (e) removeError = e;
-    }
+        gp_percent: gp[channel] === "" ? null : Number(gp[channel]),
+      })),
+      p_prices: changes,
+    });
     setSaving(false);
 
-    const failed = settingsResult.error ?? priceResult.error ?? removeError;
     if (failed) {
-      setError(isMissingFinanceTable(failed) ? FINANCE_MIGRATION_HINT : failed.message);
+      setError(isMissingFinanceTable(failed) ? "กรุณาติดตั้ง migration 202612090008_atomic_channel_settings.sql" : failed.message);
       return;
     }
+    setSaved({ gp, prices });
     setMessage("บันทึกการตั้งค่าแล้ว");
   }
 
@@ -166,9 +164,9 @@ export default function SalesChannelsPage() {
             {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
             {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p>}
 
-            <section className="grid gap-4 sm:grid-cols-2">
+            <section className="grid gap-4 sm:grid-cols-3">
               {SALES_CHANNELS.map((channel) => (
-                <label key={channel} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <label key={channel} className="lablarr-panel rounded-2xl p-5">
                   <span className="block text-lg font-semibold text-slate-900">{CHANNEL_LABELS[channel]}</span>
                   <span className="mt-1 block text-sm text-slate-600">GP ที่แอปหัก (%) — รวม VAT ของค่า GP ด้วย ถ้ามี</span>
                   <div className="mt-2 flex items-center gap-2">
@@ -176,12 +174,13 @@ export default function SalesChannelsPage() {
                       className={`${input} max-w-32 text-lg`}
                       type="number" inputMode="decimal" min="0" max="100" step="0.01"
                       value={gp[channel]}
+                      disabled={saving || !saved}
                       onChange={(e) => setGp((g) => ({ ...g, [channel]: e.target.value }))}
                       placeholder="เช่น 30"
                     />
                     <span className="text-lg text-slate-700">%</span>
                   </div>
-                  {gp[channel] !== "" && Number(gp[channel]) > 0 && (
+                  {gp[channel] !== "" && (
                     <span className="mt-2 block text-sm text-slate-600">
                       ขาย 100 บาท ร้านได้ประมาณ <strong>{baht.format(100 - Number(gp[channel]))}</strong>
                     </span>
@@ -221,10 +220,10 @@ export default function SalesChannelsPage() {
                           </td>
                           {SALES_CHANNELS.map((channel) => {
                             const price = priceFor(channel, menu);
-                            const gpRate = (Number(gp[channel]) || 0) / 100;
-                            const net = price === null ? null : price * (1 - gpRate);
+                            const gpRate = gp[channel] === "" ? null : Number(gp[channel]) / 100;
+                            const net = price === null || gpRate === null ? null : price * (1 - gpRate);
                             const profit = net === null || menu.cost_per_serving === null ? null : net - menu.cost_per_serving;
-                            const suggested = menu.cost_per_serving !== null && gpRate < 1
+                            const suggested = menu.cost_per_serving !== null && gpRate !== null && gpRate < 1
                               ? Math.ceil(menu.cost_per_serving / (TARGET_FOOD_COST * (1 - gpRate)))
                               : null;
                             return (
@@ -235,10 +234,11 @@ export default function SalesChannelsPage() {
                                   aria-label={`ราคา ${menu.recipe_name} ใน ${CHANNEL_LABELS[channel]}`}
                                   value={prices[`${channel}:${menu.recipe_id}`] ?? ""}
                                   placeholder={menu.selling_price === null ? "ราคา" : String(Number(menu.selling_price))}
+                                  disabled={saving || !saved}
                                   onChange={(e) => setPrices((p) => ({ ...p, [`${channel}:${menu.recipe_id}`]: e.target.value }))}
                                 />
                                 <p className="mt-1 text-xs text-slate-600">
-                                  {net === null ? "ยังไม่ตั้งราคา" : <>ได้จริง {baht.format(net)}</>}
+                                  {price === null ? "ยังไม่ตั้งราคา" : net === null ? "ยังไม่ตั้ง GP" : <>รับประมาณ {baht.format(net)}</>}
                                   {profit !== null && (
                                     <> · <span className={profit < 0 ? "font-semibold text-red-700" : "font-semibold text-emerald-700"}>
                                       กำไร {baht.format(profit)}
@@ -257,7 +257,7 @@ export default function SalesChannelsPage() {
               )}
             </section>
 
-            <button type="submit" disabled={saving}
+            <button type="submit" disabled={saving || !saved}
               className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">
               {saving ? "กำลังบันทึก…" : "บันทึกการตั้งค่า"}
             </button>

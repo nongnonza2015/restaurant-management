@@ -344,7 +344,8 @@ export default function ProductionPage() {
   const estimatedTotal = preview.reduce((sum, line) => sum + line.estCost, 0);
   const hasShortage = preview.some((line) => line.short);
   const hasMissingCost = preview.some((line) => line.cost_source === "no_cost_data");
-  const canSubmit = canProduce && recipe && warehouseId && servingsValid && preview.length > 0 && !hasShortage;
+  const hasStockToDeduct = preview.some((line) => line.need > 0);
+  const canSubmit = canProduce && recipe && warehouseId && servingsValid && hasStockToDeduct && !hasShortage;
 
   // ------------------------------------------------
   // SUBMIT
@@ -613,6 +614,11 @@ export default function ProductionPage() {
               {hasShortage && (
                 <p className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
                   วัตถุดิบบางรายการไม่พอ — ลดจำนวนที่ หรือรับสินค้าเข้าคลังก่อน
+                </p>
+              )}
+              {preview.length > 0 && !hasStockToDeduct && (
+                <p role="alert" className="text-sm text-amber-800">
+                  จำนวนผลิตต่ำเกินกว่าจะตัดสต็อกได้ กรุณาเพิ่มจำนวนผลิต
                 </p>
               )}
 

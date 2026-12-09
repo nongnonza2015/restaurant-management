@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Geist } from "next/font/google";
+import { Geist, Noto_Sans_Thai_Looped } from "next/font/google";
 import { ThemeProvider } from "next-themes";
 import { AppShell } from "@/components/app-shell";
 import "./globals.css";
@@ -19,6 +19,12 @@ const geistSans = Geist({
   display: "swap",
   subsets: ["latin"],
 });
+const thaiSans = Noto_Sans_Thai_Looped({
+  variable: "--font-noto-thai",
+  display: "swap",
+  subsets: ["thai"],
+  weight: ["400", "500", "600", "700"],
+});
 
 export default function RootLayout({
   children,
@@ -27,7 +33,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="th" suppressHydrationWarning>
-      <body className={`${geistSans.className} antialiased`}>
+      <body className={`${geistSans.variable} ${thaiSans.variable} antialiased`}>
         <ThemeProvider
           attribute="class"
           defaultTheme="light"

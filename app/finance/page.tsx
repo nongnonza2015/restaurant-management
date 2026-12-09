@@ -186,7 +186,7 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
     { label: "ยอดขาย (ราคาเมนู)", key: "gross_sales", sign: "" },
     { label: "ส่วนลดที่ร้านออก", key: "shop_discount", sign: "−" },
     { label: "ค่า GP / ค่าธรรมเนียมแอป", key: "app_fees", sign: "−" },
-    { label: "เงินที่ร้านได้รับจริง", key: "net_received", sign: "", strong: true },
+    { label: "ยอดรับหลังหักค่าธรรมเนียม", key: "net_received", sign: "", strong: true },
     { label: "ต้นทุนอาหาร (ตามสูตร)", key: "food_cost", sign: "−" },
     { label: "กำไรขั้นต้น", key: "gross_profit", sign: "", strong: true },
     { label: "ค่าใช้จ่ายร้าน", key: "expenses", sign: "−" },
@@ -219,7 +219,7 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
   const channelData = (rows: ChartDatum[]) =>
     rows.map((r) => ({ label: CHANNEL_LABELS[r.label as SalesChannel] ?? r.label, value: n(r.value) }));
 
-  const noSales = gross === 0 && expenses === 0;
+  const noSales = n(t.sales_days) === 0 && expenses === 0 && n(t.purchases) === 0;
 
   return (
     <>
@@ -237,17 +237,16 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
       ) : (
         <>
           {/* Hero figure */}
-          <section className="lablarr-panel flex flex-wrap items-end justify-between gap-4 rounded-2xl p-6">
+          <section className="lablarr-panel flex flex-wrap items-end justify-between gap-4 rounded-2xl border-l-4 border-l-emerald-700 bg-gradient-to-br from-white via-white to-emerald-50/70 p-5 md:p-7">
             <div>
               <p className="text-sm font-medium text-slate-600">กำไรสุทธิ {thaiDay.format(new Date(`${from}T00:00:00Z`))} – {thaiDay.format(new Date(`${to}T00:00:00Z`))}</p>
-              <p className={`mt-1 text-5xl font-bold tabular-nums ${netProfit < 0 ? "text-red-700" : "text-emerald-800"}`}>
+              <p className={`mt-2 break-words text-3xl font-bold tabular-nums tracking-tight sm:text-5xl ${netProfit < 0 ? "text-red-700" : "text-emerald-800"}`}>
                 {baht.format(netProfit)}
               </p>
               <p className="mt-1 text-sm text-slate-600">
                 {gross > 0
-                  ? <>ขาย 100 บาท เหลือเป็นกำไร <strong>{baht.format((netProfit / gross) * 100)}</strong></>
+                  ? <>ขาย 100 บาท {netProfit < 0 ? "ขาดทุน" : "เหลือกำไร"} <strong>{baht.format((Math.abs(netProfit) / gross) * 100)}</strong></>
                   : "ยังไม่มียอดขาย"}
-                {netProfit < 0 && " · ขาดทุน — ลองดูว่าส่วนไหนกินเงินมากที่สุดในกราฟด้านล่าง"}
               </p>
             </div>
             <CsvDownloadButton filename={`lablarr-profit-loss-${from}-${to}.csv`} rows={csvRows} />
@@ -255,7 +254,7 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
             <Tile label="ยอดขาย" value={baht.format(gross)} hint={`${number.format(orders)} ออเดอร์ · ${number.format(n(t.items_sold))} จาน`} />
-            <Tile label="ร้านได้รับจริง" value={baht.format(netReceived)} hint={gross > 0 ? `แอปหักไป ${percent.format((gross - netReceived) / gross)}` : undefined} />
+            <Tile label="ยอดรับหลังหักค่าธรรมเนียม" value={baht.format(netReceived)} hint="ใช้ยอดโอนที่กรอก หรือประมาณจาก GP" />
             <Tile label="ต้นทุนอาหาร" value={baht.format(food)}
               hint={netReceived > 0 ? `${percent.format(food / netReceived)} ของเงินที่ได้จริง` : undefined}
               tone={netReceived > 0 && food / netReceived > 0.45 ? "bad" : "plain"} />
@@ -280,8 +279,8 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
 
           <div className="grid gap-6 xl:grid-cols-2">
             <FlexibleChart
-              title="ขาย 100 บาท เงินไปไหน"
-              description="สัดส่วนของยอดขายที่กลายเป็น GP ต้นทุน ค่าใช้จ่าย และกำไร"
+              title={netProfit < 0 ? "ต้นทุนในช่วงขาดทุน" : "ขาย 100 บาท เงินไปไหน"}
+              description={netProfit < 0 ? "สัดส่วนของต้นทุนและค่าใช้จ่ายที่บันทึก" : "สัดส่วนของยอดขายที่กลายเป็น GP ต้นทุน ค่าใช้จ่าย และกำไร"}
               data={whereMoneyGoes}
               kinds={["pie", "bar"]}
             />
@@ -293,9 +292,10 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
             />
             <FlexibleChart title="ยอดขายแยกตามแอป" data={channelData(report.sales_by_channel)} kinds={["pie", "bar"]} />
             <FlexibleChart
-              title="ค่า GP ที่จ่ายให้แต่ละแอป"
+              title="ค่าธรรมเนียมสุทธิแยกตามแอป"
+              description="ค่าติดลบคือยอดโอนที่สูงกว่ายอดขายหลังหักส่วนลดของร้าน"
               data={channelData(report.fees_by_channel)}
-              kinds={["bar", "pie"]}
+              kinds={report.fees_by_channel.some((entry) => n(entry.value) < 0) ? ["column"] : ["column", "pie"]}
             />
             <FlexibleChart
               title="เมนูขายดี (จำนวนจาน)"
@@ -394,7 +394,7 @@ export default function FinancePage({ searchParams }: { searchParams: SearchPara
         <header className="lablarr-hero rounded-3xl p-6 md:p-8">
           <h1 className="text-3xl font-bold">บัญชีและสถิติ</h1>
           <p className="mt-2 text-sm leading-relaxed text-emerald-50">
-            ยอดขาย LINE MAN / Grab หัก GP ต้นทุนอาหาร และค่าใช้จ่ายร้าน = กำไรสุทธิ · ทุกกราฟสลับวงกลม / แท่ง / ตารางได้
+            ยอดขาย LINE MAN / Grab / ShopeeFood หัก GP ต้นทุนอาหาร และค่าใช้จ่ายร้าน = กำไรสุทธิ · ทุกกราฟสลับวงกลม / แท่ง / ตารางได้
           </p>
           <div className="mt-4 flex flex-wrap gap-2 text-sm">
             <Link href="/sales" className="rounded-full bg-white/15 px-3 py-1 font-medium hover:bg-white/25">+ บันทึกยอดขาย</Link>

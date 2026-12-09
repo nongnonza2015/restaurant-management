@@ -117,7 +117,8 @@ export function FlexibleChart({
   unit?: string;
 }) {
   const fmt = (value: number) => (unit ? `${plainNumber.format(value)} ${unit}` : baht.format(value));
-  const [kind, setKind] = useState<ChartKind>(defaultKind ?? kinds[0]);
+  const [selectedKind, setKind] = useState<ChartKind>(defaultKind ?? kinds[0]);
+  const kind = kinds.includes(selectedKind) ? selectedKind : kinds[0];
   const [showTable, setShowTable] = useState(false);
   const headingId = useId();
 
@@ -142,22 +143,22 @@ export function FlexibleChart({
     label.startsWith("อื่น ๆ") ? OTHER_COLOR : SERIES[index % SERIES.length];
 
   return (
-    <section aria-labelledby={headingId} className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    <section aria-labelledby={headingId} className="lablarr-panel min-w-0 space-y-4 rounded-2xl p-4 md:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id={headingId} className="text-lg font-semibold text-slate-900">{title}</h2>
           {description && <p className="mt-1 text-sm text-slate-600">{description}</p>}
         </div>
-        <div className="flex flex-wrap gap-1" role="group" aria-label="เลือกรูปแบบกราฟ">
+        <div className="flex flex-wrap gap-1 rounded-xl bg-[#eef3e9] p-1" role="group" aria-label="เลือกรูปแบบกราฟ">
           {kinds.length > 1 && kinds.map((k) => (
             <button
               key={k}
               type="button"
               onClick={() => { setKind(k); setShowTable(false); }}
               aria-pressed={!showTable && kind === k}
-              className={`rounded-md border px-3 py-1.5 text-sm font-medium ${!showTable && kind === k
-                ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-                : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}
+              className={`min-h-9 rounded-lg px-3 py-1.5 text-sm font-medium ${!showTable && kind === k
+                ? "bg-emerald-800 text-white shadow-sm"
+                : "text-emerald-950 hover:bg-white"}`}
             >
               {KIND_LABELS[k]}
             </button>
@@ -166,9 +167,9 @@ export function FlexibleChart({
             type="button"
             onClick={() => setShowTable((v) => !v)}
             aria-pressed={showTable}
-            className={`rounded-md border px-3 py-1.5 text-sm font-medium ${showTable
-              ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-              : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}
+            className={`min-h-9 rounded-lg px-3 py-1.5 text-sm font-medium ${showTable
+              ? "bg-emerald-800 text-white shadow-sm"
+              : "text-emerald-950 hover:bg-white"}`}
           >
             ตาราง
           </button>

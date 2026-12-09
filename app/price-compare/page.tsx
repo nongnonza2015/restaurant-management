@@ -5,6 +5,7 @@ import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ExternalLink, FolderOpen, FolderPlus, Trash2, Trophy } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { readAll } from "@/lib/read-all";
 import { FlexibleChart } from "@/components/charts/flexible-chart";
 import { ThaiDateInput } from "@/components/thai-date-input";
 
@@ -96,6 +97,7 @@ export default function PriceComparePage() {
   const [supplierNames, setSupplierNames] = useState<string[]>([]);
 
   const [selectedId, setSelectedId] = useState("");
+  const [comparison, setComparison] = useState<{ folderId: string; dimension: string } | null>(null);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -127,19 +129,22 @@ export default function PriceComparePage() {
   // ----------------------------------------
 
   const loadData = useCallback(async (orgId: string) => {
-    const [folderResult, quoteResult] = await Promise.all([
-      supabase.from("price_compare_folders").select("id, name, description, ingredient_id, created_at")
-        .eq("organization_id", orgId).order("name"),
-      supabase.from("price_quotes")
-        .select("id, folder_id, source_type, source_name, product_name, price, pack_qty, unit_code, observed_on, url, note, created_at")
-        .eq("organization_id", orgId).order("observed_on", { ascending: false }).order("created_at", { ascending: false }),
-    ]);
-    if (folderResult.error) { setError(describeError(folderResult.error)); return; }
-    if (quoteResult.error) { setError(describeError(quoteResult.error)); return; }
-    const loaded = (folderResult.data ?? []) as Folder[];
-    setFolders(loaded);
-    setQuotes((quoteResult.data ?? []) as Quote[]);
-    setSelectedId((current) => (loaded.some((f) => f.id === current) ? current : loaded[0]?.id ?? ""));
+    try {
+      const [loaded, quotes] = await Promise.all([
+        readAll<Folder>((from, to) => supabase.from("price_compare_folders")
+          .select("id, name, description, ingredient_id, created_at")
+          .eq("organization_id", orgId).order("name").order("id").range(from, to)),
+        readAll<Quote>((from, to) => supabase.from("price_quotes")
+          .select("id, folder_id, source_type, source_name, product_name, price, pack_qty, unit_code, observed_on, url, note, created_at")
+          .eq("organization_id", orgId).order("observed_on", { ascending: false })
+          .order("created_at", { ascending: false }).order("id").range(from, to)),
+      ]);
+      setFolders(loaded);
+      setQuotes(quotes);
+      setSelectedId((current) => (loaded.some((f) => f.id === current) ? current : loaded[0]?.id ?? ""));
+    } catch (error) {
+      setError(error instanceof Error ? describeError(error) : "โหลดแฟ้มเปรียบเทียบราคาไม่สำเร็จ");
+    }
   }, [supabase]);
 
   useEffect(() => {
@@ -201,21 +206,25 @@ export default function PriceComparePage() {
     const per = unit && PER_UNIT[unit.dimension];
     if (!unit || !per) return null;
     const baseQty = Number(q.pack_qty) * Number(unit.factor_to_base);
-    if (!(baseQty > 0)) return null;
-    return { value: (Number(q.price) / baseQty) * per.factor, label: per.label, dimension: unit.dimension };
+    const value = (Number(q.price) / baseQty) * per.factor;
+    if (!Number.isFinite(baseQty) || baseQty <= 0 || !Number.isFinite(value) || value <= 0) return null;
+    return { value, label: per.label, dimension: unit.dimension };
   }, [unitByCode]);
 
   const folderQuotes = useMemo(() => quotes.filter((q) => q.folder_id === selectedId), [quotes, selectedId]);
 
-  // Compare inside the dimension most quotes use (you can't compare ฿/kg with ฿/piece).
-  const mainDimension = useMemo(() => {
+  const dimensions = useMemo(() => {
     const counts = new Map<string, number>();
     for (const q of folderQuotes) {
       const p = perUnit(q);
       if (p) counts.set(p.dimension, (counts.get(p.dimension) ?? 0) + 1);
     }
-    return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+    return [...counts].sort((a, b) => b[1] - a[1]).map(([dimension]) => dimension);
   }, [folderQuotes, perUnit]);
+  const linkedIngredient = selected?.ingredient_id ? ingredientById[selected.ingredient_id] : undefined;
+  const linkedUnit = linkedIngredient ? unitByCode[linkedIngredient.base_unit_code] : undefined;
+  const requestedDimension = comparison?.folderId === selectedId ? comparison.dimension : linkedUnit?.dimension;
+  const mainDimension = requestedDimension && dimensions.includes(requestedDimension) ? requestedDimension : dimensions[0];
 
   // Latest quote per source, cheapest first.
   const latestBySource = useMemo(() => {
@@ -235,8 +244,6 @@ export default function PriceComparePage() {
   const cheapest = latestBySource[0];
   const priciest = latestBySource[latestBySource.length - 1];
 
-  const linkedIngredient = selected?.ingredient_id ? ingredientById[selected.ingredient_id] : undefined;
-  const linkedUnit = linkedIngredient ? unitByCode[linkedIngredient.base_unit_code] : undefined;
   const actualPerUnit = linkedIngredient && linkedUnit && PER_UNIT[linkedUnit.dimension] && linkedUnit.dimension === mainDimension
     && latestCost[linkedIngredient.id] !== undefined
     ? latestCost[linkedIngredient.id] * PER_UNIT[linkedUnit.dimension].factor
@@ -245,8 +252,10 @@ export default function PriceComparePage() {
   // History line chart for one source.
   const [historySource, setHistorySource] = useState("");
   const sourceOptions = useMemo(
-    () => [...new Map(folderQuotes.map((q) => [sourceKey(q.source_name), q.source_name])).values()],
-    [folderQuotes]
+    () => [...new Map(folderQuotes
+      .filter((q) => perUnit(q)?.dimension === mainDimension)
+      .map((q) => [sourceKey(q.source_name), q.source_name])).values()],
+    [folderQuotes, mainDimension, perUnit]
   );
   const activeHistorySource = sourceOptions.find((s) => sourceKey(s) === sourceKey(historySource)) ?? sourceOptions[0] ?? "";
   const historyData = useMemo(() => {
@@ -356,14 +365,14 @@ export default function PriceComparePage() {
   const input = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm";
 
   return (
-    <main className="min-h-screen bg-slate-50 p-4 md:p-8">
+    <main className="lablarr-workspace min-h-screen p-4 md:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">แฟ้มเปรียบเทียบราคา</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            สร้างแฟ้มต่อสินค้า 1 อย่าง (เช่น &quot;อกไก่&quot;) แล้วจดราคาจากหลายแหล่ง ระบบจะคิดเป็นราคาต่อกิโล / ลิตร / ชิ้น และบอกว่าที่ไหนถูกที่สุด
+        <header className="lablarr-hero rounded-3xl p-6 md:p-8">
+          <h1 className="text-3xl font-bold">แฟ้มเปรียบเทียบราคา</h1>
+          <p className="mt-2 text-sm leading-relaxed text-emerald-50">
+            แยกแฟ้มตามสินค้า แล้วจดราคาจากตลาด ร้านค้าส่ง หรือออนไลน์เพื่อเทียบราคาต่อกิโล ลิตร หรือชิ้น
           </p>
-        </div>
+        </header>
 
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
         {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p>}
@@ -455,6 +464,16 @@ export default function PriceComparePage() {
                     </button>
                   )}
                 </div>
+
+                {dimensions.length > 1 && (
+                  <label className="lablarr-panel flex flex-wrap items-center gap-3 rounded-xl p-3 text-sm font-medium text-emerald-950">
+                    หน่วยเปรียบเทียบราคา
+                    <select className="rounded-lg border border-emerald-200 bg-white px-3 py-2" value={mainDimension}
+                      onChange={(event) => setComparison({ folderId: selectedId, dimension: event.target.value })}>
+                      {dimensions.map((dimension) => <option key={dimension} value={dimension}>ต่อ{PER_UNIT[dimension].label}</option>)}
+                    </select>
+                  </label>
+                )}
 
                 {/* Summary */}
                 {cheapest && (

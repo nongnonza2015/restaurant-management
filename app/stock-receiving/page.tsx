@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { FormEvent } from "react";
@@ -824,6 +825,16 @@ useEffect(() => {
   // ==================================================
 
   
+  const pendingReceipt = useRef<{ payload: string; requestId: string } | null>(null);
+
+  function receiptRequestId(payload: unknown) {
+    const signature = JSON.stringify(payload);
+    if (pendingReceipt.current?.payload !== signature) {
+      pendingReceipt.current = { payload: signature, requestId: crypto.randomUUID() };
+    }
+    return pendingReceipt.current.requestId;
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
@@ -938,10 +949,7 @@ useEffect(() => {
       for (const item of purchaseOrderItems) {
         const input = poReceiptInputs[item.id];
 
-        if (!input || !input.purchase_qty) {
-          setError("กรุณากรอกจำนวนรับสินค้าทุกรายการ");
-          return;
-        }
+        if (!input || Number(input.purchase_qty) === 0) continue;
 
         const purchaseQty = Number(input.purchase_qty);
         const conversionFactor = Number(item.conversion_factor);
@@ -996,8 +1004,6 @@ useEffect(() => {
     setSaving(true);
 
     try {
-      const requestKey = crypto.randomUUID();
-
       // ================================================
       // PURCHASE ORDER RPC
       // ================================================
@@ -1024,16 +1030,16 @@ useEffect(() => {
           throw new Error("กรุณาระบุจำนวนสินค้าที่ต้องการรับ");
         }
 
-        const { data, error: rpcError } = await supabase.rpc(
-          "receive_purchase_order_stock",
-          {
+        const args = {
             p_purchase_order_id: selectedPurchaseOrderId,
             p_supplier_invoice_no: invoiceNo.trim() || null,
             p_notes: receiptNotes.trim() || null,
-            p_idempotency_key: requestKey,
             p_items: poPayload,
-          }
-        );
+        };
+        const { data, error: rpcError } = await supabase.rpc("receive_purchase_order_stock", {
+          ...args,
+          p_idempotency_key: receiptRequestId(args),
+        });
 
         if (rpcError) {
           throw new Error(describeRpcError(rpcError));
@@ -1069,17 +1075,17 @@ useEffect(() => {
           expiry_date: line.expiry_date,
         }));
 
-        const { data, error: rpcError } = await supabase.rpc(
-          "receive_stock",
-          {
+        const args = {
             p_warehouse_id: warehouseId,
             p_supplier_id: supplierId || null,
             p_supplier_invoice_no: invoiceNo.trim() || null,
             p_notes: receiptNotes.trim() || null,
-            p_idempotency_key: requestKey,
             p_items: payload,
-          }
-        );
+        };
+        const { data, error: rpcError } = await supabase.rpc("receive_stock", {
+          ...args,
+          p_idempotency_key: receiptRequestId(args),
+        });
 
         if (rpcError) {
           throw new Error(describeRpcError(rpcError));
@@ -1105,6 +1111,7 @@ useEffect(() => {
         ]);
       }
 
+      pendingReceipt.current = null;
       await refreshInventory(organizationId);
     } catch (err) {
       setError(

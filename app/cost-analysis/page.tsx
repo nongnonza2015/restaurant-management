@@ -45,6 +45,18 @@ function shiftMonths(isoDate: string, months: number) {
   return d.toISOString().slice(0, 10);
 }
 
+function monthlyPurchases(from: string, to: string, data: ChartDatum[]) {
+  const values = new Map(data.map(({ label, value }) => [label, value]));
+  const firstMonth = shiftMonths(from, 0);
+  const lastMonth = to.slice(0, 7);
+  for (let offset = 0; offset < 1200; offset++) {
+    const month = shiftMonths(firstMonth, offset);
+    if (month.slice(0, 7) > lastMonth || month.startsWith("+")) break;
+    if (!values.has(month)) values.set(month, 0);
+  }
+  return [...values].sort(([a], [b]) => a.localeCompare(b)).map(([label, value]) => ({ label, value }));
+}
+
 function StatTile({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -183,7 +195,7 @@ async function AnalysisContent({ searchParams }: { searchParams: SearchParams })
             <FlexibleChart
               title="ค่าซื้อรายเดือน"
               description="แนวโน้มการใช้เงินซื้อของแต่ละเดือน"
-              data={report.purchases_by_month}
+              data={monthlyPurchases(from, to, report.purchases_by_month)}
               kinds={["column", "line"]}
               labelType="month"
             />
@@ -252,14 +264,14 @@ async function AnalysisContent({ searchParams }: { searchParams: SearchParams })
 
 export default function CostAnalysisPage({ searchParams }: { searchParams: SearchParams }) {
   return (
-    <main className="min-h-screen bg-slate-50 p-4 md:p-8">
+    <main className="lablarr-workspace min-h-screen p-4 md:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">วิเคราะห์ต้นทุน</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            ทุกกราฟกดสลับเป็น <strong>วงกลม</strong> / <strong>แท่ง</strong> / <strong>ตาราง</strong> ได้ · ชี้ที่กราฟเพื่อดูตัวเลข
+        <header className="lablarr-hero rounded-3xl p-6 md:p-8">
+          <h1 className="text-3xl font-bold">วิเคราะห์ต้นทุน</h1>
+          <p className="mt-2 text-sm leading-relaxed text-emerald-50">
+            ดูเงินที่จ่ายซื้อของ ต้นทุนจากการผลิต และต้นทุนต่อเมนู เลือกช่วงเวลาและรูปแบบกราฟได้จากแต่ละการ์ด
           </p>
-        </div>
+        </header>
         <Suspense fallback={<p role="status" className="text-sm text-slate-600">กำลังโหลดข้อมูล…</p>}>
           <AnalysisContent searchParams={searchParams} />
         </Suspense>

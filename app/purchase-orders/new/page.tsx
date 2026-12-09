@@ -285,10 +285,11 @@ export default function NewPurchaseOrderPage() {
     }
 
     setPageError("");
+    const key = crypto.randomUUID();
     setItems((prev) => [
-  ...prev,
-  { ...newItem(), key: `item-${prev.length + 1}` },
-]);
+      ...prev,
+      { ...newItem(), key },
+    ]);
   }
 
   function removeItem(key: string) {

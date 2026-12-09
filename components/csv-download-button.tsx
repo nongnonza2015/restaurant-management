@@ -10,7 +10,8 @@ export function CsvDownloadButton({ filename, rows, label = "ดาวน์โ�
 }) {
   function download() {
     const escape = (value: string | number | null) => {
-      const text = value === null ? "" : String(value);
+      const raw = value === null ? "" : String(value);
+      const text = typeof value === "string" && /^[\u0000-\u0020]*[=+@-]/.test(raw) ? `'${raw}` : raw;
       return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
     };
     const csv = "﻿" + rows.map((row) => row.map(escape).join(",")).join("\r\n");

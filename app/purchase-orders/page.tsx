@@ -1,6 +1,8 @@
 
 "use client";
 
+import { readAll } from "@/lib/read-all";
+
 import {
   useCallback,
   useEffect,
@@ -112,55 +114,22 @@ export default function PurchaseOrdersPage() {
 
   const loadPurchaseOrders = useCallback(
     async (orgId: string) => {
-      const [
-        orderResult,
-        supplierResult,
-        warehouseResult,
-        itemResult,
-      ] = await Promise.all([
-        supabase
+      const [orders, suppliers, warehouses, items] = await Promise.all([
+        readAll<PurchaseOrder>((from, to) => supabase
           .from("purchase_orders")
-          .select(
-            "id, organization_id, warehouse_id, supplier_id, po_number, status, expected_delivery_date, notes, created_at, created_by, submitted_at, approved_at"
-          )
+          .select("id, organization_id, warehouse_id, supplier_id, po_number, status, expected_delivery_date, notes, created_at, created_by, submitted_at, approved_at")
           .eq("organization_id", orgId)
-          .order("created_at", { ascending: false }),
-
-        supabase
-          .from("suppliers")
-          .select("id, name")
-          .eq("organization_id", orgId),
-
-        supabase
-          .from("warehouses")
-          .select("id, name")
-          .eq("organization_id", orgId),
-
-        supabase
-          .from("purchase_order_items")
+          .order("created_at", { ascending: false })
+          .order("id")
+          .range(from, to)),
+        readAll<Supplier>((from, to) => supabase.from("suppliers").select("id, name")
+          .eq("organization_id", orgId).order("id").range(from, to)),
+        readAll<Warehouse>((from, to) => supabase.from("warehouses").select("id, name")
+          .eq("organization_id", orgId).order("id").range(from, to)),
+        readAll<PurchaseOrderItem>((from, to) => supabase.from("purchase_order_items")
           .select("purchase_order_id, line_total")
-          .eq("organization_id", orgId),
+          .eq("organization_id", orgId).order("id").range(from, to)),
       ]);
-
-      if (orderResult.error) {
-        throw new Error(orderResult.error.message);
-      }
-
-      if (supplierResult.error) {
-        throw new Error(supplierResult.error.message);
-      }
-
-      if (warehouseResult.error) {
-        throw new Error(warehouseResult.error.message);
-      }
-
-      if (itemResult.error) {
-        throw new Error(itemResult.error.message);
-      }
-
-      const suppliers = (supplierResult.data ?? []) as Supplier[];
-      const warehouses = (warehouseResult.data ?? []) as Warehouse[];
-      const items = (itemResult.data ?? []) as PurchaseOrderItem[];
 
       const supplierMap = new Map(
         suppliers.map((item) => [item.id, item.name])
@@ -182,9 +151,7 @@ export default function PurchaseOrdersPage() {
         );
       }
 
-      const rows = (
-        (orderResult.data ?? []) as PurchaseOrder[]
-      ).map((order) => ({
+      const rows = orders.map((order) => ({
         ...order,
         supplier_name:
           supplierMap.get(order.supplier_id) ??

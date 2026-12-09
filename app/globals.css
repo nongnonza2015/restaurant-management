@@ -58,11 +58,58 @@
   }
 }
 
+@layer components {
+  .lablarr-workspace {
+    background-color: #f6f7ee;
+    color: #193228;
+  }
+
+  .lablarr-hero {
+    background:
+      radial-gradient(ellipse at 94% 8%, #55764b 0%, transparent 58%),
+      linear-gradient(125deg, #13382b, #25523d);
+    box-shadow: 0 20px 36px -24px #193f2d;
+    color: #fffdf3;
+    isolation: isolate;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .lablarr-hero::after {
+    border: 1px solid #f8eec944;
+    border-radius: 49% 51% 44% 56%;
+    box-shadow: 0 0 0 1rem #f8eec91a, 0 0 0 2.25rem #f8eec916;
+    content: "";
+    height: 12rem;
+    inset: auto -4rem -9rem auto;
+    pointer-events: none;
+    position: absolute;
+    width: 17rem;
+    z-index: -1;
+  }
+
+  .lablarr-panel {
+    background-color: #fffefa;
+    border: 1px solid #dce5d5;
+    box-shadow: 0 8px 24px -22px #234e38;
+  }
+
+  .lablarr-workspace :is(button, a, input, select, textarea):focus-visible {
+    outline: 2px solid #287650;
+    outline-offset: 3px;
+  }
+
+  .lablarr-hero :is(button, a):focus-visible {
+    outline-color: #fffdf3;
+  }
+}
+
 @layer base {
   * {
     @apply border-border;
   }
   body {
     @apply bg-background text-foreground;
+    font-family: var(--font-geist-sans), var(--font-noto-thai), sans-serif;
   }
 }

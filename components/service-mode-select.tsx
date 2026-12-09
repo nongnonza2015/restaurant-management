@@ -24,6 +24,9 @@ export function ServiceModeSelect({ value, onChange, disabled }: {
           <option key={mode} value={mode}>{SERVICE_MODE_LABELS[mode]}</option>
         ))}
       </select>
+      <p className="mt-1 text-xs text-slate-500">
+        เลือกเพื่อคิดบรรจุภัณฑ์ · LINE MAN / Grab / Shopee ใช้ &quot;กลับบ้าน / เดลิเวอรี&quot; ส่วนแยกยอดตามแอปทำที่หน้าบันทึกยอดขาย
+      </p>
     </div>
   );
 }

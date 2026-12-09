@@ -1,11 +1,12 @@
 import Link from "next/link";
+import { ArrowUpRight, ClipboardList, FolderSearch, PackageOpen } from "lucide-react";
 import { redirect } from "next/navigation";
 import { Suspense, type ReactNode } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { hasEnvVars } from "@/lib/utils";
+import { readAll } from "@/lib/read-all";
 
 const EXPIRY_DAYS = 7;
-const PAGE_SIZE = 500;
 const STOCK_QUANTITY_SCALE = 1_000;
 const quantity = new Intl.NumberFormat("th-TH", { maximumFractionDigits: 3 });
 const bangkokDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Bangkok" });
@@ -14,22 +15,6 @@ const thaiDate = new Intl.DateTimeFormat("th-TH", {
   timeZone: "Asia/Bangkok",
 });
 
-async function readAll<T>(
-  readPage: (from: number, to: number) => PromiseLike<{
-    data: T[] | null;
-    error: { message: string } | null;
-    count: number | null;
-  }>,
-) {
-  const rows: T[] = [];
-  while (true) {
-    const { data, error, count } = await readPage(rows.length, rows.length + PAGE_SIZE - 1);
-    if (error) throw new Error(error.message);
-    if (!data?.length) return rows;
-    rows.push(...data);
-    if (count !== null && rows.length >= count) return rows;
-  }
-}
 
 async function readAlerts(supabase: Awaited<ReturnType<typeof createClient>>, organizationId: string) {
   const today = bangkokDate.format(new Date());
@@ -178,14 +163,25 @@ async function DashboardAlerts() {
 
 export default function DashboardPage() {
   return (
-    <main className="min-h-screen bg-slate-50 p-4 md:p-8">
+    <main className="lablarr-workspace min-h-screen p-4 md:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
-        <header className="flex flex-wrap items-center justify-between gap-4">
-          <h1 className="text-2xl font-bold text-slate-900">ภาพรวมร้านลับแล</h1>
-          <Link href="/inventory" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">
-            ดูสต็อกคงเหลือ
-          </Link>
+        <header className="lablarr-hero rounded-3xl p-6 md:p-10">
+          <h1 className="text-3xl font-bold md:text-4xl">ภาพรวมร้านลับแล</h1>
+          <p className="mt-2 text-sm leading-relaxed text-emerald-50 md:text-base">ดูของที่ต้องเติม ล็อตที่ควรใช้ก่อน และราคาวัตถุดิบจากหลายแหล่ง</p>
         </header>
+        <nav aria-label="ทางลัดจัดการร้าน" className="grid gap-3 sm:grid-cols-3">
+          {[
+            { href: "/inventory", label: "สต็อกคงเหลือ", icon: PackageOpen },
+            { href: "/recipes", label: "สูตรและต้นทุนเมนู", icon: ClipboardList },
+            { href: "/price-compare", label: "แฟ้มเปรียบเทียบราคา", icon: FolderSearch },
+          ].map(({ href, label, icon: Icon }) => (
+            <Link key={href} href={href} className="lablarr-panel group flex items-center gap-3 rounded-2xl p-4 text-sm font-semibold text-emerald-950 hover:border-emerald-500">
+              <Icon className="h-5 w-5" aria-hidden="true" />
+              {label}
+              <ArrowUpRight className="ml-auto h-4 w-4 text-emerald-700 transition-transform motion-safe:group-hover:-translate-y-0.5" aria-hidden="true" />
+            </Link>
+          ))}
+        </nav>
         <Suspense fallback={<p role="status" className="text-sm text-slate-600">กำลังโหลดรายการแจ้งเตือน…</p>}>
           <DashboardAlerts />
         </Suspense>

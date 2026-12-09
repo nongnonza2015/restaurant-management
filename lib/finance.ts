@@ -1,9 +1,10 @@
-export const SALES_CHANNELS = ["lineman", "grab"] as const;
+export const SALES_CHANNELS = ["lineman", "grab", "shopee"] as const;
 export type SalesChannel = (typeof SALES_CHANNELS)[number];
 
 export const CHANNEL_LABELS: Record<SalesChannel, string> = {
   lineman: "LINE MAN",
   grab: "Grab Food",
+  shopee: "ShopeeFood",
 };
 
 export const EXPENSE_CATEGORIES = [
