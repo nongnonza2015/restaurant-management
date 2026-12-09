@@ -142,7 +142,9 @@ async function readMoney(supabase: Supabase, organizationId: string) {
   const lastMonthEnd = sameDayLastMonth(today);
   const lastMonthStart = `${lastMonthEnd.slice(0, 7)}-01`;
 
-  const [thisMonth, lastMonth, recent, settings, prices, menus] = await Promise.all([
+  const count = (table: string) => supabase.from(table)
+    .select("id", { count: "exact", head: true }).eq("organization_id", organizationId);
+  const [thisMonth, lastMonth, recent, settings, prices, menus, lotCount, productionCount, salesCount] = await Promise.all([
     supabase.rpc("get_finance_report", { p_organization_id: organizationId, p_start_date: monthStart, p_end_date: today }),
     supabase.rpc("get_finance_report", { p_organization_id: organizationId, p_start_date: lastMonthStart, p_end_date: lastMonthEnd }),
     supabase.from("daily_sales_summaries").select("channel, sale_date, gross_amount, order_count")
@@ -153,6 +155,9 @@ async function readMoney(supabase: Supabase, organizationId: string) {
         .order("channel").order("recipe_id").range(from, to),
     ).catch(() => null),
     supabase.rpc("get_recipe_profit_report", { p_organization_id: organizationId, p_service_mode: "takeaway" }),
+    count("inventory_lots"),
+    count("production_batches"),
+    count("daily_sales_summaries"),
   ]);
 
   const missingTable = [thisMonth, recent, settings].some((r) => isMissingFinanceTable(r.error));
@@ -197,8 +202,20 @@ async function readMoney(supabase: Supabase, organizationId: string) {
     })
     .sort((a, b) => a.name.localeCompare(b.name, "th"));
 
+  // Getting-started checklist for a shop still in its trial period. Hidden once everything is done.
+  const menuCount = (menus.data ?? []).length;
+  const setup = [
+    { done: SALES_CHANNELS.every((c) => gpByChannel.has(c)), label: "ตั้ง % GP ครบทุกแอป (รวม VAT เช่น 32.1)", href: "/sales-channels" },
+    { done: menuCount > 0, label: "สร้างสูตรเมนูที่จะขาย", href: "/recipes/new" },
+    { done: menuCount > 0 && incomplete.length === 0, label: "ใส่ต้นทุนและราคาเมนูให้ครบ", href: "/recipes" },
+    { done: (lotCount.count ?? 0) > 0, label: "รับวัตถุดิบเข้าคลังครั้งแรก", href: "/stock-receiving" },
+    { done: (productionCount.count ?? 0) > 0, label: "ลองบันทึกการผลิต (ตัดสต็อก)", href: "/production" },
+    { done: (salesCount.count ?? 0) > 0, label: "ลองบันทึกยอดขาย 1 วัน", href: "/sales" },
+  ];
+
   return {
     kind: "ok" as const,
+    setup,
     yesterday,
     yesterdaySales: yesterdayRows.reduce((sum, r) => sum + num(r.gross_amount), 0),
     yesterdayOrders: yesterdayRows.reduce((sum, r) => sum + num(r.order_count), 0),
@@ -270,6 +287,36 @@ async function MoneySummary({ supabase, organizationId }: { supabase: Supabase; 
           tone={money.monthProfit >= 0 ? "good" : "bad"}
         />
       </div>
+
+      {money.costAlertsAvailable && money.setup.some((step) => !step.done) && (
+        <section aria-labelledby="setup-title" className="lablarr-panel rounded-2xl p-4 sm:p-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 id="setup-title" className="font-bold text-emerald-950 sm:text-lg">เริ่มต้นใช้งาน</h3>
+            <p className="text-sm text-slate-600">
+              ทำแล้ว {money.setup.filter((step) => step.done).length} จาก {money.setup.length} · กล่องนี้จะหายไปเมื่อครบ
+            </p>
+          </div>
+          <ol className="mt-3 grid gap-2 sm:grid-cols-2">
+            {money.setup.map((step) => (
+              <li key={step.label}>
+                {step.done ? (
+                  <span className="flex min-h-11 items-center gap-2 rounded-xl bg-[#f1f7eb] px-3 text-sm text-slate-600">
+                    <CircleCheck className="size-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                    <span className="line-through decoration-slate-400">{step.label}</span>
+                    <span className="sr-only">(ทำแล้ว)</span>
+                  </span>
+                ) : (
+                  <Link href={step.href} className="flex min-h-11 items-center gap-2 rounded-xl border border-[#dce5d5] bg-white px-3 text-sm font-semibold text-emerald-950 hover:border-emerald-500">
+                    <span className="size-4 shrink-0 rounded-full border-2 border-emerald-700" aria-hidden="true" />
+                    {step.label}
+                    <ArrowUpRight className="ml-auto size-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                  </Link>
+                )}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
 
       {money.missingYesterday.length > 0 && (
         <p role="status" className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
