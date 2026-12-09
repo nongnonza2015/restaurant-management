@@ -1,8 +1,9 @@
-# Restaurant Management System — Handover (ฉบับล่าสุด)
+# ลับแล (lablarr) — Restaurant Management System · Handover (ฉบับล่าสุด)
 
 อัปเดตล่าสุด: 9 ธ.ค. 2569 (2026-12-09) — ไฟล์นี้คือฉบับปัจจุบันเสมอ แก้ไฟล์นี้แทนการสร้างไฟล์ใหม่ (ฉบับเก่าดูได้จากประวัติ git: `docs/HANDOVER-2026-12-08-session2.md`)
 
 Repo: `nongnonza2015/restaurant-management` · branch `main` · Supabase project ref `bpzmfoyqzojbphqdrrzv`
+ร้าน: **ลับแล (lablarr)** ร้านอาหารคลีน ขายผ่าน **LINE MAN และ Grab Food** (ไม่มีหน้าร้าน/สั่งตรง) — ชื่อร้านอยู่ที่ `lib/brand.ts`
 Stack: Next.js 16.5 (App Router + Cache Components) · React 19 · Supabase (`@supabase/ssr`) · Tailwind 3 · shadcn/ui
 
 ---
@@ -11,7 +12,8 @@ Stack: Next.js 16.5 (App Router + Cache Components) · React 19 · Supabase (`@s
 
 - ฟีเจอร์ในแผนเดิมทำครบแล้ว ได้แก่ แจ้งเตือนสต็อก, นับสต็อก, สูตรย่อย, รายงาน และบรรจุภัณฑ์แบบทานที่ร้าน/กลับบ้านในสูตรเดียว
 - 9 ธ.ค.: ตั้งเครื่องใหม่ → `npm install` สำเร็จ, `tsc` ผ่าน, `eslint` ผ่าน (ลบตัวแปรไม่ได้ใช้ 2 ตัวใน `app/stock-receiving/page.tsx`), `next build` ผ่าน (ทดสอบด้วยค่า env ชั่วคราว), ลบ `restaurant-management-1.zip` (สำเนาโปรเจกต์เก่าที่เผลอ commit ไว้) ออกจาก repo
-- **ต้องยืนยันกับผู้ใช้ก่อนทำงานต่อ:** migration 0007–0011 รันใน Supabase แล้วหรือยัง (ดูข้อ 2)
+- 9 ธ.ค. (ต่อ): ทำ **ระยะ 1** ของแผนลับแลเสร็จ — ชื่อร้านในเมนู/แท็บ, หน้า `/cost-analysis` (กราฟสลับ วงกลม/แท่ง/เส้น/ตาราง), หน้า `/price-compare` (แฟ้มเปรียบเทียบราคา), ไลบรารีกราฟ `recharts` 3.11, migration ใหม่ `202612090001_cost_analysis_and_price_compare.sql` — build ผ่านแล้ว แต่ **ยังไม่ได้ทดสอบกับข้อมูลจริง** (ผู้ใช้ต้องรัน migration ก่อน)
+- **ต้องยืนยันกับผู้ใช้ก่อนทำงานต่อ:** migration 0007–0011 และ 20261209-0001 รันใน Supabase แล้วหรือยัง (ดูข้อ 2)
 
 ---
 
@@ -47,6 +49,7 @@ Stack: Next.js 16.5 (App Router + Cache Components) · React 19 · Supabase (`@s
 | `202612080009` subrecipes | `menu_recipe_components`, `menu_recipes.yield_unit_code`, `save_menu_recipe`, ปรับฟังก์ชันต้นทุน/โภชนาการ/การผลิตให้รองรับสูตรย่อย | ❓ |
 | `202612080010` production_reports | `get_production_cost_report`, `get_recipe_profit_report` | ❓ |
 | `202612080011` service_mode_packaging | `menu_recipe_items.packaging_for`, `production_batches.service_mode`, `save_menu_recipe_with_packaging` | ❓ **ต้องรันหลัง 0009 และ 0010** |
+| `202612090001` cost_analysis_and_price_compare | RPC `get_cost_analysis_report` (owner/manager), ตาราง `price_compare_folders` + `price_quotes` (อ่าน/เพิ่ม: ทุกคนในร้าน, แก้/ลบ: owner/manager/purchasing) | ❓ ใหม่ — รันหลัง 0011 |
 
 ไฟล์ตั้งแต่ 0003 เป็นต้นไปเขียนให้รันซ้ำได้ รันตามลำดับเลขไฟล์
 
@@ -58,7 +61,8 @@ UNION ALL SELECT '0007', EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON 
 UNION ALL SELECT '0008', to_regclass('public.stock_count_requests') IS NOT NULL
 UNION ALL SELECT '0009', to_regclass('public.menu_recipe_components') IS NOT NULL
 UNION ALL SELECT '0010', EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'get_recipe_profit_report')
-UNION ALL SELECT '0011', EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'menu_recipe_items' AND column_name = 'packaging_for');
+UNION ALL SELECT '0011', EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'menu_recipe_items' AND column_name = 'packaging_for')
+UNION ALL SELECT '20261209-0001', to_regclass('public.price_quotes') IS NOT NULL;
 ```
 
 ---
@@ -69,6 +73,8 @@ UNION ALL SELECT '0011', EXISTS (SELECT 1 FROM information_schema.columns WHERE 
 |---|---|---|
 | `/dashboard` | หน้าหลัก: วัตถุดิบใกล้หมด (ต่ำกว่า `min_stock_qty`), ล็อตใกล้หมดอายุ | ทุก role |
 | `/reports` | รายงานต้นทุนการผลิตตามช่วงวันที่ + กำไรรายเมนู | owner, manager |
+| `/cost-analysis` | กราฟวิเคราะห์ต้นทุน: ค่าซื้อตามหมวด/รายเดือน/ผู้จำหน่าย/วัตถุดิบ, ต้นทุนผลิตจริงตามหมวด/วัตถุดิบ, สัดส่วนต้นทุนในเมนูเดียว | owner, manager |
+| `/price-compare` | แฟ้มเปรียบเทียบราคา: แฟ้มต่อสินค้า, จดราคาหลายแหล่ง, คิดเป็น ฿/กก. ฿/ลิตร ฿/ชิ้น, ไฮไลต์ถูกสุด, เทียบราคาซื้อจริงล่าสุด, กราฟราคาย้อนหลัง | ทุก role (แก้/ลบ: owner, manager, purchasing) |
 | `/production` | บันทึกการผลิต เลือกทานที่ร้าน/กลับบ้าน ตัดสต็อกแบบ FEFO | ฝั่งครัว |
 | `/inventory` | สต็อกคงเหลือ + ฟอร์มนับสต็อกจริง (`stock-count-form.tsx`) | ทุก role |
 | `/stock-receiving` | รับสินค้าเข้าคลัง (ปกติ / ตาม PO) | ฝั่งจัดซื้อ |
@@ -95,13 +101,25 @@ Role จริงมี `owner | manager | purchasing | kitchen` (ไม่ใ�
 
 ---
 
-## 4. งานค้าง / ไอเดียต่อไป
+### กราฟ (`components/charts/flexible-chart.tsx`)
+- คอมโพเนนต์เดียวใช้ทุกที่: `kinds` = `bar` (แท่งแนวนอนเรียงมากไปน้อย — ค่าเริ่มต้นของสัดส่วน), `pie`, `column`, `line` + ปุ่ม "ตาราง" เสมอ
+- `measure="rate"` สำหรับราคาต่อหน่วย (ไม่แสดง % และไม่ยุบรวม "อื่น ๆ"), `highlightFirst` ทำแท่งแรกเป็นสีเขียว ที่เหลือเทา
+- สีใช้ชุด categorical ที่ผ่าน validator ของ dataviz skill (ลำดับคงที่ ห้ามสุ่มสีเพิ่ม); วงกลมยุบเกิน 6 ชิ้นเป็น "อื่น ๆ", แท่งเกิน 9
+- Next 16 + Cache Components: ห้ามเรียก `new Date()` ระหว่าง render ใน client component (build ล้ม) → ตั้งค่าใน `useEffect` แบบ `/price-compare`
 
-1. ยืนยันว่ารัน migration 0003, 0007–0011 แล้ว (ใช้ SQL ในข้อ 2) แล้วทดสอบ: แก้ไขสูตร, นับสต็อก, สูตรย่อย, รายงาน, บันทึกการผลิตทั้งแบบทานที่ร้านและกลับบ้าน
-2. ปรับสี/ธีม — ตอนนี้แต่ละหน้า hardcode สี slate/blue ไว้ ผู้ใช้ยังไม่ได้บอกโทนที่ต้องการ (ถามก่อนทำ)
+## 4. แผนร้านลับแล (ผู้ใช้เลือกแล้ว 9 ธ.ค.)
+
+- **ระยะ 1 (เสร็จ รอทดสอบ):** ชื่อร้าน, กราฟวิเคราะห์ต้นทุน, แฟ้มเปรียบเทียบราคา
+- **ระยะ 2 ยอดขาย:** ช่องทาง = **LINE MAN, Grab Food** เท่านั้น · บันทึกแบบ **กรอกสรุปรายวัน** (เลือกวัน + แอป → ใส่จำนวนที่ขายต่อเมนู) · ตั้งค่า % GP ของแต่ละแอป และราคาขายต่อแอป (ต่างจาก `menu_recipes.selling_price` ได้) · กราฟยอดขายตามแอป, เมนูขายดี, GP ที่จ่าย · การนำเข้าไฟล์จากแอปยังไม่ทำ
+- **ระยะ 3 บัญชี:** ระดับ **บัญชีบริหาร** (ไม่ต้องแยก VAT/ภาษีหัก ณ ที่จ่าย) · บันทึกรายจ่ายตามหมวด (ค่าเช่า ค่าไฟ แก๊ส ค่าแรง ค่าโฆษณาในแอป ฯลฯ) · งบกำไรขาดทุนรายเดือน: ยอดขาย − GP − ต้นทุนอาหาร − ค่าใช้จ่าย = กำไรสุทธิ · export Excel
+
+## 5. งานค้างอื่น / ไอเดียต่อไป
+
+1. ยืนยันว่ารัน migration 0003, 0007–0011, 20261209-0001 แล้ว (ใช้ SQL ในข้อ 2) แล้วทดสอบ: แก้ไขสูตร, นับสต็อก, สูตรย่อย, รายงาน, บันทึกการผลิตทั้งแบบทานที่ร้านและกลับบ้าน, หน้า `/cost-analysis` และ `/price-compare`
+2. ปรับสี/ธีม — ตอนนี้แต่ละหน้า hardcode สี slate/blue ไว้ หน้าใหม่ของลับแลใช้ปุ่มสีเขียว emerald (เข้ากับอาหารคลีน) ผู้ใช้ยังไม่ได้ยืนยันโทน (ถามก่อนเปลี่ยนทั้งระบบ)
 3. (ถ้าต้องการ) ทำให้ `npm run build` ไม่ล้มเมื่อไม่มี env — ย้าย `createClient()` ออกจาก render ไปไว้ใน `useEffect` แบบที่ทำใน sidebar
 
-## 5. ข้อควรระวัง / วิธีทำงานกับผู้ใช้
+## 6. ข้อควรระวัง / วิธีทำงานกับผู้ใช้
 
 - ผู้ใช้สื่อสารภาษาไทยและไม่ใช่โปรแกรมเมอร์ → อธิบายทีละขั้น ใช้ศัพท์เทคนิคให้น้อย ให้ SQL ที่วางรันได้เลย
 - ไม่มี Supabase CLI และไม่มี `gh` CLI → migration ทุกไฟล์รันใน **SQL Editor**
@@ -113,7 +131,7 @@ Role จริงมี `owner | manager | purchasing | kitchen` (ไม่ใ�
 - ผู้ใช้กรอกปีเป็น พ.ศ. → ห้ามใช้ `<input type="date">` ตรง ๆ ให้ใช้ `components/thai-date-input.tsx`
 - บรรจุภัณฑ์ = วัตถุดิบ `item_type = 'packaging'` (หน่วย pcs) ไม่นับในโภชนาการ
 
-## 6. ข้อมูลจริงที่ยืนยันแล้ว
+## 7. ข้อมูลจริงที่ยืนยันแล้ว
 
 - สูตร "ข้าวหมูผัดกะหล่ำปลี" (`a83c6c24-2c39-475c-b26a-aa29758820ef`): ต้นทุน 26.98 บาท/ที่ (ณ 8 ธ.ค.)
 - ผู้ใช้ทดสอบบันทึกการผลิตแล้ว สต็อกถูกตัดจริงอย่างน้อย 1 batch

@@ -9,7 +9,9 @@ import {
   Boxes,
   ChartColumn,
   ChefHat,
+  FolderSearch,
   LayoutDashboard,
+  PieChart,
   LogOut,
   Menu,
   Package,
@@ -23,6 +25,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { hasEnvVars } from "@/lib/utils";
+import { SHOP_NAME, SHOP_NAME_EN } from "@/lib/brand";
 
 // Must match organization_members.role in the database.
 export type Role = "owner" | "manager" | "purchasing" | "kitchen";
@@ -50,6 +53,7 @@ const NAV: NavGroup[] = [
     items: [
       { href: "/dashboard", label: "หน้าหลัก", icon: LayoutDashboard, roles: ALL },
       { href: "/reports", label: "รายงาน", icon: ChartColumn, roles: MANAGEMENT },
+      { href: "/cost-analysis", label: "วิเคราะห์ต้นทุน (กราฟ)", icon: PieChart, roles: MANAGEMENT },
     ],
   },
   {
@@ -71,6 +75,7 @@ const NAV: NavGroup[] = [
     items: [
       { href: "/purchase-orders", label: "ใบสั่งซื้อ (PO)", icon: ShoppingCart, roles: BUYING },
       { href: "/suppliers", label: "ผู้จำหน่าย", icon: Truck, roles: BUYING },
+      { href: "/price-compare", label: "แฟ้มเปรียบเทียบราคา", icon: FolderSearch, roles: ALL },
     ],
   },
   {
@@ -174,8 +179,9 @@ function Sidebar({ pathname }: { pathname: string }) {
   const content = (
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-        <Link href="/dashboard" className="text-base font-bold text-slate-900">
-          ระบบจัดการร้านอาหาร
+        <Link href="/dashboard" className="leading-tight">
+          <span className="block text-lg font-bold text-emerald-800">{SHOP_NAME}</span>
+          <span className="block text-xs font-medium tracking-wide text-slate-500">{SHOP_NAME_EN} · ระบบจัดการร้าน</span>
         </Link>
 
         <button
@@ -258,7 +264,7 @@ function Sidebar({ pathname }: { pathname: string }) {
         >
           <Menu className="h-5 w-5" />
         </button>
-        <span className="text-sm font-semibold text-slate-900">ระบบจัดการร้านอาหาร</span>
+        <span className="text-sm font-semibold text-emerald-800">{SHOP_NAME} <span className="font-normal text-slate-500">{SHOP_NAME_EN}</span></span>
       </div>
 
       {/* Mobile drawer */}

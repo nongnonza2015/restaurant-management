@@ -10,8 +10,8 @@ const defaultUrl = process.env.VERCEL_URL
 
 export const metadata: Metadata = {
   metadataBase: new URL(defaultUrl),
-  title: "ระบบจัดการร้านอาหาร",
-  description: "จัดการวัตถุดิบ สต็อก การสั่งซื้อ และสูตรอาหาร",
+  title: "ลับแล lablarr · ระบบจัดการร้าน",
+  description: "ร้านอาหารคลีนลับแล: จัดการวัตถุดิบ สต็อก ต้นทุน สูตรอาหาร และเปรียบเทียบราคา",
 };
 
 const geistSans = Geist({

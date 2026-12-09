@@ -181,7 +181,7 @@ export default function DashboardPage() {
     <main className="min-h-screen bg-slate-50 p-4 md:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-4">
-          <h1 className="text-2xl font-bold text-slate-900">ภาพรวมร้านอาหาร</h1>
+          <h1 className="text-2xl font-bold text-slate-900">ภาพรวมร้านลับแล</h1>
           <Link href="/inventory" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">
             ดูสต็อกคงเหลือ
           </Link>
