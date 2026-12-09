@@ -88,13 +88,38 @@
     z-index: -1;
   }
 
+  .lablarr-dashboard-hero::after {
+    display: none;
+  }
+
+  .lablarr-dashboard-photo img {
+    object-position: 65% center;
+  }
+
+  .lablarr-dashboard-photo::after {
+    background: linear-gradient(0deg, #102f22 0%, #102f22f0 23%, #102f22af 45%, transparent 75%);
+    content: "";
+    inset: 0;
+    position: absolute;
+  }
+
+  @media (min-width: 1024px) {
+    .lablarr-dashboard-photo img {
+      object-position: center 48%;
+    }
+
+    .lablarr-dashboard-photo::after {
+      background: linear-gradient(90deg, #102f22 0%, #102f22 29%, #102f22b8 46%, transparent 71%);
+    }
+  }
+
   .lablarr-panel {
     background-color: #fffefa;
     border: 1px solid #dce5d5;
     box-shadow: 0 8px 24px -22px #234e38;
   }
 
-  .lablarr-workspace :is(button, a, input, select, textarea):focus-visible {
+  :is(.lablarr-workspace, .lablarr-sidebar) :is(button, a, input, select, textarea):focus-visible {
     outline: 2px solid #287650;
     outline-offset: 3px;
   }
