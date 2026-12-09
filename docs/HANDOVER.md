@@ -72,6 +72,7 @@ Stack: Next.js 16.5 (App Router + Cache Components) · React 19 · Supabase (`@s
 | `202612090013` payout_reconciliation | ตาราง `payout_batches`, คอลัมน์ `daily_sales_summaries.payout_batch_id`, trigger ล็อกวันที่จับคู่แล้ว (`guard_payout_locked_days`), RPC `reconcile_payout` (กระจายยอดโอนจริงตามสัดส่วนประมาณการลงวันที่ยังเป็นประมาณการ เศษสตางค์ลงวันที่ยอดมากสุด) และ `delete_payout_batch` (คืนวันเป็นค่าประมาณจาก GP ของวันนั้น) · RLS owner/manager อ่านอย่างเดียว เขียนผ่าน RPC · รันซ้ำได้ · หน้า `/payouts` ขึ้นข้อความให้รันถ้ายังไม่รัน | ⏳ รอผู้ใช้รัน |
 | `202612090014` audit_log_and_period_close | (1) ตาราง `audit_log` (เจ้าของร้านอ่านได้คนเดียว ไม่มีใครแก้/ลบได้) + trigger `write_audit_log` จด insert/update/delete ของ `daily_sales_summaries`, `expenses`, `sales_channel_settings`, `channel_menu_prices`, `payout_batches`, `accounting_locks`, `organization_members` พร้อมค่าก่อน/หลัง (แก้แถวเดียวหลายครั้งในธุรกรรมเดียวรวมเป็นแถวเดียว; ถ้าจดไม่ได้จะเตือนแต่ไม่ขวางการบันทึก) (2) ตาราง `accounting_locks` + trigger `guard_closed_period` กัน insert/update/delete ยอดขายและรายจ่ายที่วันที่อยู่ในงวดที่ปิด + RPC `set_accounting_lock` (เจ้าของร้านเท่านั้น; ส่ง NULL = เปิดงวดทั้งหมด) · ไม่ต้องรอ 0013 · รันซ้ำได้ · หน้า `/audit` และปุ่มปิดงวดใน `/finance` ขึ้นข้อความให้รันถ้ายังไม่รัน | ⏳ รอผู้ใช้รัน |
 | `202612090015` sales_quantities_for_prep | RPC `get_sales_quantities(org, start, end)` คืนวัน/เมนู/จำนวนจานเท่านั้น (ไม่มีราคา ต้นทุน หรือยอดเงิน) ให้ครัวและจัดซื้อคำนวณแผนเตรียมของ โดยตารางยอดขายยังเป็น owner/manager เท่านั้น · ช่วงเกิน 92 วันถูกปฏิเสธ · รันซ้ำได้ | ⏳ รอผู้ใช้รัน |
+| `202612090016` revoke_anon_unit_validation | ถอนสิทธิ์ anon/PUBLIC จาก `validate_ingredient_unit_conversion` (ผล audit ข้อ 31 พบว่าคนที่ยังไม่ล็อกอินเรียกได้) และคงสิทธิ์ให้ authenticated · รันซ้ำได้ | ⏳ รอผู้ใช้รัน |
 
 ใช้ผลตรวจด้านล่างเลือก migration ที่ยังขาด แล้วรันตามลำดับชื่อไฟล์
 
@@ -529,6 +530,12 @@ Supabase แผนฟรี **ไม่มี backup อัตโนมัติ
 5. เปิดเว็บ ลอง: บันทึกยอดขายช่องทาง "หน้าร้าน / ขายตรง", เปิด `/payouts`, `/audit`, กด "ปิดงวด" แล้ว "เปิดงวดทั้งหมด" ดูว่าไม่ขึ้นข้อความให้รันไฟล์
 6. หลังรันสำเร็จ ลบ `supabase/pending/` ออกจาก repo (หรือบอก Claude)
 7. GitHub → Settings → Secrets → ตั้ง `SUPABASE_DB_URL` (Session pooler) และ `BACKUP_PASSPHRASE` แล้วกดรัน Actions → Database backup และ Database audit
+
+### ผลตรวจจริงครั้งแรก (9 ธ.ค. 2569 — ผู้ใช้รัน `audit-security.sql` หลังรัน 0010–0015)
+- ติดตั้ง migration ครบ (ข้อ 50–52 = OK) · RLS ทุกตารางเปิด · ตารางเงินเขียนตรงไม่ได้ · ไม่มี owner ขาด
+- **FAIL 1 รายการ:** `validate_ingredient_unit_conversion` ถูก anon เรียกได้ → แก้ด้วย `202612090016` (รันแล้ว audit ซ้ำ ข้อ 31 ควรเป็น OK)
+- REVIEW (ตัดสินแล้ว ไม่ต้องแก้): policy `units.units_select_authenticated` เป็นตารางหน่วยกลาง (ไม่มีข้อมูลร้าน) อ่านได้ทุกคนที่ล็อกอิน · `owner=1` คือมีเจ้าของคนเดียว ปกติ
+- ตอน `0012` รันครั้งแรกล้ม เพราะข้อความฟังก์ชันจริงต่างจากไฟล์ ได้แก้ให้จับรูปแบบหลวม ๆ แล้ว (ผ่านแล้วบนฐานจริง)
 
 ### Claude ทำต่อ (ลำดับแนะนำ)
 ดู 5.8 ตาราง "แนวทางพัฒนาต่อ" · เริ่มจากรับผลตรวจข้อ 3 จากผู้ใช้ → ถ้า FAIL แก้ก่อนทำอย่างอื่น → baseline schema → ทดสอบหน้าจอ
