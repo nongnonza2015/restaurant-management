@@ -14,6 +14,7 @@ import {
   FolderSearch,
   Landmark,
   LayoutDashboard,
+  Lightbulb,
   Leaf,
   PieChart,
   LogOut,
@@ -60,6 +61,7 @@ const NAV: NavGroup[] = [
       { href: "/dashboard", label: "หน้าหลัก", icon: LayoutDashboard, roles: ALL },
       { href: "/reports", label: "รายงาน", icon: ChartColumn, roles: MANAGEMENT },
       { href: "/cost-analysis", label: "วิเคราะห์ต้นทุน (กราฟ)", icon: PieChart, roles: MANAGEMENT },
+      { href: "/menu-insights", label: "วิเคราะห์เมนู / เตรียมของ", icon: Lightbulb, roles: MANAGEMENT },
     ],
   },
   {
