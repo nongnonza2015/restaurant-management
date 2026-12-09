@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
@@ -78,6 +78,9 @@ export default function IngredientsPage() {
   const [sku, setSku] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [unitCode, setUnitCode] = useState<"g" | "ml" | "pcs">("g");
+  // Once stock exists, quantities are stored in this unit, so it must not change.
+  const [unitLocked, setUnitLocked] = useState(false);
+  const lockCheckFor = useRef<string | null>(null);
   const [minStock, setMinStock] = useState("0");
   const [shelfLife, setShelfLife] = useState("");
   const [notes, setNotes] = useState("");
@@ -230,6 +233,8 @@ export default function IngredientsPage() {
 
   function resetForm() {
     setEditingId(null);
+    lockCheckFor.current = null;
+    setUnitLocked(false);
     setName("");
     setSku("");
     setCategoryId("");
@@ -360,8 +365,20 @@ export default function IngredientsPage() {
   // 5. EDIT INGREDIENT
   // ========================================
 
+  async function checkUnitLocked(ingredientId: string) {
+    lockCheckFor.current = ingredientId;
+    setUnitLocked(true); // stay locked until we know there is no stock history
+    const { count, error } = await supabase
+      .from("inventory_lots")
+      .select("id", { count: "exact", head: true })
+      .eq("organization_id", organizationId)
+      .eq("ingredient_id", ingredientId);
+    if (lockCheckFor.current === ingredientId) setUnitLocked(Boolean(error) || (count ?? 0) > 0);
+  }
+
   function handleEdit(item: Ingredient) {
     setEditingId(item.id);
+    void checkUnitLocked(item.id);
     setName(item.name);
     setSku(item.sku ?? "");
     setCategoryId(item.category_id ?? "");
@@ -638,7 +655,7 @@ export default function IngredientsPage() {
                     const next = e.target.value as "food" | "packaging";
                     setItemType(next);
                     if (next === "packaging") {
-                      setUnitCode("pcs");
+                      if (!unitLocked) setUnitCode("pcs");
                       setPrepYield("100");
                     }
                   }}
@@ -687,12 +704,18 @@ export default function IngredientsPage() {
                   onChange={(e) =>
                     setUnitCode(e.target.value as "g" | "ml" | "pcs")
                   }
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5"
+                  disabled={unitLocked}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 disabled:bg-slate-100 disabled:text-slate-500"
                 >
                   <option value="g">กรัม (g)</option>
                   <option value="ml">มิลลิลิตร (ml)</option>
                   <option value="pcs">ชิ้น (pcs)</option>
                 </select>
+                {unitLocked && (
+                  <p className="mt-1 text-xs text-slate-600">
+                    วัตถุดิบนี้มีสต็อกแล้ว จึงเปลี่ยนหน่วยฐานไม่ได้ (ยอดเดิมบันทึกเป็นหน่วยนี้) · ถ้าซื้อเป็นกิโล ให้ตั้งที่หน้าแปลงหน่วยแทน
+                  </p>
+                )}
               </div>
 
               {/* MIN STOCK */}

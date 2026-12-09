@@ -239,6 +239,10 @@ export default function SalesPage() {
       if (line.price === "" || !(price >= 0)) { setError(`กรุณาใส่ราคาของ ${menu.recipe_name}`); return; }
       items.push({ recipe_id: menu.recipe_id, quantity: qty, unit_price: price });
     }
+    if (!existing && gpByChannel[channel] === undefined && payout === "" && items.length > 0) {
+      setError(`ยังไม่ได้ตั้ง GP ของ ${CHANNEL_LABELS[channel]} ระบบจะคิดเป็น 0% ซึ่งทำให้กำไรสูงเกินจริง — ตั้ง GP ที่หน้าตั้งค่าแอปขายก่อน หรือกรอก "ยอดที่แอปโอนให้จริง"`);
+      return;
+    }
     if (existing && items.length === 0 && !Number(orderCount) && !Number(shopDiscount) && payout === ""
       && !window.confirm("ลบยอดขายที่บันทึกไว้สำหรับวันและช่องทางนี้หรือไม่?")) return;
 

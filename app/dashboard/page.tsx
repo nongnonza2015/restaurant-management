@@ -186,6 +186,16 @@ async function readMoney(supabase: Supabase, organizationId: string) {
       return profit < 0 ? [{ key: `${channel}:${menu.recipe_id}`, name: menu.recipe_name, channel, price, profit }] : [];
     }))
     .sort((a, b) => a.profit - b.profit);
+  // Menus whose numbers are incomplete, so profit figures for them are not trustworthy.
+  const incomplete = (availableMenus as { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null }[])
+    .flatMap((menu) => {
+      const problems = [
+        menu.cost_per_serving === null ? "ต้นทุนวัตถุดิบไม่ครบ" : null,
+        menu.selling_price === null && !SALES_CHANNELS.some((c) => ownPrice.has(`${c}:${menu.recipe_id}`)) ? "ยังไม่ได้ตั้งราคาขาย" : null,
+      ].filter((p): p is string => p !== null);
+      return problems.length ? [{ id: menu.recipe_id, name: menu.recipe_name, problems }] : [];
+    })
+    .sort((a, b) => a.name.localeCompare(b.name, "th"));
 
   return {
     kind: "ok" as const,
@@ -199,6 +209,7 @@ async function readMoney(supabase: Supabase, organizationId: string) {
     monthProfit: num(totals.net_received) - num(totals.food_cost) - num(totals.expenses),
     missingYesterday,
     losing,
+    incomplete,
     costAlertsAvailable,
   };
 }
@@ -285,6 +296,22 @@ async function MoneySummary({ supabase, organizationId }: { supabase: Supabase; 
           <li className="pt-3">
             <Link href="/sales-channels" className="text-sm font-semibold text-emerald-800 underline underline-offset-2">ปรับราคาในหน้าตั้งค่าแอปขาย</Link>
           </li>
+        </AlertSection>
+      )}
+      {money.incomplete.length > 0 && (
+        <AlertSection
+          title="เมนูที่ข้อมูลยังไม่ครบ"
+          description="ต้นทุนหรือราคาของเมนูเหล่านี้ยังไม่ครบ กำไรที่ระบบคำนวณจึงยังไม่แม่น"
+          count={money.incomplete.length}
+          empty=""
+          icon={ClipboardList}
+        >
+          {money.incomplete.slice(0, 10).map((item) => (
+            <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-2 py-3">
+              <Link href={`/recipes/${item.id}`} className="font-medium text-slate-900 underline-offset-2 hover:underline">{item.name}</Link>
+              <p className="text-sm text-amber-900">{item.problems.join(" · ")}</p>
+            </li>
+          ))}
         </AlertSection>
       )}
     </section>
