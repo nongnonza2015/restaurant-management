@@ -15,6 +15,7 @@ import {
   Landmark,
   LayoutDashboard,
   Lightbulb,
+  Megaphone,
   Leaf,
   PieChart,
   LogOut,
@@ -71,6 +72,7 @@ const NAV: NavGroup[] = [
       { href: "/sales", label: "บันทึกยอดขายรายวัน", icon: Bike, roles: MANAGEMENT },
       { href: "/expenses", label: "รายจ่ายของร้าน", icon: Receipt, roles: MANAGEMENT },
       { href: "/sales-channels", label: "ตั้งค่า GP / ราคาในแอป", icon: Percent, roles: MANAGEMENT },
+      { href: "/marketing", label: "โปรโมชันและรีวิว", icon: Megaphone, roles: MANAGEMENT },
     ],
   },
   {

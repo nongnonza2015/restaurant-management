@@ -60,6 +60,7 @@ Stack: Next.js 16.5 (App Router + Cache Components) · React 19 · Supabase (`@s
 | `202612090007` shopee_channel | เพิ่ม ShopeeFood: ขยาย CHECK `channel` ใน 3 ตาราง และ**แก้เฉพาะจุด**รายการแอปใน `save_daily_sales` ที่ติดตั้งอยู่ (ไม่เขียนทับทั้งฟังก์ชัน) · รันซ้ำได้ | ✅ รันแล้ว (ผู้ใช้ยืนยัน 9 ธ.ค.) |
 | `202612090008` atomic_channel_settings | บันทึก GP และราคาเมนูที่แก้พร้อมกัน ถ้าข้อมูลส่วนหนึ่งผิดให้ยกเลิกทั้งชุด และแยก 0% ออกจากยังไม่ได้ตั้งค่า | ✅ รันแล้ว (ผู้ใช้ยืนยัน 9 ธ.ค.) |
 | `202612090009` price_quote_net_cost | เพิ่ม `discount_amount`, `shipping_amount` ใน `price_quotes` (ราคาสุทธิ = ป้าย − ส่วนลด + ค่าส่ง) + GRANT ระดับคอลัมน์ · รันซ้ำได้ · หน้าแฟ้มราคาทำงานได้แม้ยังไม่รัน (ช่องส่วนลด/ค่าส่งจะปิดไว้) | ✅ รันแล้ว (ผู้ใช้ยืนยัน 9 ธ.ค.) |
+| `202612090010` promotions_and_ratings | ตาราง `promotions` (ชื่อ แอป/ทุกแอป ประเภท ช่วงวันที่) และ `channel_ratings` (คะแนน 0–5 ต่อแอปต่อวัน unique) · RLS owner/manager · GRANT ระดับคอลัมน์ · รันซ้ำได้ · หน้า `/marketing` ขึ้นข้อความให้รันไฟล์นี้ถ้ายังไม่รัน | ⏳ รอผู้ใช้รัน |
 
 ใช้ผลตรวจด้านล่างเลือก migration ที่ยังขาด แล้วรันตามลำดับชื่อไฟล์
 
@@ -80,7 +81,8 @@ UNION ALL SELECT '20261209-0005', EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid
 UNION ALL SELECT '20261209-0006', EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'daily_sales_items' AND column_name = 'has_missing_cost')
 UNION ALL SELECT '20261209-0007', EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('public.daily_sales_summaries') AND pg_get_constraintdef(oid) LIKE '%shopee%')
 UNION ALL SELECT '20261209-0008', to_regprocedure('public.save_sales_channel_settings(uuid,jsonb,jsonb)') IS NOT NULL
-UNION ALL SELECT '20261209-0009', EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'price_quotes' AND column_name = 'shipping_amount');
+UNION ALL SELECT '20261209-0009', EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'price_quotes' AND column_name = 'shipping_amount')
+UNION ALL SELECT '20261209-0010', to_regclass('public.channel_ratings') IS NOT NULL;
 ```
 
 ---
@@ -221,6 +223,14 @@ Role จริงมี `owner | manager | purchasing | kitchen` (ไม่ใ�
 - **Menu engineering** (Kasavana–Smith): ใช้ `get_finance_report(...).menus` ช่วง 30/60/90 วัน (จบที่เมื่อวาน) · ขายดี = จำนวน ≥ 70% ของส่วนแบ่งเท่ากัน · กำไรดี = กำไร/จาน ≥ ค่าเฉลี่ยถ่วงน้ำหนัก (net − food) / จาน · กลุ่มตามชื่อเมนู (`recipe_name`) เหมือนรายงานบัญชี
 - **จุดคุ้มทุน** = (รายจ่ายในช่วง ÷ จำนวนวันในช่วง) ÷ ((net_received − food_cost) ÷ items_sold) · เทียบกับจาน/วันเฉลี่ยของวันที่มีขาย
 - **แผนเตรียมของ**: ยอดขาย 56 วันย้อนหลัง เฉลี่ยวันเดียวกันของสัปดาห์ (ถ้ามี ≥ 2 วัน ไม่งั้นเฉลี่ยทุกวันที่มีขาย) ปัดขึ้น · วัตถุดิบใช้ `calculate_recipe_cost(recipe, 'takeaway')` (ตัวเดียวกับหน้าผลิต) ÷ `yield_servings` × จาน · สูงสุด 20 เมนู · เทียบล็อตที่ยังไม่หมดอายุทุกคลัง
+
+- **ของเสีย/ของหาย** (ในหน้าเดียวกัน): อ่าน `stock_movements` ประเภท `WASTE_OUT` (เหตุผลอยู่ใน `notes`) และ `ADJUSTMENT_OUT − ADJUSTMENT_IN` จากการนับสต็อก มูลค่า = |qty_delta_base| × unit_cost_base ช่วงเวลาเดียวกับหน้า · เทียบเป็น % ของ food_cost ที่ขาย
+
+## 5.4c โปรโมชันและรีวิว (`/marketing`, migration `202612090010`)
+
+- คะแนนร้านต่อแอป จดสัปดาห์ละครั้ง · เตือนเมื่อต่ำกว่า 4.5
+- ผลโปร = (กำไร net − food ช่วงโปร) − (กำไรช่วงก่อนโปรที่ยาวเท่ากัน) − รายจ่ายหมวด `marketing` ในช่วงโปร · กรองตามแอปถ้าโปรระบุแอป (แต่รายจ่ายการตลาดไม่แยกแอป) · โปรที่ยังไม่จบคิดถึงเมื่อวาน · ส่วนลดร้านอยู่ใน net แล้ว
+- ข้อจำกัด: เทียบก่อน/หลังแบบง่าย ไม่ได้ปรับฤดูกาล/วันหยุด (หน้าเว็บบอกผู้ใช้แล้ว)
 
 ## 5.5 สำรองและกู้ข้อมูล
 

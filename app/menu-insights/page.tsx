@@ -1,7 +1,7 @@
 import { Suspense, type ReactNode } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { CalendarCheck, Lightbulb, Scale, Target } from "lucide-react";
+import { CalendarCheck, Lightbulb, Scale, Target, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
 import { hasEnvVars } from "@/lib/utils";
 import { readAll } from "@/lib/read-all";
@@ -157,6 +157,45 @@ async function readPrepPlan(supabase: Supabase, organizationId: string, today: s
   return { tomorrow, basis, days: basisDates.size, menus, ingredients, partial };
 }
 
+// ---------- waste and shrinkage ----------
+
+async function readLosses(supabase: Supabase, organizationId: string, from: string, to: string) {
+  // Bangkok calendar days → timestamps.
+  const rows = await readAll<{ id: string; ingredient_id: string; movement_type: string; qty_delta_base: number; unit_cost_base: number | null; notes: string | null }>((start, end) =>
+    supabase.from("stock_movements")
+      .select("id, ingredient_id, movement_type, qty_delta_base, unit_cost_base, notes", { count: "exact" })
+      .eq("organization_id", organizationId)
+      .in("movement_type", ["WASTE_OUT", "ADJUSTMENT_OUT", "ADJUSTMENT_IN"])
+      .gte("created_at", `${from}T00:00:00+07:00`).lt("created_at", `${shiftDays(to, 1)}T00:00:00+07:00`)
+      .order("id").range(start, end));
+  const value = (r: (typeof rows)[number]) => Math.abs(n(r.qty_delta_base)) * n(r.unit_cost_base);
+  const waste = rows.filter((r) => r.movement_type === "WASTE_OUT");
+  const shrink = rows.filter((r) => r.movement_type === "ADJUSTMENT_OUT").reduce((t, r) => t + value(r), 0)
+    - rows.filter((r) => r.movement_type === "ADJUSTMENT_IN").reduce((t, r) => t + value(r), 0);
+
+  const byIngredient = new Map<string, number>();
+  const byReason = new Map<string, number>();
+  for (const r of waste) {
+    byIngredient.set(r.ingredient_id, (byIngredient.get(r.ingredient_id) ?? 0) + value(r));
+    const reason = r.notes?.trim() || "ไม่ระบุเหตุผล";
+    byReason.set(reason, (byReason.get(reason) ?? 0) + value(r));
+  }
+  const ids = [...byIngredient.keys()];
+  const names = new Map<string, string>();
+  if (ids.length > 0) {
+    const { data } = await supabase.from("ingredients").select("id, name").eq("organization_id", organizationId).in("id", ids);
+    for (const i of (data ?? []) as { id: string; name: string }[]) names.set(i.id, i.name);
+  }
+  const top = <K,>(map: Map<K, number>) => [...map].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  return {
+    wasteValue: waste.reduce((t, r) => t + value(r), 0),
+    wasteCount: waste.length,
+    shrinkValue: shrink,
+    topIngredients: top(byIngredient).map(([id, v]) => ({ name: names.get(id) ?? "วัตถุดิบที่ถูกลบ", value: v })),
+    topReasons: top(byReason).map(([reason, v]) => ({ reason, value: v })),
+  };
+}
+
 // ---------- UI ----------
 
 function Panel({ icon: Icon, title, description, children }: {
@@ -213,6 +252,13 @@ async function InsightsContent({ searchParams }: { searchParams: SearchParams })
     prep = await readPrepPlan(supabase, organizationId, today);
   } catch {
     prep = null;
+  }
+
+  let losses: Awaited<ReturnType<typeof readLosses>> | null = null;
+  try {
+    losses = await readLosses(supabase, organizationId, from, to);
+  } catch {
+    losses = null;
   }
 
   const matrix = classify(data.menus ?? []);
@@ -323,6 +369,59 @@ async function InsightsContent({ searchParams }: { searchParams: SearchParams })
               </p>
             </div>
             <p className="text-xs text-slate-500">ค่าใช้จ่ายคิดจากที่บันทึกไว้ใน {days} วันนี้ หารเฉลี่ยรายวัน ถ้าบางเดือนยังไม่ได้ลงค่าเช่า/ค่าแรง ตัวเลขจะต่ำกว่าจริง</p>
+          </div>
+        )}
+      </Panel>
+
+      {/* Waste */}
+      <Panel icon={Trash2} title="ของเสียและของหาย เป็นเงินเท่าไร"
+        description={`จากที่บันทึก "ของเสีย" ในหน้าเบิก / เคลื่อนไหวสต็อก และผลนับสต็อก ${days} วันล่าสุด (คิดตามต้นทุนของล็อต)`}>
+        {!losses ? (
+          <Empty>โหลดข้อมูลของเสียไม่สำเร็จ กรุณาลองใหม่</Empty>
+        ) : losses.wasteCount === 0 && losses.shrinkValue <= 0 ? (
+          <Empty>ยังไม่มีบันทึกของเสียในช่วงนี้ เวลาทิ้งวัตถุดิบ (หมดอายุ เน่า ทำพลาด) ให้บันทึกที่หน้า <Link href="/stock-movements" className="font-semibold text-emerald-800 underline">เบิก / เคลื่อนไหวสต็อก</Link> เลือก &quot;ของเสีย&quot; แล้วใส่เหตุผล</Empty>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-[#dce5d5] bg-white p-4">
+                <p className="text-sm text-slate-600">ของเสียที่ทิ้ง</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums text-red-700">{baht.format(losses.wasteValue)}</p>
+                <p className="text-xs text-slate-500">{losses.wasteCount} รายการ</p>
+              </div>
+              <div className="rounded-xl border border-[#dce5d5] bg-white p-4">
+                <p className="text-sm text-slate-600">ของหายจากการนับสต็อก (สุทธิ)</p>
+                <p className={`mt-1 text-2xl font-bold tabular-nums ${losses.shrinkValue > 0 ? "text-red-700" : "text-emerald-800"}`}>{baht.format(losses.shrinkValue)}</p>
+                <p className="text-xs text-slate-500">นับได้น้อยกว่าในระบบ หักส่วนที่นับได้เกิน</p>
+              </div>
+              <div className="rounded-xl border border-[#dce5d5] bg-white p-4">
+                <p className="text-sm text-slate-600">เทียบกับต้นทุนอาหารที่ขาย</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums text-emerald-950">
+                  {n(totals.food_cost) > 0 ? `${number.format(((losses.wasteValue + Math.max(0, losses.shrinkValue)) / n(totals.food_cost)) * 100)}%` : "—"}
+                </p>
+                <p className="text-xs text-slate-500">ทุก 100 บาทที่ใช้ทำอาหารขาย เสียทิ้งไปเท่านี้</p>
+              </div>
+            </div>
+            {losses.topIngredients.length > 0 && (
+              <div className="grid gap-4 md:grid-cols-2">
+                <div>
+                  <h3 className="mb-2 font-semibold text-emerald-950">ทิ้งมากที่สุด</h3>
+                  <ul className="divide-y divide-[#edf1e9] text-sm">
+                    {losses.topIngredients.map((i) => (
+                      <li key={i.name} className="flex justify-between gap-2 py-1.5"><span>{i.name}</span><span className="tabular-nums">{baht.format(i.value)}</span></li>
+                    ))}
+                  </ul>
+                </div>
+                <div>
+                  <h3 className="mb-2 font-semibold text-emerald-950">เหตุผลที่บันทึกไว้</h3>
+                  <ul className="divide-y divide-[#edf1e9] text-sm">
+                    {losses.topReasons.map((r) => (
+                      <li key={r.reason} className="flex justify-between gap-2 py-1.5"><span className="break-words">{r.reason}</span><span className="tabular-nums">{baht.format(r.value)}</span></li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )}
+            <p className="text-xs text-slate-500">วัตถุดิบที่ทิ้งบ่อย: ลองซื้อทีละน้อยลง หรือใช้แผนเตรียมของด้านล่างช่วยกะปริมาณ</p>
           </div>
         )}
       </Panel>
