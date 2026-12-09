@@ -168,7 +168,7 @@ export default function SalesChannelsPage() {
               {SALES_CHANNELS.map((channel) => (
                 <label key={channel} className="lablarr-panel rounded-2xl p-5">
                   <span className="block text-lg font-semibold text-slate-900">{CHANNEL_LABELS[channel]}</span>
-                  <span className="mt-1 block text-sm text-slate-600">GP ที่แอปหัก (%) — รวม VAT ของค่า GP ด้วย ถ้ามี</span>
+                  <span className="mt-1 block text-sm text-slate-600">GP ที่แอปหัก (%) — รวม VAT ของค่า GP ด้วย เช่น 30% + VAT 7% ให้กรอก 32.1</span>
                   <div className="mt-2 flex items-center gap-2">
                     <input
                       className={`${input} max-w-32 text-lg`}
