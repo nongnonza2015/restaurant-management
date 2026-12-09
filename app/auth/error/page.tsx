@@ -1,51 +1,26 @@
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { AuthStatus } from "@/components/auth-status";
 import { Suspense } from "react";
 
-async function ErrorContent({
-  searchParams,
-}: {
-  searchParams: Promise<{ error: string }>;
-}) {
-  const params = await searchParams;
+type Query = Promise<{ error?: string | string[] }>;
 
+async function ErrorDetails({ searchParams }: { searchParams: Query }) {
+  const { error } = await searchParams;
+  if (typeof error !== "string" || !error.trim()) return null;
   return (
-    <>
-      {params?.error ? (
-        <p className="text-sm text-muted-foreground">
-          Code error: {params.error}
-        </p>
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          An unspecified error occurred.
-        </p>
-      )}
-    </>
+    <details className="rounded-lg border border-amber-100 bg-amber-50 px-3 py-2 text-amber-950">
+      <summary className="cursor-pointer font-medium">รายละเอียดข้อผิดพลาด</summary>
+      <p className="mt-2 break-words">{error.slice(0, 500)}</p>
+    </details>
   );
 }
 
-export default function Page({
-  searchParams,
-}: {
-  searchParams: Promise<{ error: string }>;
-}) {
+export default function Page({ searchParams }: { searchParams: Query }) {
   return (
-    <div className="flex min-h-svh w-full items-center justify-center p-6 md:p-10">
-      <div className="w-full max-w-sm">
-        <div className="flex flex-col gap-6">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-2xl">
-                Sorry, something went wrong.
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <Suspense>
-                <ErrorContent searchParams={searchParams} />
-              </Suspense>
-            </CardContent>
-          </Card>
-        </div>
-      </div>
-    </div>
+    <AuthStatus title="ทำรายการไม่สำเร็จ" error>
+      <p>ลองเปิดลิงก์ล่าสุดจากอีเมล หรือกลับไปหน้าเข้าสู่ระบบเพื่อเริ่มใหม่</p>
+      <Suspense>
+        <ErrorDetails searchParams={searchParams} />
+      </Suspense>
+    </AuthStatus>
   );
 }

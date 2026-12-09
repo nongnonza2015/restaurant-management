@@ -49,15 +49,15 @@ export function LoginForm({
   };
 
   return (
-    <div className={cn("flex flex-col gap-6", className)} {...props}>
-      <Card className="lablarr-panel rounded-3xl">
-        <CardHeader>
-          <CardTitle className="text-2xl" role="heading" aria-level={1}>เข้าสู่ระบบ</CardTitle>
+    <div className={cn("lablarr-auth-form flex flex-col gap-6", className)} {...props}>
+      <Card className="border-0 bg-transparent shadow-none">
+        <CardHeader className="px-0 pt-0">
+          <CardTitle className="text-2xl leading-tight text-emerald-950 sm:text-3xl" role="heading" aria-level={1}>เข้าสู่ระบบ</CardTitle>
           <CardDescription>
             ใช้อีเมลและรหัสผ่านของทีมงาน
           </CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="px-0 pb-0">
           <form onSubmit={handleLogin}>
             <div className="flex flex-col gap-6">
               <div className="grid gap-2">

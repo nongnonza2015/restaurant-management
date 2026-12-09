@@ -119,6 +119,49 @@
     box-shadow: 0 8px 24px -22px #234e38;
   }
 
+  .lablarr-auth {
+    background: radial-gradient(ellipse at 14% 6%, #e8efdf, transparent 55%), #f6f7ee;
+  }
+
+  .lablarr-auth-shell {
+    background: #fffefa;
+    border: 1px solid #dce5d5;
+    box-shadow: 0 28px 60px -40px #234e38;
+  }
+
+  .lablarr-auth-brand {
+    background: #15392c;
+  }
+
+  .lablarr-auth-brand img {
+    object-position: 66% 46%;
+  }
+
+  .lablarr-auth-brand::after {
+    background: linear-gradient(25deg, #102f22 4%, #102f22c4 38%, #102f220d 75%);
+    content: "";
+    inset: 0;
+    position: absolute;
+  }
+
+  .lablarr-auth-brand > div {
+    z-index: 1;
+  }
+
+  .lablarr-auth-content > * {
+    margin-inline: auto;
+    max-width: 26rem;
+    width: 100%;
+  }
+
+  .lablarr-auth-form :is(input[type="email"], input[type="password"]) {
+    background-color: #fffefa;
+    border-color: #c8d5c4;
+    border-radius: 0.75rem;
+    font-size: 1rem;
+    min-height: 2.875rem;
+  }
+
   :is(.lablarr-workspace, .lablarr-sidebar) :is(button, a, input, select, textarea):focus-visible {
     outline: 2px solid #287650;
     outline-offset: 3px;
