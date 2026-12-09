@@ -179,15 +179,6 @@ type ReceivingMode = "normal" | "purchase_order";
 // CONSTANTS
 // ==================================================
 
-const UNIT_LABELS: Record<string, string> = {
-  g: "กรัม (g)",
-  kg: "กิโลกรัม (kg)",
-  ml: "มิลลิลิตร (ml)",
-  l: "ลิตร (L)",
-  pcs: "ชิ้น (pcs)",
-  dozen: "โหล (dozen)",
-};
-
 const BASE_LABELS: Record<string, string> = {
   g: "g",
   ml: "ml",
@@ -1131,11 +1122,6 @@ useEffect(() => {
   // ==================================================
 
   const totalOnHandItems = balances.length;
-
-  const totalStockQty = balances.reduce(
-    (sum, item) => sum + Number(item.on_hand_qty_base),
-    0
-  );
 
   const nearExpiryCount = lots.filter((lot) => {
     if (Number(lot.remaining_qty_base) <= 0) return false;

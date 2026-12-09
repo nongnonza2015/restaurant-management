@@ -1,79 +1,119 @@
-# Restaurant Management System — Session Handover (รอบที่ 2)
+# Restaurant Management System — Handover (ฉบับล่าสุด)
 
-สรุปสำหรับ Claude/วิศวกรคนถัดไป — เขียนเมื่อ 8 ธ.ค. 2569 (2026-12-08)
+อัปเดตล่าสุด: 9 ธ.ค. 2569 (2026-12-09) — ไฟล์นี้คือฉบับปัจจุบันเสมอ แก้ไฟล์นี้แทนการสร้างไฟล์ใหม่ (ฉบับเก่าดูได้จากประวัติ git: `docs/HANDOVER-2026-12-08-session2.md`)
 
-เอกสารนี้ต่อจาก **Session Handover 2026-12-08 (PDF ฉบับแรก)** และ **Engineering Project Brief** — อ่านคู่กัน
-Repo: `nongnonza2015/restaurant-management` · branch `main` (push ครบแล้ว, working tree สะอาด) · Supabase ref `bpzmfoyqzojbphqdrrzv`
+Repo: `nongnonza2015/restaurant-management` · branch `main` · Supabase project ref `bpzmfoyqzojbphqdrrzv`
+Stack: Next.js 16.5 (App Router + Cache Components) · React 19 · Supabase (`@supabase/ssr`) · Tailwind 3 · shadcn/ui
 
 ---
 
 ## 0. สถานะสั้นที่สุด
 
-- โค้ดทุกอย่าง commit + push แล้ว (`12e5e08` → `c4cebd7`), `npm run build` ผ่าน, eslint ไฟล์ใหม่ผ่าน
-- งานค้างทั้งหมดจาก PDF ฉบับแรกปิดแล้ว ยกเว้นเรื่องสี/ธีม (ดูข้อ 4)
-- **ต้องยืนยันกับผู้ใช้ก่อนทำต่อ:** รัน migration `202612080007_update_menu_recipe.sql` แล้วหรือยัง และทดสอบหน้าแก้ไขสูตรผ่านไหม (ยังไม่ได้รับคำตอบ)
+- ฟีเจอร์ในแผนเดิมทำครบแล้ว ได้แก่ แจ้งเตือนสต็อก, นับสต็อก, สูตรย่อย, รายงาน และบรรจุภัณฑ์แบบทานที่ร้าน/กลับบ้านในสูตรเดียว
+- 9 ธ.ค.: ตั้งเครื่องใหม่ → `npm install` สำเร็จ, `tsc` ผ่าน, `eslint` ผ่าน (ลบตัวแปรไม่ได้ใช้ 2 ตัวใน `app/stock-receiving/page.tsx`), `next build` ผ่าน (ทดสอบด้วยค่า env ชั่วคราว), ลบ `restaurant-management-1.zip` (สำเนาโปรเจกต์เก่าที่เผลอ commit ไว้) ออกจาก repo
+- **ต้องยืนยันกับผู้ใช้ก่อนทำงานต่อ:** migration 0007–0011 รันใน Supabase แล้วหรือยัง (ดูข้อ 2)
 
 ---
 
-## 1. Migrations (รันผ่าน Supabase Dashboard → SQL Editor เท่านั้น)
+## 1. ตั้งเครื่องใหม่ (Windows)
+
+1. ติดตั้ง Node.js (ตอนนี้ใช้ v26) — ถ้า terminal ใน VS Code หา `node`/`npm` ไม่เจอหลังติดตั้ง ให้ปิด-เปิด VS Code ใหม่ (หรือรีสตาร์ทเครื่อง)
+2. สร้าง `.env.local` ที่ root (ไฟล์นี้ถูก gitignore ไม่ขึ้น GitHub):
+   ```
+   NEXT_PUBLIC_SUPABASE_URL=https://bpzmfoyqzojbphqdrrzv.supabase.co
+   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<Supabase Dashboard → Project Settings → API Keys → publishable key>
+   ```
+   ใส่แค่ 2 ค่านี้ **ห้ามใส่ service role key**
+3. `npm install`
+4. `npm run dev` → http://localhost:3000 (`/` จะ redirect ไป `/dashboard`)
+
+ถ้าไม่มี `.env.local` แล้วสั่ง `npm run build` จะล้มตอน prerender (`/production`, `/ingredients` ฯลฯ สร้าง Supabase client ใน `useMemo`) — อาการนี้ไม่ใช่บั๊กในโค้ด แค่ต้องมี env
+
+---
+
+## 2. Migrations (รันผ่าน Supabase Dashboard → SQL Editor เท่านั้น — ไม่มี Supabase CLI)
 
 | ไฟล์ | ทำอะไร | สถานะ |
 |---|---|---|
-| `202612080001_prep_yield_and_nutrition.sql` | prep_yield_percentage, override, view effective yield, ตาราง ingredient_nutrition | ✅ รันแล้ว (รอบก่อน) |
-| `202612080002_recipe_costing.sql` | views ราคา + `calculate_recipe_cost` / `get_recipe_total_cost` | ✅ รันแล้ว (รอบก่อน) |
-| `202612080003_ingredient_nutrition_rls.sql` | RLS ingredient_nutrition (อ่าน: สมาชิก, เขียน: owner/manager/purchasing) | ⚠️ แนะนำให้รันแล้ว แต่ผู้ใช้ไม่ได้ยืนยันชัด — ถ้าหน้า /nutrition บันทึกไม่ได้ (RLS error) ให้รันไฟล์นี้ |
-| `202612080004_cost_views_security_invoker.sql` | ปิดช่องโหว่: views ราคาเดิมรันด้วยสิทธิ์ owner → ข้าม RLS เห็นราคาทุกร้าน ตอนนี้ `security_invoker = true` + revoke anon | ✅ ผู้ใช้รันและทดสอบผ่าน |
-| `202612080005_production_batches.sql` | ตาราง production_batches/items + RPC `record_production` | ✅ ผู้ใช้รันและทดสอบผ่าน |
-| `202612080006_packaging_price_nutrition.sql` | `ingredients.item_type`, `menu_recipes.selling_price`, `ingredient_nutrition.grams_per_piece`, `calculate_recipe_nutrition`, `set_recipe_item_prep_yield`, `set_recipe_selling_price` | ✅ ผู้ใช้รันและทดสอบผ่าน |
-| `202612080007_update_menu_recipe.sql` | RPC `update_menu_recipe` (แก้หัวสูตร + sync รายการวัตถุดิบ atomic) | ❓ ยังไม่ยืนยัน |
+| `20261204*` (0001–0007) | stock receiving, FEFO, PO, recipe BOM | ✅ รันแล้ว |
+| `202612080001` prep_yield_and_nutrition | prep yield + ตาราง ingredient_nutrition | ✅ (**อย่ารันซ้ำ**) |
+| `202612080002` recipe_costing | views/ฟังก์ชันต้นทุน | ✅ (**อย่ารันซ้ำ**) |
+| `202612080003` ingredient_nutrition_rls | RLS ของ ingredient_nutrition | ⚠️ ผู้ใช้ยังไม่ได้ยืนยันชัด |
+| `202612080004` cost_views_security_invoker | ปิดช่องโหว่ views ข้าม RLS | ✅ |
+| `202612080005` production_batches | ตารางการผลิต + `record_production` | ✅ |
+| `202612080006` packaging_price_nutrition | item_type, selling_price, grams_per_piece ฯลฯ | ✅ |
+| `202612080007` update_menu_recipe | RPC `update_menu_recipe` (ตอนนี้แอปไม่ได้เรียกแล้ว แทนด้วย `save_menu_recipe_with_packaging`) | ❓ |
+| `202612080008` record_stock_count | ตาราง `stock_count_requests` + RPC `record_stock_count` (ปรับ ADJUSTMENT_IN/OUT) | ❓ |
+| `202612080009` subrecipes | `menu_recipe_components`, `menu_recipes.yield_unit_code`, `save_menu_recipe`, ปรับฟังก์ชันต้นทุน/โภชนาการ/การผลิตให้รองรับสูตรย่อย | ❓ |
+| `202612080010` production_reports | `get_production_cost_report`, `get_recipe_profit_report` | ❓ |
+| `202612080011` service_mode_packaging | `menu_recipe_items.packaging_for`, `production_batches.service_mode`, `save_menu_recipe_with_packaging` | ❓ **ต้องรันหลัง 0009 และ 0010** |
 
-ทุกไฟล์ตั้งแต่ 0003 เขียนให้ **รันซ้ำได้** (DROP POLICY IF EXISTS / CREATE OR REPLACE / ADD COLUMN IF NOT EXISTS) แต่ 0001/0002 อย่ารันซ้ำ
+ไฟล์ตั้งแต่ 0003 เป็นต้นไปเขียนให้รันซ้ำได้ รันตามลำดับเลขไฟล์
+
+**SQL เช็กว่ารันอะไรไปแล้วบ้าง** (วางใน SQL Editor แล้วกด Run — `ran = false` คือยังไม่ได้รัน):
+
+```sql
+SELECT '0003' AS migration, EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'ingredient_nutrition') AS ran
+UNION ALL SELECT '0007', EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'update_menu_recipe')
+UNION ALL SELECT '0008', to_regclass('public.stock_count_requests') IS NOT NULL
+UNION ALL SELECT '0009', to_regclass('public.menu_recipe_components') IS NOT NULL
+UNION ALL SELECT '0010', EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'get_recipe_profit_report')
+UNION ALL SELECT '0011', EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'menu_recipe_items' AND column_name = 'packaging_for');
+```
 
 ---
 
-## 2. สิ่งที่ทำในเซสชันนี้ (เรียงตาม commit)
+## 3. หน้าต่าง ๆ ในระบบ (เมนูด้านข้าง `components/app-sidebar.tsx`)
 
-1. **Stock Receiving** (`app/stock-receiving/page.tsx`)
-   - ปุ่ม submit แสดงทั้งโหมด normal และ PO (บั๊ก 3.2 เดิม)
-   - error จาก RPC แปลเป็นไทย (`describeRpcError`) + เก็บข้อความต้นฉบับ
-   - ตัวเลขประมาณการใช้ factor จาก `ingredient_unit_conversions` ให้ตรงกับ `receive_stock` (เดิมใช้ `units.factor_to_base` ผิด)
-   - **สาเหตุจริงของ "รับสินค้าไม่ได้" (3.3 เดิม): ผู้ใช้กรอกปีเป็น พ.ศ.** ใน `<input type="date">` → เก็บเป็นปี ค.ศ. 2569 → วันผลิต "อยู่ในอนาคต" แก้โดยเปลี่ยนเป็น `components/thai-date-input.tsx` (dropdown วัน/เดือนไทย/ปี พ.ศ., value ยังเป็น ISO ค.ศ.) ใช้ใน stock-receiving และ purchase-orders/new
-   - บรรจุภัณฑ์: เลือกแล้วเติมวันหมดอายุ +5 ปีให้อัตโนมัติ (receive_stock บังคับ expiry)
-2. **Sidebar** `components/app-sidebar.tsx` + `components/app-shell.tsx` (ต่อใน `app/layout.tsx`)
-   - role จริงคือ `owner | manager | purchasing | kitchen` (ไม่ใช่ kitchen_staff)
-   - ซ่อนบน `/`, `/auth/*`, `/protected/*`
-   - Next 16 + Cache Components: `usePathname` ต้องอยู่ใน `<Suspense>` และ **ห้ามสร้าง Supabase client ระหว่าง render ใน layout** (prerender พังถ้าไม่มี env) — สร้างใน useEffect
-3. **Layout**: บังคับ light theme (`forcedTheme="light"`), `lang="th"`, title ไทย
-4. **บันทึกการผลิต** `/production` + `record_production`: scale สูตรตาม servings/yield_servings, คิด prep yield, เช็คของไม่พอทุกตัวก่อน (นับเฉพาะ lot ไม่หมดอายุ), ตัดผ่าน `issue_stock` (FEFO) ทีละวัตถุดิบด้วย idempotency key ที่ derive จาก md5(request:ingredient), all-or-nothing, เก็บต้นทุนจริงจาก lot ที่ถูกตัด
-5. **บรรจุภัณฑ์** = วัตถุดิบ `item_type = 'packaging'` (หน่วย pcs) ใส่ในสูตรได้ → คิดต้นทุน/ตัดสต็อกปกติ, ไม่นับโภชนาการ, หน้าสูตรแยก food vs packaging cost
-6. **Yield %**: ค่าตั้งต้นแก้ที่หน้า `/ingredients`, override รายสูตรแก้ที่หน้าสูตร/หน้าแก้ไขสูตร
-7. **โภชนาการ** `/nutrition`: กรอก macro (kcal, P, C, F) + micro (น้ำตาล, ใยอาหาร, โซเดียม, แคลเซียม, เหล็ก) ต่อ 100 g/ml ของดิบ, `grams_per_piece` สำหรับของหน่วยชิ้น — หน้าสูตรแสดงต่อ 1 ที่ (คิดจาก `quantity_base` = ส่วนที่กินได้, ml ถือว่า = g)
-8. **หน้าสูตร** `/recipes/[id]`: ต้นทุน/ที่, ราคาขาย (แก้ได้), Food cost % (≤35% เขียว, ≤45% เหลือง), กำไรขั้นต้น, โภชนาการ, ปุ่ม แก้ไขสูตร / ทำสำเนา
-9. **แก้ไขสูตร** `/recipes/[id]/edit` + `update_menu_recipe`
+| เส้นทาง | หน้า | ใครเห็น |
+|---|---|---|
+| `/dashboard` | หน้าหลัก: วัตถุดิบใกล้หมด (ต่ำกว่า `min_stock_qty`), ล็อตใกล้หมดอายุ | ทุก role |
+| `/reports` | รายงานต้นทุนการผลิตตามช่วงวันที่ + กำไรรายเมนู | owner, manager |
+| `/production` | บันทึกการผลิต เลือกทานที่ร้าน/กลับบ้าน ตัดสต็อกแบบ FEFO | ฝั่งครัว |
+| `/inventory` | สต็อกคงเหลือ + ฟอร์มนับสต็อกจริง (`stock-count-form.tsx`) | ทุก role |
+| `/stock-receiving` | รับสินค้าเข้าคลัง (ปกติ / ตาม PO) | ฝั่งจัดซื้อ |
+| `/stock-movements` | เบิก / เคลื่อนไหวสต็อก | ฝั่งครัว |
+| `/purchase-orders`, `/purchase-orders/new` | ใบสั่งซื้อ | ฝั่งจัดซื้อ |
+| `/suppliers` | ผู้จำหน่าย | ฝั่งจัดซื้อ |
+| `/ingredients` | วัตถุดิบ (+ yield % ตั้งต้น, item_type ingredient/packaging) | ทุก role |
+| `/unit-conversions` | การแปลงหน่วย | ฝั่งจัดซื้อ |
+| `/recipes`, `/recipes/new`, `/recipes/[id]`, `/recipes/[id]/edit` | สูตรอาหาร, สูตรย่อย, บรรจุภัณฑ์ตามรูปแบบเสิร์ฟ, ต้นทุน, ราคาขาย, food cost %, โภชนาการ | ทุก role |
+| `/nutrition` | ข้อมูลโภชนาการต่อ 100 g/ml | ทุก role |
 
-## 3. ข้อมูลจริงที่ยืนยันแล้ว
+Role จริงมี `owner | manager | purchasing | kitchen` (ไม่ใช่ kitchen_staff)
 
-- สูตร "ข้าวหมูผัดกะหล่ำปลี" (`a83c6c24-2c39-475c-b26a-aa29758820ef`): **ต้นทุนรวม 26.98 บาท/ที่, has_missing_cost_data = false** — หมูสับ 150 g ≈ 19.35 (72%), กะหล่ำปลี 2.40, ข้าวหอมมะลิ 2.16, ซอสหอยนางรม 1.60, ข้าวกล้อง 1.47
-- ผู้ใช้ทดสอบบันทึกการผลิตแล้ว (สต็อกถูกตัดจริงแล้ว 1 batch ขึ้นไป)
+### ฟีเจอร์ที่เพิ่มใน commit `fa0bb25` และ `cff03a9` (หลังบันทึกฉบับก่อน)
+- **Dashboard** แทนหน้า starter ของ Supabase (`/` redirect ไป `/dashboard`)
+- **นับสต็อก** ทีละล็อต ใส่จำนวนที่นับได้ + เหตุผล → RPC `record_stock_count` สร้าง ADJUSTMENT_IN/OUT (เห็นประวัติเฉพาะ owner/manager) ล็อตมีจำนวนมากกว่าที่รับเข้าได้ (ลบ CHECK เดิมออกแล้ว)
+- **สูตรย่อย** สูตรหนึ่งใส่สูตรอื่นเป็นส่วนประกอบได้ (`menu_recipe_components`) ผลผลิตของสูตรตั้งหน่วยได้เป็น serving/g/ml/pcs (`yield_unit_code`) และฟอร์มใช้ร่วมกันที่ `app/recipes/recipe-composition-fields.tsx`
+- **รายงาน** `/reports` เลือกช่วงวันที่ได้ (`date-range-form.tsx`)
+- **ทานที่ร้าน / กลับบ้านในสูตรเดียว** บรรจุภัณฑ์แต่ละรายการตั้ง `packaging_for` = all / dine_in / takeaway (`lib/service-modes.ts`, `components/service-mode-select.tsx`) ตอนบันทึกการผลิตเลือก service_mode ได้ batch เก่าจะมีค่าเป็น null — **ไม่ต้องแยกเป็น 2 สูตรแล้ว**
+- หน้า `/production` นับ "มีในคลัง" เฉพาะล็อตที่ยังไม่หมดอายุแล้ว (ตรงกับ RPC)
 
-## 4. งานค้าง (เรียงตามลำดับแนะนำ)
+### RPC ที่แอปเรียกอยู่ตอนนี้ (หน้าสูตร/การผลิต/รายงาน)
+`calculate_recipe_cost`, `calculate_recipe_nutrition`, `get_production_cost_report`, `get_recipe_profit_report`, `record_production`, `record_stock_count`, `save_menu_recipe_with_packaging`, `set_recipe_item_prep_yield`, `set_recipe_selling_price` (และ RPC เดิมของรับสินค้า/PO/เบิกสต็อก)
 
-1. ยืนยัน migration 0007 + ทดสอบหน้าแก้ไขสูตร
-2. **แจ้งเตือนของใกล้หมด/ใกล้หมดอายุ** — dashboard หน้าแรกหลัง login (`ingredients.min_stock_qty` มีอยู่แล้ว, `inventory_lots.expiry_date`) ตอนนี้ `/` ยังเป็นหน้า starter ของ Supabase
-3. **นับสต็อกจริง (stock count)** → สร้าง ADJUSTMENT_IN/OUT (movement types มีใน CHECK แล้ว แต่ยังไม่มี RPC)
-4. **สูตรย่อย** (น้ำซุป/ซอสทำเอง)
-5. **รายงาน** ต้นทุนรายวัน/เดือนจาก production_batches, เมนูกำไรดี/แย่
-6. ปรับสี/ธีม — ตอนนี้แต่ละหน้า hardcode slate/blue; ผู้ใช้ยังไม่ได้บอกโทนที่ต้องการ (ถามก่อนทำ)
-7. ข้อจำกัดที่รู้: เมนูทานที่ร้าน vs กลับบ้านต้องแยกเป็น 2 สูตร (ใช้ปุ่มทำสำเนา); หน้า `/production` แสดง "มีในคลัง" รวม lot หมดอายุ แต่ RPC นับเฉพาะที่ยังไม่หมดอายุ
+---
+
+## 4. งานค้าง / ไอเดียต่อไป
+
+1. ยืนยันว่ารัน migration 0003, 0007–0011 แล้ว (ใช้ SQL ในข้อ 2) แล้วทดสอบ: แก้ไขสูตร, นับสต็อก, สูตรย่อย, รายงาน, บันทึกการผลิตทั้งแบบทานที่ร้านและกลับบ้าน
+2. ปรับสี/ธีม — ตอนนี้แต่ละหน้า hardcode สี slate/blue ไว้ ผู้ใช้ยังไม่ได้บอกโทนที่ต้องการ (ถามก่อนทำ)
+3. (ถ้าต้องการ) ทำให้ `npm run build` ไม่ล้มเมื่อไม่มี env — ย้าย `createClient()` ออกจาก render ไปไว้ใน `useEffect` แบบที่ทำใน sidebar
 
 ## 5. ข้อควรระวัง / วิธีทำงานกับผู้ใช้
 
-- ผู้ใช้สื่อสารภาษาไทย ไม่ใช่โปรแกรมเมอร์ → อธิบายทีละขั้น ศัพท์เทคนิคน้อย ให้ SQL พร้อมวาง
-- ไม่มี Supabase CLI → ทุก migration รันใน **SQL Editor**; ไม่มี `gh` CLI
-- `.env.local` มีแค่ `NEXT_PUBLIC_SUPABASE_URL` + `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (ผู้ใช้ลบ service role key ออกแล้ว — ดี อย่าขอคืน) → Claude query DB ตรงไม่ได้ ต้องให้ผู้ใช้รัน SELECT แล้วแปะผล
-- ผู้ใช้รันเว็บในเครื่องด้วย `npm run dev` (http://localhost:3000)
-- เครื่องนี้ไม่มี git identity global → commit ด้วย `git -c user.name=nongnonza2015 -c user.email=<อีเมลจาก git log>`; ผู้ใช้อนุญาตให้ push `main` ได้
-- Next.js 16.5 + Cache Components — อ่าน `node_modules/next/dist/docs/` ก่อนเขียนโค้ด Next (AGENTS.md)
-- ชื่อตารางสูตร: `menu_recipes` / `menu_recipe_items` เสมอ; คอลัมน์ `prep_yield_percentage` (≠ `yield_servings`)
-- การเขียนตาราง recipe ทำผ่าน RPC เท่านั้น (ตารางให้ authenticated แค่ SELECT)
-- ผู้ใช้กรอกปี พ.ศ. — ห้ามใช้ `<input type="date">` ตรง ๆ ใช้ `ThaiDateInput`
+- ผู้ใช้สื่อสารภาษาไทยและไม่ใช่โปรแกรมเมอร์ → อธิบายทีละขั้น ใช้ศัพท์เทคนิคให้น้อย ให้ SQL ที่วางรันได้เลย
+- ไม่มี Supabase CLI และไม่มี `gh` CLI → migration ทุกไฟล์รันใน **SQL Editor**
+- `.env.local` มีแค่ URL + publishable key → Claude query DB ตรงไม่ได้ ต้องให้ผู้ใช้รัน SELECT แล้วแปะผลกลับมา
+- เครื่องนี้ไม่มี git identity แบบ global → commit ด้วย `git -c user.name=nongnonza2015 -c user.email=<อีเมลจาก git log>` ผู้ใช้อนุญาตให้ push `main` ได้
+- Next.js 16 + Cache Components: อ่าน `node_modules/next/dist/docs/` ก่อนเขียนโค้ด (AGENTS.md); ต้องห่อ `usePathname` ด้วย `<Suspense>` และห้ามสร้าง Supabase client ระหว่าง render ใน layout
+- ชื่อตารางสูตร: `menu_recipes` / `menu_recipe_items` / `menu_recipe_components` เสมอ; `prep_yield_percentage` ≠ `yield_servings`
+- เขียนข้อมูลตารางสูตรผ่าน RPC เท่านั้น (authenticated ได้แค่สิทธิ์ SELECT)
+- ผู้ใช้กรอกปีเป็น พ.ศ. → ห้ามใช้ `<input type="date">` ตรง ๆ ให้ใช้ `components/thai-date-input.tsx`
+- บรรจุภัณฑ์ = วัตถุดิบ `item_type = 'packaging'` (หน่วย pcs) ไม่นับในโภชนาการ
+
+## 6. ข้อมูลจริงที่ยืนยันแล้ว
+
+- สูตร "ข้าวหมูผัดกะหล่ำปลี" (`a83c6c24-2c39-475c-b26a-aa29758820ef`): ต้นทุน 26.98 บาท/ที่ (ณ 8 ธ.ค.)
+- ผู้ใช้ทดสอบบันทึกการผลิตแล้ว สต็อกถูกตัดจริงอย่างน้อย 1 batch
