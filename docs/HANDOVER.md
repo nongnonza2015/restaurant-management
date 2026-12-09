@@ -59,6 +59,7 @@ Stack: Next.js 16.5 (App Router + Cache Components) · React 19 · Supabase (`@s
 | `202612090006` sales_history | รักษา GP และต้นทุนต่อจานเดิมเมื่อแก้ยอดโอนย้อนหลัง | ✅ รันแล้ว (ผู้ใช้ยืนยัน 9 ธ.ค.) |
 | `202612090007` shopee_channel | เพิ่ม ShopeeFood: ขยาย CHECK `channel` ใน 3 ตาราง และ**แก้เฉพาะจุด**รายการแอปใน `save_daily_sales` ที่ติดตั้งอยู่ (ไม่เขียนทับทั้งฟังก์ชัน) · รันซ้ำได้ | ✅ รันแล้ว (ผู้ใช้ยืนยัน 9 ธ.ค.) |
 | `202612090008` atomic_channel_settings | บันทึก GP และราคาเมนูที่แก้พร้อมกัน ถ้าข้อมูลส่วนหนึ่งผิดให้ยกเลิกทั้งชุด และแยก 0% ออกจากยังไม่ได้ตั้งค่า | ✅ รันแล้ว (ผู้ใช้ยืนยัน 9 ธ.ค.) |
+| `202612090009` price_quote_net_cost | เพิ่ม `discount_amount`, `shipping_amount` ใน `price_quotes` (ราคาสุทธิ = ป้าย − ส่วนลด + ค่าส่ง) + GRANT ระดับคอลัมน์ · รันซ้ำได้ · หน้าแฟ้มราคาทำงานได้แม้ยังไม่รัน (ช่องส่วนลด/ค่าส่งจะปิดไว้) | ⏳ รอผู้ใช้รัน |
 
 ใช้ผลตรวจด้านล่างเลือก migration ที่ยังขาด แล้วรันตามลำดับชื่อไฟล์
 
@@ -78,7 +79,8 @@ UNION ALL SELECT '20261209-0004', EXISTS (SELECT 1 FROM pg_constraint WHERE conr
 UNION ALL SELECT '20261209-0005', EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.production_batches') AND tgname = 'production_batch_has_consumption')
 UNION ALL SELECT '20261209-0006', EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'daily_sales_items' AND column_name = 'has_missing_cost')
 UNION ALL SELECT '20261209-0007', EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('public.daily_sales_summaries') AND pg_get_constraintdef(oid) LIKE '%shopee%')
-UNION ALL SELECT '20261209-0008', to_regprocedure('public.save_sales_channel_settings(uuid,jsonb,jsonb)') IS NOT NULL;
+UNION ALL SELECT '20261209-0008', to_regprocedure('public.save_sales_channel_settings(uuid,jsonb,jsonb)') IS NOT NULL
+UNION ALL SELECT '20261209-0009', EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'price_quotes' AND column_name = 'shipping_amount');
 ```
 
 ---
@@ -211,7 +213,7 @@ Role จริงมี `owner | manager | purchasing | kitchen` (ไม่ใ�
 
 ### 5.4 เทียบต้นทุนซื้อสุทธิในแฟ้มราคา
 
-- [ ] เก็บส่วนลด ค่าขนส่ง และวันที่ตรวจราคา แล้วคำนวณราคาสุทธิต่อกิโล ลิตร หรือชิ้น
+- [x] เก็บส่วนลด ค่าขนส่ง และวันที่ตรวจราคา แล้วคำนวณราคาสุทธิต่อกิโล ลิตร หรือชิ้น (`202612090009`) · ราคาที่จดเกิน 60 วันขึ้นป้าย "เกิน 60 วัน"
 - **เกณฑ์เสร็จ** เทียบสินค้าต่างขนาดแพ็กในหน่วยเดียวกันได้ และดูรายการต้นทาง การคำนวณ และวันที่ตรวจราคาของแต่ละอันดับได้
 
 ## 6. ข้อควรระวัง / วิธีทำงานกับผู้ใช้

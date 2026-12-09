@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { ExternalLink, FolderOpen, FolderPlus, Trash2, Trophy } from "lucide-react";
+import { ArrowDown, ExternalLink, FolderOpen, FolderPlus, PackageCheck, Plus, Search, Trash2, TrendingDown, Trophy } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { readAll } from "@/lib/read-all";
 import { FlexibleChart } from "@/components/charts/flexible-chart";
@@ -36,7 +36,22 @@ type Quote = {
   url: string | null;
   note: string | null;
   created_at: string;
+  // Added by 202612090009_price_quote_net_cost.sql; missing before it is run.
+  discount_amount?: number;
+  shipping_amount?: number;
 };
+
+const NET_COST_HINT = "รันไฟล์ 202612090009_price_quote_net_cost.sql ใน Supabase เพื่อใช้ช่องส่วนลดและค่าส่ง";
+const STALE_DAYS = 60;
+
+/** What the shop really pays: shelf price − discount + delivery fee. */
+function netPrice(q: Pick<Quote, "price" | "discount_amount" | "shipping_amount">) {
+  return Number(q.price) - Number(q.discount_amount ?? 0) + Number(q.shipping_amount ?? 0);
+}
+
+function daysBetween(fromIso: string, toIso: string) {
+  return Math.round((Date.parse(`${toIso}T00:00:00Z`) - Date.parse(`${fromIso}T00:00:00Z`)) / 86_400_000);
+}
 
 type Unit = { code: string; name_th: string | null; symbol: string | null; dimension: string; factor_to_base: number };
 type Ingredient = { id: string; name: string; base_unit_code: string };
@@ -121,6 +136,10 @@ export default function PriceComparePage() {
   const [observedOn, setObservedOn] = useState("");
   const [url, setUrl] = useState("");
   const [note, setNote] = useState("");
+  const [discount, setDiscount] = useState("");
+  const [shipping, setShipping] = useState("");
+  const [netCostReady, setNetCostReady] = useState(true);
+  const [today, setToday] = useState("");
 
   const canManage = role === "owner" || role === "manager" || role === "purchasing";
 
@@ -128,16 +147,33 @@ export default function PriceComparePage() {
   // LOAD
   // ----------------------------------------
 
+  const readQuotes = useCallback(async (orgId: string) => {
+    const columns = "id, folder_id, source_type, source_name, product_name, price, pack_qty, unit_code, observed_on, url, note, created_at";
+    const read = (select: string) => readAll<Quote>((from, to) => supabase.from("price_quotes")
+      .select(select)
+      .eq("organization_id", orgId).order("observed_on", { ascending: false })
+      .order("created_at", { ascending: false }).order("id").range(from, to) as unknown as PromiseLike<{
+        data: Quote[] | null; error: { message: string } | null; count: number | null;
+      }>);
+    try {
+      const rows = await read(`${columns}, discount_amount, shipping_amount`);
+      setNetCostReady(true);
+      return rows;
+    } catch (error) {
+      // Before the net-cost migration runs, the new columns do not exist yet.
+      if ((error as { code?: string }).code !== "42703") throw error;
+      setNetCostReady(false);
+      return read(columns);
+    }
+  }, [supabase]);
+
   const loadData = useCallback(async (orgId: string) => {
     try {
       const [loaded, quotes] = await Promise.all([
         readAll<Folder>((from, to) => supabase.from("price_compare_folders")
           .select("id, name, description, ingredient_id, created_at")
           .eq("organization_id", orgId).order("name").order("id").range(from, to)),
-        readAll<Quote>((from, to) => supabase.from("price_quotes")
-          .select("id, folder_id, source_type, source_name, product_name, price, pack_qty, unit_code, observed_on, url, note, created_at")
-          .eq("organization_id", orgId).order("observed_on", { ascending: false })
-          .order("created_at", { ascending: false }).order("id").range(from, to)),
+        readQuotes(orgId),
       ]);
       setFolders(loaded);
       setQuotes(quotes);
@@ -145,14 +181,16 @@ export default function PriceComparePage() {
     } catch (error) {
       setError(error instanceof Error ? describeError(error) : "โหลดแฟ้มเปรียบเทียบราคาไม่สำเร็จ");
     }
-  }, [supabase]);
+  }, [supabase, readQuotes]);
 
   useEffect(() => {
     let cancelled = false;
 
     async function initialize() {
       setLoading(true);
-      setObservedOn((current) => current || bangkokDate.format(new Date()));
+      const now = bangkokDate.format(new Date());
+      setToday(now);
+      setObservedOn((current) => current || now);
       const { data: { user }, error: authError } = await supabase.auth.getUser();
       if (cancelled) return;
       if (authError || !user) { router.replace("/auth/login"); return; }
@@ -201,12 +239,12 @@ export default function PriceComparePage() {
   const selected = folders.find((f) => f.id === selectedId) ?? null;
 
   /** Price per kg / litre / piece, or null if the unit is unknown. */
-  const perUnit = useCallback((q: Pick<Quote, "price" | "pack_qty" | "unit_code">) => {
+  const perUnit = useCallback((q: Pick<Quote, "price" | "pack_qty" | "unit_code" | "discount_amount" | "shipping_amount">) => {
     const unit = unitByCode[q.unit_code];
     const per = unit && PER_UNIT[unit.dimension];
     if (!unit || !per) return null;
     const baseQty = Number(q.pack_qty) * Number(unit.factor_to_base);
-    const value = (Number(q.price) / baseQty) * per.factor;
+    const value = (netPrice(q) / baseQty) * per.factor;
     if (!Number.isFinite(baseQty) || baseQty <= 0 || !Number.isFinite(value) || value <= 0) return null;
     return { value, label: per.label, dimension: unit.dimension };
   }, [unitByCode]);
@@ -280,7 +318,11 @@ export default function PriceComparePage() {
     [quotes, supplierNames]
   );
 
-  const previewPerUnit = price && packQty ? perUnit({ price: Number(price), pack_qty: Number(packQty), unit_code: unitCode }) : null;
+  const previewPerUnit = price && packQty ? perUnit({
+    price: Number(price), pack_qty: Number(packQty), unit_code: unitCode,
+    discount_amount: Number(discount) || 0, shipping_amount: Number(shipping) || 0,
+  }) : null;
+  const isStale = (q: Quote) => Boolean(today) && daysBetween(q.observed_on, today) > STALE_DAYS;
 
   // ----------------------------------------
   // ACTIONS
@@ -323,6 +365,16 @@ export default function PriceComparePage() {
       setError("กรุณากรอก แหล่งที่ซื้อ ราคา ขนาด และวันที่ให้ครบ");
       return;
     }
+    const discountValue = discount === "" ? 0 : Number(discount);
+    const shippingValue = shipping === "" ? 0 : Number(shipping);
+    if (!(discountValue >= 0) || !(shippingValue >= 0) || shippingValue > 999999) {
+      setError("ส่วนลดและค่าส่งต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป");
+      return;
+    }
+    if (priceValue - discountValue + shippingValue <= 0) {
+      setError("ส่วนลดมากกว่าราคา กรุณาตรวจตัวเลขอีกครั้ง");
+      return;
+    }
     const cleanUrl = url.trim();
     if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
       setError("ลิงก์ต้องขึ้นต้นด้วย http:// หรือ https://");
@@ -341,10 +393,11 @@ export default function PriceComparePage() {
       observed_on: observedOn,
       url: cleanUrl || null,
       note: note.trim() || null,
+      ...(netCostReady ? { discount_amount: discountValue, shipping_amount: shippingValue } : {}),
     });
     setSaving(false);
     if (insertError) { setError(describeError(insertError)); return; }
-    setPrice(""); setProductName(""); setUrl(""); setNote("");
+    setPrice(""); setProductName(""); setUrl(""); setNote(""); setDiscount(""); setShipping("");
     await loadData(organizationId);
     setMessage("บันทึกราคาแล้ว");
   }
@@ -362,16 +415,23 @@ export default function PriceComparePage() {
   // RENDER
   // ----------------------------------------
 
-  const input = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm";
+  const input = "min-h-11 w-full rounded-xl border border-[#cbd8c7] bg-white px-3 py-2 text-sm";
 
   return (
     <main className="lablarr-workspace min-h-screen p-4 md:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
         <header className="lablarr-hero rounded-3xl p-6 md:p-8">
-          <h1 className="text-3xl font-bold">แฟ้มเปรียบเทียบราคา</h1>
-          <p className="mt-2 text-sm leading-relaxed text-emerald-50">
-            แยกแฟ้มตามสินค้า แล้วจดราคาจากตลาด ร้านค้าส่ง หรือออนไลน์เพื่อเทียบราคาต่อกิโล ลิตร หรือชิ้น
-          </p>
+          <div className="flex items-start gap-3 sm:gap-4">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-white/20 bg-white/10 sm:size-12">
+              <FolderOpen className="size-5 sm:size-6" aria-hidden="true" />
+            </span>
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">แฟ้มเปรียบเทียบราคา</h1>
+              <p className="mt-2 max-w-lg text-sm leading-relaxed text-emerald-50">
+                จดราคาจากหลายแหล่ง แล้วเทียบในหน่วยเดียวกันก่อนซื้อ
+              </p>
+            </div>
+          </div>
         </header>
 
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
@@ -380,19 +440,24 @@ export default function PriceComparePage() {
         {loading ? (
           <p role="status" className="text-sm text-slate-600">กำลังโหลด…</p>
         ) : (
-          <div className="grid gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
+          <div className="grid gap-5 xl:grid-cols-[minmax(0,245px)_minmax(0,1fr)]">
             {/* Folder list */}
-            <aside className="space-y-3">
-              <button
-                type="button"
-                onClick={() => setShowFolderForm((v) => !v)}
-                className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800"
-              >
-                <FolderPlus className="h-4 w-4" /> สร้างแฟ้มใหม่
-              </button>
+            <aside aria-labelledby="folder-list-title" className="lablarr-panel min-w-0 self-start space-y-3 rounded-2xl p-3.5 xl:sticky xl:top-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 id="folder-list-title" className="pl-1 text-base font-bold text-emerald-950">แฟ้มสินค้า</h2>
+                <button
+                  type="button"
+                  onClick={() => setShowFolderForm((v) => !v)}
+                  aria-expanded={showFolderForm}
+                  aria-controls="new-price-folder"
+                  className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-[#e8f2e6] px-2.5 text-sm font-semibold text-emerald-900 hover:bg-[#dcebd8]"
+                >
+                  <FolderPlus className="size-4" aria-hidden="true" /> สร้างแฟ้มใหม่
+                </button>
+              </div>
 
-              {showFolderForm && (
-                <form onSubmit={handleCreateFolder} className="space-y-2 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div id="new-price-folder" hidden={!showFolderForm}>
+                <form onSubmit={handleCreateFolder} className="space-y-3 rounded-xl border border-[#dce5d5] bg-[#f7f8f0] p-3">
                   <label className="block text-sm font-medium text-slate-700">
                     ชื่อแฟ้ม *
                     <input className={`${input} mt-1`} value={folderName} onChange={(e) => setFolderName(e.target.value)}
@@ -413,30 +478,37 @@ export default function PriceComparePage() {
                     หมายเหตุ
                     <input className={`${input} mt-1`} value={folderDescription} onChange={(e) => setFolderDescription(e.target.value)} maxLength={500} />
                   </label>
-                  <button type="submit" disabled={saving} className="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                  <button type="submit" disabled={saving} className="min-h-11 w-full rounded-xl bg-emerald-800 px-4 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-50">
                     บันทึกแฟ้ม
                   </button>
                 </form>
+              </div>
+
+              {folders.length > 0 && (
+                <label className="relative block">
+                  <Search className="pointer-events-none absolute left-3 top-3.5 size-4 text-slate-500" aria-hidden="true" />
+                  <input className={`${input} pl-9`} type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="ค้นหาแฟ้ม…" aria-label="ค้นหาแฟ้ม" />
+                </label>
               )}
 
-              <input className={input} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="ค้นหาแฟ้ม…" aria-label="ค้นหาแฟ้ม" />
-
               {folders.length === 0 ? (
-                <p className="rounded-lg bg-white p-4 text-sm text-slate-600">ยังไม่มีแฟ้ม เริ่มจากกด &quot;สร้างแฟ้มใหม่&quot;</p>
+                <p className="px-1 text-sm text-slate-600">ยังไม่มีแฟ้ม เริ่มจากสร้างแฟ้มสินค้า</p>
+              ) : visibleFolders.length === 0 ? (
+                <p role="status" className="px-1 text-sm text-slate-600">ไม่พบแฟ้มที่ตรงกับคำค้น</p>
               ) : (
-                <ul className="space-y-1">
+                <ul className="flex gap-2 overflow-x-auto p-1 xl:max-h-[60vh] xl:flex-col xl:overflow-y-auto">
                   {visibleFolders.map((f) => (
-                    <li key={f.id}>
+                    <li key={f.id} className="max-w-[85%] shrink-0 xl:max-w-none">
                       <button
                         type="button"
                         onClick={() => { setSelectedId(f.id); setHistorySource(""); setMessage(""); }}
                         aria-current={f.id === selectedId ? "true" : undefined}
-                        className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${f.id === selectedId
-                          ? "bg-emerald-50 font-semibold text-emerald-900" : "text-slate-700 hover:bg-white"}`}
+                        className={`flex min-h-11 w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-sm ${f.id === selectedId
+                          ? "border-emerald-200 bg-[#e8f2e6] font-semibold text-emerald-950" : "border-[#edf1eb] text-slate-700 hover:border-emerald-200 hover:bg-white"}`}
                       >
-                        <FolderOpen className="h-4 w-4 shrink-0" />
+                        <FolderOpen className="size-4 shrink-0" aria-hidden="true" />
                         <span className="min-w-0 flex-1 truncate">{f.name}</span>
-                        <span className="text-xs text-slate-500">{quoteCount[f.id] ?? 0}</span>
+                        <span aria-label={`${quoteCount[f.id] ?? 0} รายการราคา`} className="rounded-lg bg-white/80 px-1.5 py-0.5 text-xs text-slate-600">{quoteCount[f.id] ?? 0}</span>
                       </button>
                     </li>
                   ))}
@@ -447,22 +519,28 @@ export default function PriceComparePage() {
             {/* Folder detail */}
             {!selected ? (
               <section className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600">
-                เลือกหรือสร้างแฟ้มทางซ้ายเพื่อเริ่มเปรียบเทียบราคา
+                เลือกหรือสร้างแฟ้มสินค้าเพื่อเริ่มเปรียบเทียบราคา
               </section>
             ) : (
-              <div className="space-y-6">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <h2 className="text-xl font-semibold text-slate-900">{selected.name}</h2>
+              <div className="min-w-0 space-y-5">
+                <div className="lablarr-panel flex flex-wrap items-start justify-between gap-3 rounded-2xl p-4 sm:p-5">
+                  <div className="min-w-0">
+                    <h2 className="break-words text-xl font-bold text-emerald-950 sm:text-2xl">{selected.name}</h2>
                     {selected.description && <p className="text-sm text-slate-600">{selected.description}</p>}
-                    {linkedIngredient && <p className="text-xs text-slate-500">ผูกกับวัตถุดิบ: {linkedIngredient.name}</p>}
+                    {linkedIngredient && <p className="mt-1 text-sm text-emerald-900">วัตถุดิบในคลัง · {linkedIngredient.name}</p>}
                   </div>
-                  {canManage && (
-                    <button type="button" onClick={() => handleDeleteFolder(selected)} disabled={saving}
-                      className="flex items-center gap-1 rounded-md border border-red-200 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50">
-                      <Trash2 className="h-4 w-4" /> ลบแฟ้ม
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a href="#new-price-quote"
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-emerald-800 px-3 text-sm font-semibold text-white hover:bg-emerald-900">
+                      <Plus className="size-4" aria-hidden="true" /> จดราคา <ArrowDown className="size-3.5" aria-hidden="true" />
+                    </a>
+                    {canManage && (
+                      <button type="button" onClick={() => handleDeleteFolder(selected)} disabled={saving}
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50">
+                        <Trash2 className="size-4" aria-hidden="true" /> ลบแฟ้ม
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {dimensions.length > 1 && (
@@ -477,15 +555,19 @@ export default function PriceComparePage() {
 
                 {/* Summary */}
                 {cheapest && (
-                  <div className="grid gap-4 sm:grid-cols-3">
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-5">
-                      <p className="flex items-center gap-1 text-sm font-medium text-emerald-800"><Trophy className="h-4 w-4" /> ถูกที่สุดตอนนี้</p>
-                      <p className="mt-1 text-3xl font-bold tabular-nums text-emerald-900">{baht.format(cheapest.perUnit)}<span className="text-base font-medium">/{perLabel}</span></p>
-                      <p className="text-sm text-emerald-800">{cheapest.quote.source_name}</p>
+                  <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-3">
+                    <div className="min-w-0 rounded-2xl border border-[#194a36] bg-[#174531] p-4 text-emerald-50 sm:p-5 2xl:col-span-1">
+                      <p className="flex items-center gap-2 text-sm font-semibold"><Trophy className="size-4 text-[#f2d99c]" aria-hidden="true" /> ราคาต่ำสุดที่จด</p>
+                      <p className="mt-2 break-words text-3xl font-bold tabular-nums">{baht.format(cheapest.perUnit)}<span className="text-sm font-medium">/{perLabel}</span></p>
+                      <p className="mt-1 break-words text-sm">{cheapest.quote.source_name}</p>
+                      <time dateTime={cheapest.quote.observed_on} className="mt-2 block text-xs text-emerald-100">จดเมื่อ {thaiDate.format(new Date(`${cheapest.quote.observed_on}T00:00:00Z`))}</time>
+                      {isStale(cheapest.quote) && (
+                        <p className="mt-1 text-xs font-semibold text-[#f2d99c]">ราคานี้จดไว้เกิน {STALE_DAYS} วัน ควรเช็กราคาใหม่</p>
+                      )}
                     </div>
-                    <div className="rounded-xl border border-slate-200 bg-white p-5">
-                      <p className="text-sm text-slate-600">ส่วนต่าง ถูกสุด vs แพงสุด</p>
-                      <p className="mt-1 text-3xl font-bold tabular-nums text-slate-900">
+                    <div className="lablarr-panel min-w-0 rounded-2xl p-4 sm:p-5">
+                      <p className="flex items-center gap-2 text-sm font-semibold text-emerald-950"><TrendingDown className="size-4 text-emerald-700" aria-hidden="true" /> ส่วนต่างราคาต่ำสุดกับสูงสุด</p>
+                      <p className="mt-2 break-words text-2xl font-bold tabular-nums text-emerald-950">
                         {latestBySource.length > 1 ? baht.format(priciest.perUnit - cheapest.perUnit) : "—"}
                         {latestBySource.length > 1 && <span className="text-base font-medium">/{perLabel}</span>}
                       </p>
@@ -495,14 +577,16 @@ export default function PriceComparePage() {
                           : "เพิ่มราคาจากแหล่งอื่นเพื่อเปรียบเทียบ"}
                       </p>
                     </div>
-                    <div className="rounded-xl border border-slate-200 bg-white p-5">
-                      <p className="text-sm text-slate-600">ราคาที่ร้านซื้อจริงล่าสุด</p>
-                      <p className="mt-1 text-3xl font-bold tabular-nums text-slate-900">
+                    <div className="lablarr-panel min-w-0 rounded-2xl p-4 sm:col-span-2 sm:p-5 2xl:col-span-1">
+                      <p className="flex items-center gap-2 text-sm font-semibold text-emerald-950"><PackageCheck className="size-4 text-emerald-700" aria-hidden="true" /> ราคาที่ร้านซื้อจริงล่าสุด</p>
+                      <p className="mt-2 break-words text-2xl font-bold tabular-nums text-emerald-950">
                         {actualPerUnit !== null ? <>{baht.format(actualPerUnit)}<span className="text-base font-medium">/{perLabel}</span></> : "—"}
                       </p>
                       <p className="text-sm text-slate-600">
                         {actualPerUnit === null
-                          ? linkedIngredient ? "ยังไม่เคยรับสินค้านี้เข้าคลัง" : "ผูกแฟ้มกับวัตถุดิบเพื่อดูค่านี้"
+                          ? linkedUnit && linkedUnit.dimension !== mainDimension
+                            ? "เลือกหน่วยเดียวกับวัตถุดิบในคลังเพื่อเทียบราคาที่ซื้อจริง"
+                            : linkedIngredient ? "ยังไม่มีราคาซื้อจากคลัง" : "ผูกแฟ้มกับวัตถุดิบเพื่อดูค่านี้"
                           : actualPerUnit > cheapest.perUnit
                             ? `แพงกว่าแหล่งที่ถูกที่สุด ${baht.format(actualPerUnit - cheapest.perUnit)}/${perLabel}`
                             : "ร้านซื้อได้ราคาดีที่สุดแล้ว"}
@@ -514,7 +598,7 @@ export default function PriceComparePage() {
                 {latestBySource.length > 0 && (
                   <FlexibleChart
                     title={`ราคาต่อ${perLabel} แยกตามแหล่ง (ราคาล่าสุด)`}
-                    description="แท่งสีเขียว = ถูกที่สุด"
+                    description="ราคาสุทธิ (หักส่วนลด รวมค่าส่ง) · แท่งสีเขียว = ถูกที่สุด"
                     data={latestBySource.map((r) => ({ label: r.quote.source_name, value: r.perUnit }))}
                     kinds={["bar"]}
                     measure="rate"
@@ -545,8 +629,8 @@ export default function PriceComparePage() {
                 )}
 
                 {/* Add quote */}
-                <form onSubmit={handleAddQuote} className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-                  <h3 className="text-lg font-semibold text-slate-900">จดราคาใหม่</h3>
+                <form id="new-price-quote" onSubmit={handleAddQuote} className="lablarr-panel scroll-mt-20 space-y-4 rounded-2xl p-4 sm:p-5">
+                  <h3 className="break-words text-lg font-bold text-emerald-950">จดราคาใหม่ · {selected.name}</h3>
                   <div className="grid gap-3 md:grid-cols-3">
                     <label className="text-sm font-medium text-slate-700">
                       ประเภทแหล่ง
@@ -570,10 +654,22 @@ export default function PriceComparePage() {
                         placeholder="เช่น อกไก่ CP แพ็ก 2 กก." maxLength={200} />
                     </label>
                     <label className="text-sm font-medium text-slate-700">
-                      ราคาที่จ่าย (บาท) *
+                      ราคาป้าย (บาท) *
                       <input className={`${input} mt-1`} type="number" inputMode="decimal" min="0.01" step="0.01"
                         value={price} onChange={(e) => setPrice(e.target.value)} required />
                     </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="text-sm font-medium text-slate-700">
+                        ส่วนลด (บาท)
+                        <input className={`${input} mt-1`} type="number" inputMode="decimal" min="0" step="0.01"
+                          value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0" disabled={!netCostReady} />
+                      </label>
+                      <label className="text-sm font-medium text-slate-700">
+                        ค่าส่ง (บาท)
+                        <input className={`${input} mt-1`} type="number" inputMode="decimal" min="0" step="0.01"
+                          value={shipping} onChange={(e) => setShipping(e.target.value)} placeholder="0" disabled={!netCostReady} />
+                      </label>
+                    </div>
                     <div className="grid grid-cols-2 gap-2">
                       <label className="text-sm font-medium text-slate-700">
                         ได้ปริมาณ *
@@ -598,9 +694,14 @@ export default function PriceComparePage() {
                     <label className="text-sm font-medium text-slate-700">
                       หมายเหตุ
                       <input className={`${input} mt-1`} value={note} onChange={(e) => setNote(e.target.value)}
-                        placeholder="เช่น ราคาโปร, ค่าส่ง 40" maxLength={500} />
+                        placeholder="เช่น ราคาโปรถึงสิ้นเดือน" maxLength={500} />
                     </label>
                   </div>
+                  <p className="text-xs text-slate-600">
+                    {netCostReady
+                      ? "ค่าส่งใส่เฉพาะส่วนของสินค้านี้ ถ้าสั่งหลายอย่างในบิลเดียวให้แบ่งตามสัดส่วน · ระบบเทียบด้วยราคาสุทธิ = ราคาป้าย − ส่วนลด + ค่าส่ง"
+                      : NET_COST_HINT}
+                  </p>
                   <div className="flex flex-wrap items-center gap-3">
                     <button type="submit" disabled={saving}
                       className="rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">
@@ -608,6 +709,7 @@ export default function PriceComparePage() {
                     </button>
                     {previewPerUnit && (
                       <p className="text-sm text-slate-700">
+                        {(Number(discount) > 0 || Number(shipping) > 0) && <>สุทธิ {baht.format(netPrice({ price: Number(price), discount_amount: Number(discount) || 0, shipping_amount: Number(shipping) || 0 }))} </>}
                         = <strong className="tabular-nums">{baht.format(previewPerUnit.value)}</strong> ต่อ{previewPerUnit.label}
                       </p>
                     )}
@@ -615,57 +717,76 @@ export default function PriceComparePage() {
                 </form>
 
                 {/* All quotes */}
-                <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <section className="lablarr-panel space-y-3 rounded-2xl p-4 sm:p-5">
                   <h3 className="text-lg font-semibold text-slate-900">ราคาทั้งหมดในแฟ้มนี้</h3>
                   {folderQuotes.length === 0 ? (
                     <p className="text-sm text-slate-600">ยังไม่มีราคา จดราคาแรกจากฟอร์มด้านบน</p>
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full min-w-[760px] text-sm">
-                        <thead className="bg-slate-50 text-slate-700">
-                          <tr>
+                    <div className="md:overflow-x-auto">
+                      <table aria-label="ราคาทั้งหมดในแฟ้มนี้" role="table" className="block w-full text-sm md:table md:min-w-[640px]">
+                        <thead role="rowgroup" className="sr-only bg-slate-50 text-slate-700 md:not-sr-only md:table-header-group">
+                          <tr role="row">
                             <th scope="col" className="px-3 py-2 text-left">วันที่</th>
                             <th scope="col" className="px-3 py-2 text-left">แหล่ง</th>
                             <th scope="col" className="px-3 py-2 text-left">สินค้า</th>
-                            <th scope="col" className="px-3 py-2 text-right">ราคา</th>
+                            <th scope="col" className="px-3 py-2 text-right">ราคาสุทธิ</th>
                             <th scope="col" className="px-3 py-2 text-right">ปริมาณ</th>
                             <th scope="col" className="px-3 py-2 text-right">ราคาต่อหน่วย</th>
                             <th scope="col" className="px-3 py-2"><span className="sr-only">จัดการ</span></th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100">
+                        <tbody role="rowgroup" className="block divide-y divide-[#e8eee4] md:table-row-group">
                           {folderQuotes.map((q) => {
                             const p = perUnit(q);
                             const isBest = cheapest?.quote.id === q.id;
                             const unit = unitByCode[q.unit_code];
                             return (
-                              <tr key={q.id} className={isBest ? "bg-emerald-50/60" : undefined}>
-                                <td className="px-3 py-2 whitespace-nowrap">{thaiDate.format(new Date(`${q.observed_on}T00:00:00Z`))}</td>
-                                <td className="px-3 py-2">
-                                  <span className="font-medium text-slate-900">{q.source_name}</span>
-                                  <span className="block text-xs text-slate-500">{SOURCE_LABEL[q.source_type]}</span>
+                              <tr key={q.id} role="row" className={`grid grid-cols-2 items-baseline gap-x-3 gap-y-2.5 px-2 py-3 md:table-row md:p-0 ${isBest ? "bg-emerald-50/70" : ""}`}>
+                                <td role="cell" className="order-2 text-right text-xs whitespace-nowrap text-slate-600 md:px-3 md:py-2 md:text-left md:text-sm">
+                                  <time dateTime={q.observed_on}>{thaiDate.format(new Date(`${q.observed_on}T00:00:00Z`))}</time>
+                                  {isStale(q) && <span className="block text-xs font-medium text-amber-800">เกิน {STALE_DAYS} วัน</span>}
                                 </td>
-                                <td className="px-3 py-2">
-                                  {q.product_name ?? "—"}
-                                  {q.note && <span className="block text-xs text-slate-500">{q.note}</span>}
+                                <td role="cell" className="order-1 min-w-0 break-words md:px-3 md:py-2">
+                                  <span className="font-semibold text-emerald-950">{q.source_name}</span>
+                                  <span className="block text-xs text-slate-600">{SOURCE_LABEL[q.source_type]}</span>
+                                </td>
+                                <td role="cell" className="order-3 col-span-2 min-w-0 break-words text-slate-700 empty:hidden md:px-3 md:py-2 md:empty:table-cell">
+                                  {q.product_name}
+                                  {q.note && <span className="block text-xs text-slate-600">{q.note}</span>}
                                   {q.url && (
-                                    <a href={q.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-blue-700 underline">
-                                      เปิดลิงก์ <ExternalLink className="h-3 w-3" />
+                                    <a href={q.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-8 items-center gap-1 text-xs font-medium text-emerald-800 underline underline-offset-2">
+                                      เปิดลิงก์สินค้า <ExternalLink className="size-3" aria-hidden="true" />
                                     </a>
                                   )}
                                 </td>
-                                <td className="px-3 py-2 text-right tabular-nums">{baht.format(Number(q.price))}</td>
-                                <td className="px-3 py-2 text-right tabular-nums">{number.format(Number(q.pack_qty))} {unit?.symbol ?? q.unit_code}</td>
-                                <td className="px-3 py-2 text-right tabular-nums font-semibold">
-                                  {p ? `${baht.format(p.value)}/${p.label}` : "—"}
-                                  {isBest && <span className="ml-1 rounded bg-emerald-600 px-1.5 py-0.5 text-xs font-medium text-white">ถูกสุด</span>}
+                                <td role="cell" className="order-4 tabular-nums md:px-3 md:py-2 md:text-right">
+                                  <span className="block text-xs text-slate-600 md:hidden">ราคาสุทธิ</span>
+                                  {baht.format(netPrice(q))}
+                                  {(Number(q.discount_amount ?? 0) > 0 || Number(q.shipping_amount ?? 0) > 0) && (
+                                    <span className="block text-xs text-slate-500">
+                                      ป้าย {baht.format(Number(q.price))}
+                                      {Number(q.discount_amount ?? 0) > 0 && ` − ลด ${baht.format(Number(q.discount_amount))}`}
+                                      {Number(q.shipping_amount ?? 0) > 0 && ` + ส่ง ${baht.format(Number(q.shipping_amount))}`}
+                                    </span>
+                                  )}
                                 </td>
-                                <td className="px-3 py-2 text-right">
+                                <td role="cell" className="order-5 text-right tabular-nums md:px-3 md:py-2">
+                                  <span className="block text-xs text-slate-600 md:hidden">ปริมาณ</span>
+                                  {number.format(Number(q.pack_qty))} {unit?.symbol ?? q.unit_code}
+                                </td>
+                                <td role="cell" className="order-6 min-w-0 md:px-3 md:py-2 md:text-right">
+                                  <span className="block text-xs text-slate-600 md:hidden">ราคาต่อหน่วย</span>
+                                  <span className="font-bold tabular-nums text-emerald-950">
+                                  {p ? `${baht.format(p.value)}/${p.label}` : "—"}
+                                  </span>
+                                  {isBest && <span className="ml-1 inline-block rounded-lg bg-emerald-800 px-1.5 py-0.5 text-xs font-medium text-white">ถูกสุด</span>}
+                                </td>
+                                <td role="cell" className="order-7 text-right md:px-3 md:py-2">
                                   {canManage && (
                                     <button type="button" onClick={() => handleDeleteQuote(q)} disabled={saving}
                                       aria-label={`ลบราคาจาก ${q.source_name}`}
-                                      className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700 disabled:opacity-50">
-                                      <Trash2 className="h-4 w-4" />
+                                      className="inline-grid size-11 place-items-center rounded-xl text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 md:size-9">
+                                      <Trash2 className="size-4" aria-hidden="true" />
                                     </button>
                                   )}
                                 </td>
