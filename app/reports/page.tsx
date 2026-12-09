@@ -247,7 +247,10 @@ export default function ReportsPage({ searchParams }: { searchParams: SearchPara
   return (
     <main className="min-h-screen lablarr-workspace p-4 md:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
-        <h1 className="text-2xl font-bold text-emerald-950">รายงาน</h1>
+        <header className="lablarr-page-header">
+          <h1 className="text-2xl font-bold text-emerald-950">รายงาน</h1>
+          <p className="mt-1 text-sm text-slate-600">ต้นทุนการผลิตจริงตามช่วงเวลา และกำไรขั้นต้นประมาณต่อที่ของแต่ละเมนู</p>
+        </header>
         <Suspense fallback={<p role="status" className="text-sm text-slate-600">กำลังโหลดรายงาน…</p>}>
           <ReportContent searchParams={searchParams} />
         </Suspense>

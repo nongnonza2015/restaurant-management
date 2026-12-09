@@ -333,7 +333,7 @@ export default function PurchaseOrdersPage() {
   return (
     <main className="min-h-screen lablarr-workspace p-4 sm:p-6">
       <div className="mx-auto max-w-7xl space-y-6">
-        <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <header className="lablarr-page-header flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <p className="text-sm text-slate-500">
               Purchasing

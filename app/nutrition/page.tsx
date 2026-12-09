@@ -253,7 +253,7 @@ export default function NutritionPage() {
   return (
     <main className="min-h-screen bg-[#F5F7FB] p-4 text-slate-800 sm:p-6">
       <div className="mx-auto max-w-6xl space-y-6">
-        <header>
+        <header className="lablarr-page-header">
           <h1 className="text-2xl font-bold text-emerald-950">ข้อมูลโภชนาการ</h1>
           <p className="mt-1 text-sm text-slate-500">
             กรอกค่าโภชนาการของวัตถุดิบ (ของดิบ ต่อ 100 กรัม หรือ 100 มล.) เช่น จากฉลากสินค้า หรือตาราง

@@ -414,7 +414,7 @@ export default function ProductionPage() {
   return (
     <main className="min-h-screen bg-[#F5F7FB] p-4 text-slate-800 sm:p-6">
       <div className="mx-auto max-w-5xl space-y-6">
-        <header>
+        <header className="lablarr-page-header">
           <h1 className="text-2xl font-bold text-emerald-950">บันทึกการผลิต</h1>
           <p className="mt-1 text-sm text-slate-500">
             เลือกเมนูและจำนวนที่ทำ ระบบจะตัดวัตถุดิบออกจากคลังตามสูตร (ล็อตที่ใกล้หมดอายุก่อน)

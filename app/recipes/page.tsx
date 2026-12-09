@@ -160,7 +160,7 @@ export default function RecipesPage() {
   return (
     <main className="min-h-screen lablarr-workspace p-4 md:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
-        <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <header className="lablarr-page-header flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <h1 className="text-2xl font-bold text-emerald-950">
               สูตรอาหาร (Recipes)

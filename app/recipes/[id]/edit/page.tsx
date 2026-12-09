@@ -328,7 +328,7 @@ function EditRecipeContent() {
   return (
     <main className="min-h-screen lablarr-workspace p-4 sm:p-6">
       <div className="mx-auto max-w-5xl space-y-6">
-        <div>
+        <div className="lablarr-page-header">
           <Link href={`/recipes/${recipeId}`} className="text-sm text-emerald-700 hover:underline">
             ← กลับหน้ารายละเอียดสูตร
           </Link>

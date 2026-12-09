@@ -399,13 +399,13 @@ export default function NewPurchaseOrderPage() {
   return (
     <main className="lablarr-workspace min-h-screen p-4 md:p-6">
       <div className="mx-auto max-w-6xl space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="lablarr-page-header flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">
+          <h1 className="text-2xl font-bold text-emerald-950">
             สร้างใบสั่งซื้อ
           </h1>
           <p className="mt-1 text-sm text-gray-500">
-            Purchase Order · บันทึกเป็น Draft
+            บันทึกเป็นฉบับร่างก่อน แล้วค่อยส่งให้ผู้ขาย
           </p>
         </div>
 

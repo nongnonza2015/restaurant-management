@@ -358,7 +358,7 @@ export default function UnitConversionsPage() {
       <div className="mx-auto max-w-5xl space-y-6">
 
         {/* HEADER */}
-        <header>
+        <header className="lablarr-page-header">
           <p className="text-sm text-slate-500">
             Inventory / Unit Conversion
           </p>

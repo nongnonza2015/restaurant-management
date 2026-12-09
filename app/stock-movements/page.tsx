@@ -626,7 +626,7 @@ export default function StockMovementsPage() {
       <div className="mx-auto max-w-7xl space-y-6">
 
         {/* HEADER */}
-        <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <header className="lablarr-page-header flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <p className="text-xs font-medium tracking-wide text-slate-500">
               ลับแล · คลังสินค้า

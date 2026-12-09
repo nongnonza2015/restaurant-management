@@ -403,7 +403,7 @@ export default function SuppliersPage() {
       <div className="mx-auto max-w-6xl space-y-6">
 
         {/* HEADER */}
-        <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <header className="lablarr-page-header flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <p className="text-xs font-medium tracking-wide text-slate-500">
               ลับแล · จัดซื้อ
