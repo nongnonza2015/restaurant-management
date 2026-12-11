@@ -174,6 +174,24 @@ results AS (
     FROM public_functions f
     WHERE f.proname = 'reconcile_payout'
       AND (f.prosrc NOT LIKE '%v_day_ids%' OR f.prosrc NOT LIKE '%v_amount_cents%')
+
+    UNION ALL
+    SELECT 54, 'ราคาโปรตามช่วงวันที่ยังติดตั้งไม่ครบ',
+           CASE WHEN count(*) = 0 THEN 'OK' ELSE 'FAIL' END,
+           COALESCE(string_agg(w.name, ', ' ORDER BY w.name), '-'),
+           'รัน 202612110001_menu_price_promotions.sql'
+    FROM (VALUES
+        ('ตาราง menu_price_promotions', to_regclass('public.menu_price_promotions') IS NOT NULL),
+        ('ตัวกันช่วงวันที่ซ้อน menu_price_promotions_no_overlap', EXISTS (
+            SELECT 1 FROM pg_constraint k
+            WHERE k.conrelid = to_regclass('public.menu_price_promotions')
+              AND k.conname = 'menu_price_promotions_no_overlap' AND k.contype = 'x')),
+        ('สิทธิ์ menu_price_promotions_managers', EXISTS (
+            SELECT 1 FROM pg_policies p
+            WHERE p.schemaname = 'public' AND p.tablename = 'menu_price_promotions'
+              AND p.policyname = 'menu_price_promotions_managers'))
+    ) AS w(name, present)
+    WHERE NOT w.present
 )
 SELECT no, check_name, status, detail, fix
 FROM results

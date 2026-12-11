@@ -463,9 +463,22 @@ check("the security audit script runs and ends with a summary row", !!byNo[99], 
 const failing = auditRows.filter((r) => r.status === "FAIL" && r.no !== 99);
 check("a database with every migration applied has no FAIL row", failing.length === 0,
   JSON.stringify(failing.map((r) => [r.no, r.detail])));
-const migrationChecks = [50, 51, 52, 53].map((n) => byNo[n]);
-check("every migration check passes (functions, triggers, sales and payout versions)",
+const migrationChecks = [50, 51, 52, 53, 54].map((n) => byNo[n]);
+check("every migration check passes (functions, triggers, sales, payout and promotion versions)",
   migrationChecks.every((row) => row?.status === "OK"), JSON.stringify(migrationChecks));
+
+await db.exec("BEGIN");
+await db.exec("ALTER TABLE public.menu_price_promotions DROP CONSTRAINT menu_price_promotions_no_overlap");
+const looseOverlapCheck = (await db.query(auditSql)).rows.find((row) => row.no === 54);
+await db.exec("DROP TABLE public.menu_price_promotions");
+const missingPromoCheck = (await db.query(auditSql)).rows.find((row) => row.no === 54);
+await db.exec("ROLLBACK");
+check("the audit flags a promotion table without its overlap guard",
+  looseOverlapCheck?.status === "FAIL" && /no_overlap/.test(looseOverlapCheck.detail)
+    && !/ตาราง menu_price_promotions/.test(looseOverlapCheck.detail), JSON.stringify(looseOverlapCheck));
+check("the audit flags a database without promotional prices (202612110001)",
+  missingPromoCheck?.status === "FAIL" && /ตาราง menu_price_promotions/.test(missingPromoCheck.detail)
+    && /202612110001/.test(missingPromoCheck.fix), JSON.stringify(missingPromoCheck));
 
 await db.exec("BEGIN");
 await db.exec(previousReconcile);

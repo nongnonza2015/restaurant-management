@@ -15,6 +15,8 @@ Stack: Next.js 16.5 (App Router + Cache Components) · React 19 · Supabase (`@s
 - ปรับการกระทบยอดให้ล็อกวันขายร่วมกัน กระจายยอดให้รวมตรงถึงสตางค์ และแสดงยอดจริงในหน้าขายหลังจับคู่ แผนเตรียมของใช้เฉพาะล็อตที่ยังใช้ได้วันพรุ่งนี้
 - งานสำรองรายคืนเก็บสิทธิ์ฐานข้อมูลสำหรับการกู้คืน ส่วน JSON ในหน้า `/backup` เพิ่มรายละเอียดสต็อก การเบิก และวัตถุดิบที่ใช้ผลิต
 - หน้า `/finance` ส่งออก Excel หกชีตตามช่วงวันที่ในรายงาน สร้างไฟล์ในเบราว์เซอร์และแชร์ได้เมื่ออุปกรณ์รองรับ File Share API
+- **ตรวจซ้ำหลังเครื่องปิดกลางงาน (11 ธ.ค. เย็น):** ราคาโปรตามช่วงวันและส่งออก Excel อยู่ใน commit `abcea51` ครบ และ push ขึ้น `origin/main` แล้ว ไม่มีไฟล์ค้างหรือ TODO ในโค้ดสองส่วนนี้ · ตั้งเครื่องใหม่ด้วย Node 26.15 / npm 11.21 แล้วรัน `npm test` (unit 34 + SQL 98 ผ่าน ไม่มี FAIL หลังเพิ่มข้อ 54 ด้านล่าง), `npm run lint` (0 เตือน), `npm run build` (ผ่าน), `npm run typecheck` (ผ่าน) · ยังไม่ได้ยืนยันบน Supabase จริง (ดูหัวข้อ 8)
+- **แก้ช่องโหว่การตรวจ (11 ธ.ค. เย็น):** `scripts/audit-security.sql` เดิมไม่มีข้อไหนบอกได้ว่าฐานจริงติดตั้ง `202612110001` แล้วหรือยัง จึงเพิ่ม **ข้อ 54** ตรวจตาราง `menu_price_promotions` ตัวกันช่วงวันซ้อน (`menu_price_promotions_no_overlap`) และ policy ของผู้จัดการ พร้อมเทสต์ใน `scripts/test-migrations.mjs` ว่าข้อ 54 เป็น `FAIL` เมื่อไม่มีตารางหรือไม่มีตัวกันช่วงวันซ้อน · ทบทวนโค้ดราคาโปร (`promotion-prices.tsx`, `lib/menu-price-promotions.ts`, `/sales`, dashboard) และส่งออก Excel (`/finance`, `lib/xlsx*.ts`, `excel-download-button.tsx`) แล้วไม่พบบั๊กอื่น · ข้อสังเกตที่ยังไม่แก้: `components/csv-download-button.tsx` ไม่มีหน้าไหนใช้แล้วหลังเปลี่ยนเป็น Excel และปุ่ม "แชร์ไฟล์" สร้างไฟล์ก่อนเรียก `navigator.share` ถ้า Safari ปฏิเสธเพราะรอนานเกินไป ระบบจะดาวน์โหลดไฟล์แทน (ตั้งใจไว้ ต้องลองบน iPhone จริง)
 
 ### บันทึกก่อนหน้า (9 ธ.ค.)
 
@@ -549,7 +551,7 @@ Supabase แผนฟรี **ไม่มี backup อัตโนมัติ
 **อัปเดต 11 ธ.ค. 2569** ผลตรวจครั้งล่าสุดที่บันทึกไว้ด้านล่างยืนยันว่า 0010–0015 ติดตั้งแล้ว ฟีเจอร์หลังจากนั้นทดสอบในเครื่องด้วยฐานจำลองและยังรอยืนยันบน Supabase จริง
 
 1. ใน **Supabase Dashboard → SQL Editor** รันไฟล์ที่ยังขาดตามลำดับ [0016 ถอนสิทธิ์ anon](../supabase/migrations/202612090016_revoke_anon_unit_validation.sql) → [0017 จับคู่ยอดโอน](../supabase/migrations/202612090017_payout_reconciliation_consistency.sql) → [202612110001 ราคาโปรตามช่วงวันที่](../supabase/migrations/202612110001_menu_price_promotions.sql) การกระจายยอดแบบใหม่เริ่มใช้กับรอบที่จับคู่หลังติดตั้ง
-2. รัน `scripts/audit-security.sql` แล้วตรวจข้อ 31 และ 53 ให้ได้ `OK` จากนั้นลองตั้งโปรหนึ่งวันใน `/sales-channels` และเปิด `/sales` วันที่อยู่ในกับนอกช่วงเพื่อยืนยันราคาที่เติมและราคาของยอดที่บันทึกแล้ว
+2. รัน `scripts/audit-security.sql` แล้วตรวจข้อ 31, 53 และ 54 ให้ได้ `OK` (ข้อ 54 เพิ่ม 11 ธ.ค. ตรวจว่ามีตาราง `menu_price_promotions` ตัวกันช่วงวันซ้อน และสิทธิ์ของผู้จัดการ ถ้า `FAIL` ให้รัน `202612110001`) จากนั้นลองตั้งโปรหนึ่งวันใน `/sales-channels` และเปิด `/sales` วันที่อยู่ในกับนอกช่วงเพื่อยืนยันราคาที่เติมและราคาของยอดที่บันทึกแล้ว
 3. เปิด `/finance` ตามช่วงที่มียอดขาย ดาวน์โหลด Excel แล้วเทียบยอดและกำไรกับหน้าจอ ลองแชร์บนอุปกรณ์ที่รองรับ และตรวจรายงานกับใบโอนจริงอย่างน้อยหนึ่งรอบ
 4. หลังอัปเดต workflow ที่ GitHub ให้รัน **Actions → Database backup → Run workflow** เพื่อสร้างไฟล์สำรองที่มีสิทธิ์ฐานข้อมูล ใช้ `SUPABASE_DB_URL` (Session pooler) และ `BACKUP_PASSPHRASE` ตามหัวข้อ 5.5 แล้วซ้อมกู้ในโปรเจกต์ทดสอบ
 
@@ -564,5 +566,7 @@ Supabase แผนฟรี **ไม่มี backup อัตโนมัติ
 
 ### ข้อควรจำก่อนแก้โค้ด
 - อ่าน `AGENTS.md` (Next 16) · รัน `npm test && npm run lint && npm run build && npm run typecheck` ก่อน commit
+- บน Windows `npm ci` เคยบอกว่าสำเร็จแต่ติดตั้งแพ็กเกจไม่ครบ (ไม่มี `node_modules/.bin` หรือหา `@next/env` / `ms` ไม่เจอ) ถ้า lint หรือ build ขึ้น `Cannot find module` ให้ลบ `node_modules` แล้วรัน `npm ci` ใหม่ ตรวจว่าครบด้วย `node -e "const fs=require('fs'),l=require('./package-lock.json').packages;console.log(Object.keys(l).filter(k=>k&&!l[k].optional&&!fs.existsSync(k+'/package.json')).length)"` ต้องได้ `0`
+- มีผู้ช่วย AI มากกว่าหนึ่งตัว (Claude และ GPT) ทำงานใน repo นี้ ก่อนแก้ไฟล์ให้ดู `git status` และ `git log` ก่อนเสมอเพื่อไม่ให้ทับงานที่อีกฝ่ายยังไม่ commit
 - migration ใหม่เรียงชื่อถัดจากไฟล์ล่าสุด รันซ้ำได้ และมีกรณีทดสอบใน `scripts/test-migrations.mjs` เมื่อหน้าเว็บต้องใช้ตารางหรือฟังก์ชันใหม่ ให้แสดงชื่อไฟล์ที่ต้องติดตั้งหาก `isMissingFeature` ระบุว่ายังขาด
 - ยืนยันปลายทาง `origin` แล้วตรวจสถานะ push และผล CI ที่ GitHub หลังส่งงาน
