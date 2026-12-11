@@ -9,6 +9,7 @@ export const AUDIT_TABLES: Record<string, string> = {
   payout_batches: "ยอดโอนจากแอป",
   accounting_locks: "ปิดงวดบัญชี",
   organization_members: "สมาชิกและบทบาท",
+  menu_price_promotions: "ราคาโปรโมชันตามช่วงวันที่",
 };
 
 export const AUDIT_ACTIONS: Record<string, string> = { INSERT: "เพิ่ม", UPDATE: "แก้ไข", DELETE: "ลบ" };
@@ -20,6 +21,7 @@ const COLUMN_LABELS: Record<string, string> = {
   order_count: "ออเดอร์", has_missing_cost: "ต้นทุนไม่ครบ", closed_through: "ปิดงวดถึง", role: "บทบาท",
   user_id: "ผู้ใช้", expected_amount: "ยอดที่ระบบคาดไว้", received_on: "วันที่รับเงิน", period_start: "ช่วงเริ่ม",
   period_end: "ช่วงสิ้นสุด", day_count: "จำนวนวัน", payout_batch_id: "จับคู่ยอดโอน", min_stock_qty: "ขั้นต่ำ",
+  start_date: "วันเริ่มโปร", end_date: "วันสิ้นสุดโปร",
 };
 
 // Bookkeeping columns that say nothing a person cares about.

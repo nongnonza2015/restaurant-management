@@ -159,10 +159,11 @@ results AS (
     SELECT 52, 'trigger ป้องกันข้อมูลที่ยังไม่ได้ติดตั้ง',
            CASE WHEN count(*) = 0 THEN 'OK' ELSE 'FAIL' END,
            COALESCE(string_agg(w.name, ', ' ORDER BY w.name), '-'),
-           'รัน migration 0011, 0013, 0014 ตามลำดับ'
+           'รัน migration 0011, 0013, 0014 ตามลำดับ (menu_price_promotions_audit: รัน 202612110003)'
     FROM (VALUES
         ('ingredients_keep_base_unit'), ('daily_sales_summaries_payout_lock'),
-        ('daily_sales_summaries_period_lock'), ('expenses_period_lock'), ('daily_sales_summaries_audit')
+        ('daily_sales_summaries_period_lock'), ('expenses_period_lock'), ('daily_sales_summaries_audit'),
+        ('menu_price_promotions_audit')
     ) AS w(name)
     WHERE NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgname = w.name AND NOT t.tgisinternal)
 

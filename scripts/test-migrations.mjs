@@ -439,6 +439,20 @@ e = await fails(() => promoPrice("2026-09-12"));
 check("anon cannot read promotional prices", e?.code === "42501", e?.message);
 await db.exec("RESET ROLE; RESET app.organization_id; SET app.role = 'owner'");
 
+console.log("== audit log for promotional prices (202612110003)");
+await db.exec(read("202612110003_audit_menu_price_promotions.sql"));
+await db.exec(read("202612110003_audit_menu_price_promotions.sql"));
+await db.exec("DELETE FROM public.audit_log");
+const auditedPromo = (await db.query(
+  `INSERT INTO public.menu_price_promotions (organization_id, recipe_id, channel, start_date, end_date, price)
+   VALUES ($1, $2, 'grab', '2025-01-05', '2025-01-06', 55) RETURNING id`, [org, menu])).rows[0].id;
+await db.query("UPDATE public.menu_price_promotions SET price = 50 WHERE id = $1", [auditedPromo]);
+await db.query("DELETE FROM public.menu_price_promotions WHERE id = $1", [auditedPromo]);
+const promoAudit = (await db.query(
+  "SELECT action FROM public.audit_log WHERE table_name = 'menu_price_promotions' ORDER BY id")).rows.map((row) => row.action);
+check("adding, changing and deleting a promotional price is written to the audit log",
+  JSON.stringify(promoAudit) === JSON.stringify(["INSERT", "UPDATE", "DELETE"]), JSON.stringify(promoAudit));
+
 console.log("== bulk prices in price-compare folders (202612110002)");
 // Stand-in for price_quotes as 202612090001 + 0004 leave it: column grants, members add, buyers edit.
 await db.exec(`
