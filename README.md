@@ -30,7 +30,7 @@ npm run dev                  # http://localhost:3000
 | `npm run dev` / `build` / `start` | รัน พัฒนา / สร้าง production / เปิด production |
 | `npm run lint` | ESLint — ต้องไม่มีเตือน (`react-hooks/set-state-in-effect` ตั้งเป็น error ดูเหตุผลใน `eslint.config.mjs`) |
 | `npm run typecheck` | TypeScript — รันหลัง `npm run build` ครั้งแรก เพราะไฟล์ชนิดของเส้นทางถูกสร้างตอน build |
-| `npm test` | `npm run test:unit` ทดสอบฟังก์ชันช่วย (`lib/*.test.mts`, 23 ข้อ) แล้ว `npm run test:sql` ทดสอบ migration ด้านเงิน สิทธิ์ ประวัติการแก้ไข และสคริปต์ตรวจความปลอดภัยใน Postgres จำลอง (`scripts/test-migrations.mjs`, 76 ข้อ) |
+| `npm test` | `npm run test:unit` ทดสอบฟังก์ชันช่วย (`lib/*.test.mts`) แล้ว `npm run test:sql` ทดสอบ migration ด้านเงิน สิทธิ์ ประวัติการแก้ไข และสคริปต์ตรวจความปลอดภัยใน Postgres จำลอง (`scripts/test-migrations.mjs`) |
 
 GitHub Actions (`.github/workflows/ci.yml`) รันทั้งหมดนี้ทุก push · `backup.yml` สำรองฐานข้อมูลทุกคืน · `db-audit.yml` ตรวจ RLS/สิทธิ์/การติดตั้ง migration ของฐานจริงทุกวันจันทร์ (อ่านอย่างเดียว) — ทั้งสองงานต้องมี secret `SUPABASE_DB_URL`
 

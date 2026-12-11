@@ -101,12 +101,12 @@ export async function readPrepPlan(
       }
     });
 
-    // Usable stock (not expired), to show what must be bought.
+    // Match production's inclusive expiry cutoff for the day being planned.
     const stock = new Map<string, number>();
     if (need.size > 0) {
       const lots = await readAll<{ id: string; ingredient_id: string; remaining_qty_base: number }>((a, b) => supabase.from("inventory_lots")
         .select("id, ingredient_id, remaining_qty_base", { count: "exact" }).eq("organization_id", organizationId)
-        .gt("remaining_qty_base", 0).gte("expiry_date", today).in("ingredient_id", [...need.keys()])
+        .gt("remaining_qty_base", 0).gte("expiry_date", tomorrow).in("ingredient_id", [...need.keys()])
         .order("id").range(a, b));
       for (const lot of lots) stock.set(lot.ingredient_id, (stock.get(lot.ingredient_id) ?? 0) + num(lot.remaining_qty_base));
     }

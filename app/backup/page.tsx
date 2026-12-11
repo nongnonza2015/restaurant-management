@@ -7,8 +7,8 @@ import { createClient } from "@/lib/supabase/client";
 import { readAll } from "@/lib/read-all";
 import { SHOP_NAME_EN } from "@/lib/brand";
 
-// Every table that holds this shop's own data. Order: master data first, then history.
-const TABLES: { name: string; label: string; order?: string[] }[] = [
+// Shop data available for selective recovery, in roughly dependency order.
+const TABLES: { name: string; label: string; order?: string[]; ownerOnly?: boolean }[] = [
   { name: "ingredient_categories", label: "หมวดวัตถุดิบ" },
   { name: "ingredients", label: "วัตถุดิบ" },
   { name: "ingredient_unit_conversions", label: "การแปลงหน่วย" },
@@ -23,13 +23,17 @@ const TABLES: { name: string; label: string; order?: string[] }[] = [
   { name: "stock_receipts", label: "ใบรับสินค้า" },
   { name: "stock_receipt_items", label: "รายการรับสินค้า" },
   { name: "inventory_lots", label: "ล็อตในคลัง" },
+  { name: "inventory_balances", label: "ยอดคงเหลือแยกตามคลัง", order: ["warehouse_id", "ingredient_id"] },
+  { name: "stock_issue_requests", label: "คำขอเบิกสต็อก" },
   { name: "stock_movements", label: "ความเคลื่อนไหวสต็อก" },
   { name: "stock_count_requests", label: "การนับสต็อก", order: ["request_id", "lot_id"] },
   { name: "production_batches", label: "การผลิต" },
+  { name: "production_batch_items", label: "วัตถุดิบที่ใช้ผลิต" },
   { name: "price_compare_folders", label: "แฟ้มเปรียบเทียบราคา" },
   { name: "price_quotes", label: "ราคาที่จด" },
   { name: "sales_channel_settings", label: "GP ของแอป", order: ["channel"] },
   { name: "channel_menu_prices", label: "ราคาเมนูในแอป", order: ["channel", "recipe_id"] },
+  { name: "menu_price_promotions", label: "ราคาโปรโมชันตามช่วงวันที่" },
   { name: "daily_sales_summaries", label: "ยอดขายรายวัน" },
   { name: "daily_sales_items", label: "เมนูที่ขายรายวัน", order: ["summary_id", "recipe_id"] },
   { name: "expenses", label: "รายจ่าย" },
@@ -37,7 +41,7 @@ const TABLES: { name: string; label: string; order?: string[] }[] = [
   { name: "channel_ratings", label: "คะแนนรีวิวแอป" },
   { name: "payout_batches", label: "ยอดโอนจากแอป" },
   { name: "accounting_locks", label: "การปิดงวดบัญชี", order: ["organization_id"] },
-  { name: "audit_log", label: "ประวัติการแก้ไข (เจ้าของร้านเท่านั้น)" },
+  { name: "audit_log", label: "ประวัติการแก้ไข (เจ้าของร้านเท่านั้น)", ownerOnly: true },
 ];
 
 type Result = { name: string; label: string; rows: number; error?: string };
@@ -51,7 +55,7 @@ export default function BackupPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
   const [organizationId, setOrganizationId] = useState("");
-  const [allowed, setAllowed] = useState<boolean | null>(null);
+  const [allowedRole, setAllowedRole] = useState<"owner" | "manager" | false | null>(null);
   const [working, setWorking] = useState(false);
   const [progress, setProgress] = useState("");
   const [results, setResults] = useState<Result[]>([]);
@@ -66,22 +70,29 @@ export default function BackupPage() {
       const { data: member } = await supabase.from("organization_members")
         .select("organization_id, role").eq("user_id", user.id).limit(1).maybeSingle();
       if (cancelled) return;
-      const ok = member?.role === "owner" || member?.role === "manager";
-      setAllowed(ok);
-      if (ok) setOrganizationId(member!.organization_id as string);
+      if (member?.role === "owner" || member?.role === "manager") {
+        setAllowedRole(member.role);
+        setOrganizationId(member.organization_id as string);
+      } else {
+        setAllowedRole(false);
+      }
     })();
     return () => { cancelled = true; };
   }, [supabase, router]);
 
   async function handleDownload() {
-    if (!organizationId || working) return;
+    if (!organizationId || !allowedRole || working) return;
     setWorking(true); setError(""); setResults([]);
     const data: Record<string, unknown[]> = {};
     const done: Result[] = [];
     for (const table of TABLES) {
+      if (table.ownerOnly && allowedRole !== "owner") {
+        done.push({ ...table, rows: 0, error: "ต้องใช้บัญชีเจ้าของร้าน" });
+        continue;
+      }
       setProgress(`กำลังอ่าน ${table.label}…`);
       try {
-        // Stable ordering so paging never skips or repeats rows.
+        // Page in unique key order within the organization.
         const rows = await readAll<Record<string, unknown>>((from, to) => {
           let query = supabase.from(table.name)
             .select("*", { count: "exact" }).eq("organization_id", organizationId);
@@ -95,6 +106,12 @@ export default function BackupPage() {
         done.push({ ...table, rows: 0, error: e instanceof Error ? e.message : String(e) });
       }
     }
+    if (done.every((r) => r.error)) {
+      setError("อ่านข้อมูลไม่ได้เลย กรุณาลองใหม่หรือเข้าสู่ระบบอีกครั้ง");
+      setProgress("");
+      setWorking(false);
+      return;
+    }
     const stamp = bangkokStamp.format(new Date()).replace(" ", "_").replace(":", "");
     const file = {
       format: "lablarr-backup",
@@ -102,6 +119,7 @@ export default function BackupPage() {
       created_at: new Date().toISOString(),
       organization_id: organizationId,
       tables: data,
+      unavailable_tables: done.filter((r) => r.error).map((r) => r.name),
     };
     const blob = new Blob([JSON.stringify(file)], { type: "application/json" });
     const link = document.createElement("a");
@@ -112,7 +130,6 @@ export default function BackupPage() {
     setResults(done);
     setProgress("");
     setWorking(false);
-    if (done.every((r) => r.error)) setError("อ่านข้อมูลไม่ได้เลย กรุณาลองใหม่หรือเข้าสู่ระบบอีกครั้ง");
   }
 
   const totalRows = results.reduce((sum, r) => sum + r.rows, 0);
@@ -129,23 +146,23 @@ export default function BackupPage() {
             <div>
               <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">สำรองข้อมูล</h1>
               <p className="mt-2 max-w-lg text-sm leading-relaxed text-emerald-50">
-                ดาวน์โหลดข้อมูลทั้งหมดของร้านเก็บไว้ในเครื่อง เผื่อระบบมีปัญหาหรือข้อมูลถูกลบผิด
+                ดาวน์โหลดข้อมูลของร้านตามสิทธิ์ที่อ่านได้ เพื่อใช้กู้ข้อมูลบางรายการหากลบผิด
               </p>
             </div>
           </div>
         </header>
 
-        {allowed === false ? (
+        {allowedRole === false ? (
           <p className="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">หน้านี้เปิดให้เจ้าของร้านและผู้จัดการ</p>
-        ) : allowed === null ? (
+        ) : allowedRole === null ? (
           <p role="status" className="text-sm text-slate-600">กำลังโหลด…</p>
         ) : (
           <>
             <section className="lablarr-panel space-y-4 rounded-2xl p-5">
               <h2 className="text-lg font-bold text-emerald-950">ดาวน์โหลดไฟล์สำรองตอนนี้</h2>
               <p className="text-sm leading-relaxed text-slate-700">
-                ได้ไฟล์ <code>.json</code> หนึ่งไฟล์ ที่มีวัตถุดิบ สูตร สต็อก ใบสั่งซื้อ ยอดขาย รายจ่าย และแฟ้มราคาทั้งหมด
-                แนะนำให้กดสัปดาห์ละครั้ง แล้วเก็บไว้ใน Google Drive หรือแฟลชไดรฟ์
+                ไฟล์ <code>.json</code> รวมวัตถุดิบ สูตร ยอดคงเหลือ ประวัติการเบิกและการผลิต ใบสั่งซื้อ ยอดขาย รายจ่าย และแฟ้มราคา
+                หากต้องกู้ทั้งระบบ ให้ใช้ไฟล์สำรองฐานข้อมูลจากงานสำรองอัตโนมัติ
               </p>
               <div className="flex flex-wrap items-center gap-3">
                 <button type="button" onClick={handleDownload} disabled={working || !organizationId}
@@ -157,8 +174,8 @@ export default function BackupPage() {
               {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
               {results.length > 0 && !error && (
                 <div className="space-y-2">
-                  <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">
-                    ดาวน์โหลดแล้ว รวม {number.format(totalRows)} รายการ จาก {results.length - failed.length} ตาราง
+                  <p role="status" className={`rounded-lg p-3 text-sm ${failed.length ? "bg-amber-50 text-amber-900" : "bg-emerald-50 text-emerald-900"}`}>
+                    {failed.length ? "ดาวน์โหลดข้อมูลบางส่วนแล้ว" : "ดาวน์โหลดแล้ว"} รวม {number.format(totalRows)} รายการ จาก {results.length - failed.length} ตาราง
                   </p>
                   {failed.length > 0 && (
                     <p className="text-xs text-amber-800">
@@ -192,7 +209,7 @@ export default function BackupPage() {
               </ul>
               <p className="rounded-lg bg-[#f7f8f0] p-3 text-xs text-slate-600">
                 ถ้าต้องการกู้ข้อมูลกลับ ให้ส่งไฟล์สำรองให้ผู้ดูแลระบบ ห้ามแก้ไฟล์เอง
-                เพราะไฟล์นี้มีข้อมูลทั้งร้าน ควรเก็บไว้ในที่ที่คนนอกเปิดไม่ได้
+                ไฟล์นี้มีข้อมูลของร้าน ควรเก็บไว้ในที่ที่คนนอกเปิดไม่ได้
               </p>
             </section>
           </>

@@ -5,6 +5,7 @@
 // The real base tables (organizations, ingredients, ...) are not in this repo, so the
 // handful this test touches are stubbed below. The migrations under test are the real files.
 import { PGlite } from "@electric-sql/pglite";
+import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (f) => readFileSync(resolve(root, "supabase/migrations", f), "utf8");
 
-const db = new PGlite();
+const db = new PGlite({ extensions: { btree_gist } });
 let failures = 0;
 const check = (name, ok, extra = "") => {
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${!ok && extra ? "  -> " + extra : ""}`);
@@ -31,7 +32,9 @@ await db.exec(`
     AS $$ SELECT nullif(current_setting('app.uid', true), '')::uuid $$;
   CREATE SCHEMA private;
   CREATE FUNCTION private.has_org_role(o uuid, roles text[]) RETURNS boolean LANGUAGE sql STABLE
-    AS $$ SELECT current_setting('app.role', true) = ANY(roles) $$;
+    AS $$ SELECT current_setting('app.role', true) = ANY(roles)
+      AND (NULLIF(current_setting('app.organization_id', true), '') IS NULL
+        OR o = NULLIF(current_setting('app.organization_id', true), '')::uuid) $$;
   CREATE TABLE public.menu_recipes (
     organization_id uuid NOT NULL, id uuid NOT NULL, name text NOT NULL, is_active boolean NOT NULL DEFAULT true,
     PRIMARY KEY (organization_id, id));
@@ -299,6 +302,143 @@ e = await fails(() => db.query(`SELECT * FROM public.get_sales_quantities($1, '2
 check("a range longer than 92 days is refused", !!e && /Invalid date range/.test(e.message), e?.message);
 await db.exec(`DELETE FROM public.daily_sales_summaries WHERE sale_date = '2026-11-25'`);
 
+console.log("== 0017: consistent payout allocation");
+const previousReconcile = (await db.query(`SELECT pg_get_functiondef(
+  'public.reconcile_payout(uuid,text,date,date,date,numeric,text)'::regprocedure) AS definition`)).rows[0].definition;
+await db.exec(read("202612090017_payout_reconciliation_consistency.sql"));
+await db.exec(read("202612090017_payout_reconciliation_consistency.sql"));
+check("0017 runs twice without error", true);
+
+await settings([{ channel: "lineman", gp_percent: 30 }]);
+for (const d of ["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"]) {
+  await save("lineman", d, null);
+}
+r = (await reconcile("lineman", "2026-10-01", "2026-10-04", "2026-10-05", 0.02)).rows[0].r;
+rows = await days("lineman", "2026-10-01", "2026-10-04");
+check("two cents over four equal days stays nonnegative and totals two cents",
+  rows.map((x) => Number(x.n)).join() === "0.01,0.01,0,0", JSON.stringify(rows));
+check("batch metadata matches the four linked sales days",
+  r.days === 4 && near(r.expected_amount, 280) && rows.every((x) => x.b === r.batch_id), JSON.stringify([r, rows]));
+
+await save("lineman", "2026-10-06", null, 1, 70);
+await save("lineman", "2026-10-07", null, 2, 140);
+r = (await reconcile("lineman", "2026-10-06", "2026-10-07", "2026-10-08", 0.025)).rows[0].r;
+rows = await days("lineman", "2026-10-06", "2026-10-07");
+check("zero estimates split the rounded transfer evenly, with the extra cent on the first date",
+  near(r.amount, 0.03) && near(r.expected_amount, 0) && rows.map((x) => Number(x.n)).join() === "0.02,0.01",
+  JSON.stringify([r, rows]));
+
+await save("lineman", "2026-10-09", null);
+await save("lineman", "2026-10-10", null, 1, 100);
+r = (await reconcile("lineman", "2026-10-09", "2026-10-10", "2026-10-11", 13.01)).rows[0].r;
+rows = await days("lineman", "2026-10-09", "2026-10-10");
+check("signed estimates keep their weights when the total estimate is positive",
+  near(r.expected_amount, 40) && rows.map((x) => Number(x.n)).join() === "22.77,-9.76", JSON.stringify([r, rows]));
+
+// PGlite has one database connection. Insert a day between the batch insert and allocation
+// from a test-only trigger to exercise the invariant that both use the same sales set.
+await save("lineman", "2026-10-12", null);
+await db.exec(`
+  CREATE FUNCTION public.add_sale_after_batch_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+  BEGIN
+    INSERT INTO public.daily_sales_summaries (organization_id, channel, sale_date, net_received, created_by)
+    VALUES (NEW.organization_id, NEW.channel, NEW.period_end, 140, NEW.created_by);
+    RETURN NEW;
+  END;
+  $$;
+  CREATE TRIGGER fixture_add_sale AFTER INSERT ON public.payout_batches
+    FOR EACH ROW EXECUTE FUNCTION public.add_sale_after_batch_insert();
+`);
+r = (await reconcile("lineman", "2026-10-12", "2026-10-13", "2026-10-15", 100)).rows[0].r;
+await db.exec(`
+  DROP TRIGGER fixture_add_sale ON public.payout_batches;
+  DROP FUNCTION public.add_sale_after_batch_insert();
+`);
+rows = await days("lineman", "2026-10-12", "2026-10-13");
+check("a sale added after selecting the candidate days remains available for a later transfer",
+  r.days === 1 && near(r.expected_amount, 70) && near(rows[0].n, 100) && rows[0].b === r.batch_id
+    && near(rows[1].n, 140) && rows[1].b === null, JSON.stringify([r, rows]));
+
+console.log("== dated menu promotion prices");
+await db.exec(read("202612110001_menu_price_promotions.sql"));
+await db.exec(read("202612110001_menu_price_promotions.sql"));
+check("menu price promotion migration runs twice without error", true);
+
+const otherOrg = "66666666-6666-4666-8666-666666666666";
+const otherMenu = "77777777-7777-4777-8777-777777777777";
+await db.query("INSERT INTO public.menu_recipes (organization_id, id, name) VALUES ($1, $2, 'Other shop menu')",
+  [otherOrg, otherMenu]);
+await save("lineman", "2026-09-12", null);
+await db.exec(`SET ROLE authenticated; SET app.organization_id = '${org}'`);
+
+const addPromo = (from, to, price, channel = "lineman", orgId = org, recipe = menu) => db.query(
+  `INSERT INTO public.menu_price_promotions (organization_id, recipe_id, channel, start_date, end_date, price)
+    VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+  [orgId, recipe, channel, from, to, price],
+);
+const promoPrice = async (date, channel = "lineman") => (await db.query(
+  `SELECT price FROM public.menu_price_promotions
+    WHERE organization_id = $1 AND recipe_id = $2 AND channel = $3 AND start_date <= $4 AND end_date >= $4`,
+  [org, menu, channel, date],
+)).rows[0]?.price;
+
+const promoId = (await addPromo("2026-09-12", "2026-09-14", 79.50)).rows[0].id;
+check("a promotional price applies on both endpoints and outside neither",
+  (await promoPrice("2026-09-11")) === undefined &&
+  near(await promoPrice("2026-09-12"), 79.50) &&
+  near(await promoPrice("2026-09-14"), 79.50) &&
+  (await promoPrice("2026-09-15")) === undefined);
+
+e = await fails(() => addPromo("2026-09-14", "2026-09-17", 50));
+check("a promotion sharing an endpoint on the same menu and channel is refused", e?.code === "23P01", e?.message);
+const adjacentId = (await addPromo("2026-09-15", "2026-09-16", 50)).rows[0].id;
+await addPromo("2026-09-14", "2026-09-14", 0, "walkin");
+check("adjacent periods and a same-day zero price in another channel work",
+  near(await promoPrice("2026-09-15"), 50) && near(await promoPrice("2026-09-14", "walkin"), 0));
+e = await fails(() => db.query(
+  "UPDATE public.menu_price_promotions SET start_date = '2026-09-14' WHERE id = $1", [adjacentId]));
+check("editing a promotion cannot create an overlap", e?.code === "23P01", e?.message);
+
+const invalid = await Promise.all([
+  fails(() => addPromo("2026-09-19", "2026-09-18", 10)),
+  fails(() => addPromo("2026-09-18", "infinity", 10)),
+  fails(() => addPromo("2026-09-18", "2026-09-19", -1)),
+  fails(() => addPromo("2026-09-18", "2026-09-19", 1000000)),
+  fails(() => addPromo("2026-09-18", "2026-09-19", 10, "invalid")),
+]);
+check("backwards or infinite periods, invalid channels, and out-of-range prices are refused",
+  invalid.every((error) => error?.code === "23514"), JSON.stringify(invalid.map((error) => error?.message)));
+e = await fails(() => addPromo("2026-09-18", "2026-09-19", 10, "lineman", org, otherMenu));
+check("a promotion cannot reference another shop's menu", e?.code === "23503", e?.message);
+e = await fails(() => addPromo("2026-09-18", "2026-09-19", 10, "lineman", otherOrg, otherMenu));
+check("an owner cannot insert a promotion for another shop", e?.code === "42501", e?.message);
+
+await db.exec("SET app.role = 'manager'");
+await db.query("UPDATE public.menu_price_promotions SET price = $1 WHERE id = $2", [75.25, promoId]);
+const savedPromoDay = (await db.query(
+  `SELECT i.unit_price FROM public.daily_sales_items i
+    JOIN public.daily_sales_summaries s ON s.organization_id = i.organization_id AND s.id = i.summary_id
+    WHERE s.organization_id = $1 AND s.channel = 'lineman' AND s.sale_date = '2026-09-12' AND i.recipe_id = $2`,
+  [org, menu],
+)).rows[0];
+check("a manager can change a promotional price without repricing an existing sale",
+  near(await promoPrice("2026-09-12"), 75.25) && near(savedPromoDay?.unit_price, 100));
+e = await fails(() => db.query("UPDATE public.menu_price_promotions SET organization_id = $1 WHERE id = $2", [otherOrg, promoId]));
+check("promo ownership columns cannot be changed by authenticated users", e?.code === "42501", e?.message);
+
+await db.exec(`SET app.organization_id = '${otherOrg}'`);
+check("a manager of another shop cannot read this shop's promotions",
+  (await promoPrice("2026-09-12")) === undefined);
+await db.exec(`SET app.organization_id = '${org}'; SET app.role = 'kitchen'`);
+e = await fails(() => addPromo("2026-09-18", "2026-09-19", 10));
+check("kitchen cannot see or create promotional prices",
+  e?.code === "42501" && (await promoPrice("2026-09-12")) === undefined, e?.message);
+
+await db.exec("SET ROLE anon");
+e = await fails(() => promoPrice("2026-09-12"));
+check("anon cannot read promotional prices", e?.code === "42501", e?.message);
+await db.exec("RESET ROLE; RESET app.organization_id; SET app.role = 'owner'");
+
 console.log("== scripts/audit-security.sql");
 await db.exec(`
   CREATE TABLE public.organization_members (organization_id uuid, user_id uuid, role text);
@@ -323,8 +463,15 @@ check("the security audit script runs and ends with a summary row", !!byNo[99], 
 const failing = auditRows.filter((r) => r.status === "FAIL" && r.no !== 99);
 check("a database with every migration applied has no FAIL row", failing.length === 0,
   JSON.stringify(failing.map((r) => [r.no, r.detail])));
-check("every migration check passes (functions, triggers, save_daily_sales version)",
-  [50, 51, 52].every((n) => byNo[n]?.status === "OK"), JSON.stringify([50, 51, 52].map((n) => byNo[n])));
+const migrationChecks = [50, 51, 52, 53].map((n) => byNo[n]);
+check("every migration check passes (functions, triggers, sales and payout versions)",
+  migrationChecks.every((row) => row?.status === "OK"), JSON.stringify(migrationChecks));
+
+await db.exec("BEGIN");
+await db.exec(previousReconcile);
+const oldPayoutCheck = (await db.query(auditSql)).rows.find((row) => row.no === 53);
+await db.exec("ROLLBACK");
+check("the audit flags an outdated payout reconciliation function", oldPayoutCheck?.status === "FAIL");
 
 // The audit must also catch real problems.
 await db.exec(`

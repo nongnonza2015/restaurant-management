@@ -165,6 +165,15 @@ results AS (
         ('daily_sales_summaries_period_lock'), ('expenses_period_lock'), ('daily_sales_summaries_audit')
     ) AS w(name)
     WHERE NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgname = w.name AND NOT t.tgisinternal)
+
+    UNION ALL
+    SELECT 53, 'reconcile_payout ยังเป็นเวอร์ชันเก่า',
+           CASE WHEN count(*) = 0 THEN 'OK' ELSE 'FAIL' END,
+           CASE WHEN count(*) = 0 THEN '-' ELSE 'ยังไม่ได้ติดตั้งการล็อกวันขายและวิธีกระจายเศษสตางค์' END,
+           'รัน 202612090017_payout_reconciliation_consistency.sql'
+    FROM public_functions f
+    WHERE f.proname = 'reconcile_payout'
+      AND (f.prosrc NOT LIKE '%v_day_ids%' OR f.prosrc NOT LIKE '%v_amount_cents%')
 )
 SELECT no, check_name, status, detail, fix
 FROM results

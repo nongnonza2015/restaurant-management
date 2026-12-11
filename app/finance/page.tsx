@@ -3,7 +3,9 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { FlexibleChart, type ChartDatum } from "@/components/charts/flexible-chart";
 import { CloseBooksForm } from "@/components/close-books-form";
-import { CsvDownloadButton } from "@/components/csv-download-button";
+import { ExcelDownloadButton } from "@/components/excel-download-button";
+import { SHOP_NAME, SHOP_NAME_EN } from "@/lib/brand";
+import type { SheetSpec } from "@/lib/xlsx";
 import {
   CHANNEL_LABELS,
   EXPENSE_LABELS,
@@ -269,28 +271,80 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
   };
   const totalColumn: Partial<Month> = { gross_sales: gross, shop_discount: discount, app_fees: fees, net_received: netReceived, food_cost: food, expenses };
 
-  const csvRows: (string | number | null)[][] = [
-    ["งบกำไรขาดทุน ร้านลับแล", `${from} ถึง ${to}`],
-    [],
-    ["รายการ", ...report.monthly.map((m) => m.period_start.slice(0, 7)), "รวม"],
-    ...plLines.map((line) => [
-      line.label,
-      ...report.monthly.map((m) => plValue(m, line.key).toFixed(2)),
-      plValue(totalColumn, line.key).toFixed(2),
-    ]),
-    [],
-    ["ช่องทางขาย", "ยอดขาย", "ค่า GP / ค่าธรรมเนียม"],
-    ...report.sales_by_channel.map((c) => [
-      CHANNEL_LABELS[c.label as SalesChannel] ?? c.label,
-      n(c.value),
-      n(report.fees_by_channel.find((f) => f.label === c.label)?.value),
-    ]),
-    [],
-    ["เมนู", "จำนวนจาน", "ยอดขาย", "ได้รับจริง", "ต้นทุนอาหาร", "กำไรขั้นต้น"],
-    ...report.menus.map((m) => [m.recipe_name, n(m.quantity), n(m.gross), n(m.net), n(m.food_cost), n(m.profit)]),
-    [],
-    ["หมวดค่าใช้จ่าย", "จำนวนเงิน"],
-    ...report.expenses_by_category.map((e) => [EXPENSE_LABELS[e.label as ExpenseCategory] ?? e.label, n(e.value)]),
+  // The same figures as the page, one table per sheet, for the accountant or a partner.
+  const showMonths = report.monthly.length > 1;
+  const money = (value: number) => ({ value, kind: "money" as const });
+  const excelSheets: SheetSpec[] = [
+    {
+      name: "สรุป",
+      columns: [{ header: "หัวข้อ" }, { header: "จำนวน / รายละเอียด" }],
+      rows: [
+        ["ร้าน", `${SHOP_NAME} (${SHOP_NAME_EN})`],
+        ["ตั้งแต่วันที่", { value: from, kind: "date" }],
+        ["ถึงวันที่", { value: to, kind: "date" }],
+        ["ยอดขาย (ราคาเมนู)", money(gross)],
+        ["ส่วนลดที่ร้านออก", money(discount)],
+        ["ค่า GP / ค่าธรรมเนียม", money(fees)],
+        { cells: ["ยอดรับหลังหักค่าธรรมเนียม", money(netReceived)], bold: true },
+        ["ต้นทุนอาหาร (ตามสูตร)", money(food)],
+        { cells: ["กำไรขั้นต้น", money(grossProfit)], bold: true },
+        ["ค่าใช้จ่ายร้าน", money(expenses)],
+        { cells: ["กำไรสุทธิ", money(netProfit)], bold: true },
+        ["จำนวนออเดอร์", { value: orders, kind: "integer" }],
+        ["จำนวนจาน", { value: n(t.items_sold), kind: "integer" }],
+        ["จำนวนวันที่มียอดขาย", { value: n(t.sales_days), kind: "integer" }],
+        ["ซื้อวัตถุดิบเข้าคลังในช่วงนี้", money(n(t.purchases))],
+        ["หมายเหตุ", "ยอดรับใช้ยอดโอนจริงจากแอปถ้ามี ไม่เช่นนั้นประมาณจาก GP · ต้นทุนอาหารคิดตามสูตร ณ วันที่ขาย"],
+        ...(t.has_missing_cost ? [["คำเตือน", "บางเมนูยังคิดต้นทุนไม่ครบ ต้นทุนอาหารจึงต่ำกว่าความจริง"]] : []),
+      ],
+    },
+    {
+      name: "งบกำไรขาดทุน",
+      columns: [
+        { header: "รายการ" },
+        ...(showMonths ? report.monthly.map((m) => ({ header: thaiMonth.format(new Date(`${m.period_start}T00:00:00Z`)), kind: "money" as const })) : []),
+        { header: "รวม", kind: "money" },
+      ],
+      rows: plLines.map((line) => ({
+        cells: [
+          `${line.sign ? `${line.sign} ` : ""}${line.label}`,
+          ...(showMonths ? report.monthly.map((m) => plValue(m, line.key)) : []),
+          plValue(totalColumn, line.key),
+        ],
+        bold: line.strong,
+      })),
+    },
+    {
+      name: "ยอดขายรายวัน",
+      columns: [{ header: "วันที่", kind: "date" }, { header: "ยอดขาย", kind: "money" }, { header: "ยอดรับหลังหักค่าธรรมเนียม", kind: "money" }],
+      rows: report.daily_sales.map((d) => [d.label, n(d.value), n(report.daily_net.find((x) => x.label === d.label)?.value)]),
+    },
+    {
+      name: "ช่องทางขาย",
+      columns: [{ header: "ช่องทาง" }, { header: "ยอดขาย", kind: "money" }, { header: "ค่า GP / ค่าธรรมเนียม", kind: "money" }],
+      rows: report.sales_by_channel.map((c) => [
+        CHANNEL_LABELS[c.label as SalesChannel] ?? c.label,
+        n(c.value),
+        n(report.fees_by_channel.find((f) => f.label === c.label)?.value),
+      ]),
+    },
+    {
+      name: "กำไรต่อเมนู",
+      columns: [
+        { header: "เมนู" }, { header: "จำนวนจาน", kind: "integer" }, { header: "ยอดขาย", kind: "money" },
+        { header: "ได้รับจริง", kind: "money" }, { header: "ต้นทุนอาหาร", kind: "money" },
+        { header: "กำไรขั้นต้น", kind: "money" }, { header: "กำไรต่อจาน", kind: "money" },
+      ],
+      rows: [...report.menus].sort((a, b) => n(b.profit) - n(a.profit)).map((m) => [
+        m.recipe_name, n(m.quantity), n(m.gross), n(m.net), n(m.food_cost), n(m.profit),
+        n(m.quantity) > 0 ? Math.round((n(m.profit) / n(m.quantity)) * 100) / 100 : null,
+      ]),
+    },
+    {
+      name: "ค่าใช้จ่ายตามหมวด",
+      columns: [{ header: "หมวด" }, { header: "จำนวนเงิน", kind: "money" }],
+      rows: report.expenses_by_category.map((e) => [EXPENSE_LABELS[e.label as ExpenseCategory] ?? e.label, n(e.value)]),
+    },
   ];
 
   const channelData = (rows: ChartDatum[]) =>
@@ -334,7 +388,11 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
                   : "ยังไม่มียอดขาย"}
               </p>
             </div>
-            <CsvDownloadButton filename={`lablarr-profit-loss-${from}-${to}.csv`} rows={csvRows} />
+            <ExcelDownloadButton
+              filename={`${SHOP_NAME_EN}-profit-loss-${from}-${to}.xlsx`}
+              sheets={excelSheets}
+              shareTitle={`บัญชีร้าน${SHOP_NAME} ${from} ถึง ${to}`}
+            />
           </section>
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">

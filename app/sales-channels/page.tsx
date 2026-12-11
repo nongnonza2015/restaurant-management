@@ -13,6 +13,7 @@ import {
   isAppChannel,
   WALK_IN_MIGRATION_HINT,
 } from "@/lib/finance";
+import { PromotionPrices } from "./promotion-prices";
 
 type Menu = { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null };
 
@@ -160,6 +161,11 @@ export default function SalesChannelsPage() {
             ใส่ % ที่แอปหัก และราคาที่ตั้งในแต่ละช่องทาง ระบบจะคำนวณว่าแต่ละจานได้เงินจริงและกำไรเท่าไร ·
             ขายหน้าร้านไม่มี GP แอป (เว้นว่างได้)
           </p>
+          {!loading && allowed && (
+            <a href="#promotion-prices" className="mt-3 inline-flex text-sm font-semibold text-white underline underline-offset-4">
+              ตั้งราคาโปรโมชัน
+            </a>
+          )}
         </header>
 
         {!allowed ? (
@@ -278,6 +284,9 @@ export default function SalesChannelsPage() {
               {saving ? "กำลังบันทึก…" : "บันทึกการตั้งค่า"}
             </button>
           </form>
+        )}
+        {!loading && allowed && organizationId && (
+          <PromotionPrices key={organizationId} organizationId={organizationId} menus={menus} supabase={supabase} />
         )}
       </div>
     </main>

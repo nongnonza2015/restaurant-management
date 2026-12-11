@@ -13,6 +13,7 @@ import { addDays } from "@/lib/format";
 import { createClient } from "@/lib/supabase/server";
 import { hasEnvVars } from "@/lib/utils";
 import { readAll } from "@/lib/read-all";
+import { readActivePricePromotions } from "@/lib/menu-price-promotions";
 import {
   APP_CHANNELS,
   CHANNEL_LABELS,
@@ -158,7 +159,7 @@ async function readMoney(supabase: Supabase, organizationId: string, role: Role)
     .select("id", { count: "exact", head: true }).eq("organization_id", organizationId);
   const prevMonthEnd = addDays(monthStart, -1);
   const prevMonthStart = `${prevMonthEnd.slice(0, 7)}-01`;
-  const [thisMonth, lastMonth, yearToDate, recent, settings, prices, menus, lotCount, productionCount, salesCount,
+  const [thisMonth, lastMonth, yearToDate, recent, settings, prices, promotions, menus, lotCount, productionCount, salesCount,
     stalePayouts, lock, prevMonthSales] = await Promise.all([
     supabase.rpc("get_finance_report", { p_organization_id: organizationId, p_start_date: monthStart, p_end_date: today }),
     supabase.rpc("get_finance_report", { p_organization_id: organizationId, p_start_date: lastMonthStart, p_end_date: lastMonthEnd }),
@@ -170,6 +171,7 @@ async function readMoney(supabase: Supabase, organizationId: string, role: Role)
       supabase.from("channel_menu_prices").select("channel, recipe_id, price").eq("organization_id", organizationId)
         .order("channel").order("recipe_id").range(from, to),
     ).catch(() => null),
+    readActivePricePromotions(supabase, organizationId, today).catch(() => null),
     supabase.rpc("get_recipe_profit_report", { p_organization_id: organizationId, p_service_mode: "takeaway" }),
     count("inventory_lots"),
     count("production_batches"),
@@ -205,13 +207,15 @@ async function readMoney(supabase: Supabase, organizationId: string, role: Role)
   for (const row of prices ?? []) {
     ownPrice.set(`${row.channel}:${row.recipe_id}`, Number(row.price));
   }
-  const costAlertsAvailable = !settings.error && !menus.error && prices !== null;
+  const promotionPrice = new Map((promotions ?? []).map((row) => [`${row.channel}:${row.recipe_id}`, Number(row.price)]));
+  const costAlertsAvailable = !settings.error && !menus.error && prices !== null && promotions !== null;
   const availableMenus = costAlertsAvailable ? menus.data ?? [] : [];
   const losing = (availableMenus as { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null }[])
     .flatMap((menu) => SALES_CHANNELS.flatMap((channel) => {
       // Walk-in sales have no GP: an unset value means 0%. Apps without a GP are skipped.
       const gp = gpByChannel.get(channel) ?? (isAppChannel(channel) ? undefined : 0);
-      const price = ownPrice.get(`${channel}:${menu.recipe_id}`) ?? (menu.selling_price === null ? null : Number(menu.selling_price));
+      const key = `${channel}:${menu.recipe_id}`;
+      const price = promotionPrice.get(key) ?? ownPrice.get(key) ?? (menu.selling_price === null ? null : Number(menu.selling_price));
       if (gp === undefined || price === null || menu.cost_per_serving === null) return [];
       const profit = price * (1 - gp) - Number(menu.cost_per_serving);
       return profit < 0 ? [{ key: `${channel}:${menu.recipe_id}`, name: menu.recipe_name, channel, price, profit }] : [];

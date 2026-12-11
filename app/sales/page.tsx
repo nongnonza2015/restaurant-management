@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { Minus, Plus } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
+import { readActivePricePromotions } from "@/lib/menu-price-promotions";
 import { useBangkokToday } from "@/lib/use-today";
 import {
   CHANNEL_LABELS,
@@ -30,16 +31,20 @@ type Summary = {
   gross_amount: number;
   shop_discount: number;
   payout_amount: number | null;
+  payout_batch_id?: string | null;
   net_received: number;
   food_cost: number;
   gp_percent: number;
   note: string | null;
 };
 
-type Line = { quantity: string; price: string };
+type Line = { quantity: string; price: string; promotionalPrice?: boolean };
+
+const promoLoadError = "โหลดราคาโปรโมชันไม่สำเร็จ กรุณาโหลดหน้าใหม่";
 
 const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
 const thaiDate = new Intl.DateTimeFormat("th-TH", { weekday: "short", day: "numeric", month: "short", year: "2-digit", timeZone: "UTC" });
+const summaryColumns = "id, channel, sale_date, order_count, gross_amount, shop_discount, payout_amount, net_received, food_cost, gp_percent, note";
 
 function describeRpcError(error: { code?: string; message: string }, channel?: SalesChannel) {
   if (isMissingFinanceTable(error)) return FINANCE_MIGRATION_HINT;
@@ -97,6 +102,7 @@ export default function SalesPage() {
   const [message, setMessage] = useState("");
   const dayKey = `${organizationId}:${channel}:${saleDate}:${saveVersion}`;
   const dayReady = setupReady && loadedDay === dayKey;
+  const confirmedDay = dayReady && existing?.payout_batch_id ? existing : null;
   const dayMenus = useMemo(() => [
     ...menus,
     ...Object.values(savedItems).filter((item) => !menus.some((menu) => menu.recipe_id === item.recipe_id))
@@ -168,9 +174,15 @@ export default function SalesPage() {
     let cancelled = false;
 
     async function loadDay() {
-      const { data: summary, error: e } = await supabase.from("daily_sales_summaries")
-        .select("id, channel, sale_date, order_count, gross_amount, shop_discount, payout_amount, net_received, food_cost, gp_percent, note")
-        .eq("organization_id", organizationId).eq("channel", channel).eq("sale_date", saleDate).maybeSingle();
+      const readSummary = (columns: string) => supabase.from("daily_sales_summaries")
+        .select(columns).eq("organization_id", organizationId).eq("channel", channel).eq("sale_date", saleDate)
+        .maybeSingle().overrideTypes<Summary, { merge: false }>();
+      let { data: summary, error: e } = await readSummary(`${summaryColumns}, payout_batch_id`);
+      if (cancelled) return;
+      // Sales still work on databases that have not installed payout reconciliation yet.
+      if (e && (e.code === "42703" || e.code === "PGRST204") && e.message.includes("payout_batch_id")) {
+        ({ data: summary, error: e } = await readSummary(summaryColumns));
+      }
       if (cancelled) return;
       if (e) { setError(describeRpcError(e)); return; }
 
@@ -184,22 +196,41 @@ export default function SalesPage() {
         for (const item of (items ?? []) as SavedItem[]) saved[item.recipe_id] = item;
       }
 
+      const promoPrices = new Map<string, number>();
+      if (!summary?.payout_batch_id && menus.some((menu) => !saved[menu.recipe_id])) {
+        try {
+          const prices = await readActivePricePromotions(supabase, organizationId, saleDate, channel);
+          if (cancelled) return;
+          for (const row of prices) promoPrices.set(row.recipe_id, row.price);
+        } catch {
+          if (cancelled) return;
+          setError(promoLoadError);
+          return;
+        }
+      }
+
       const next: Record<string, Line> = {};
       for (const menu of menus) {
         const s = saved[menu.recipe_id];
-        const price = s ? Number(s.unit_price) : defaultPrice(channel, menu);
-        next[menu.recipe_id] = { quantity: s ? String(s.quantity) : "", price: price === null ? "" : String(price) };
+        const promoPrice = promoPrices.get(menu.recipe_id);
+        const price = s ? Number(s.unit_price) : promoPrice ?? defaultPrice(channel, menu);
+        next[menu.recipe_id] = {
+          quantity: s ? String(s.quantity) : "",
+          price: price === null ? "" : String(price),
+          promotionalPrice: !s && promoPrice !== undefined,
+        };
       }
       for (const item of Object.values(saved)) {
         next[item.recipe_id] = { quantity: String(item.quantity), price: String(item.unit_price) };
       }
       setSavedItems(saved);
       setLines(next);
-      setExisting((summary as Summary | null) ?? null);
+      setExisting(summary);
       setOrderCount(summary ? String(summary.order_count) : "");
       setShopDiscount(summary && Number(summary.shop_discount) > 0 ? String(Number(summary.shop_discount)) : "");
       setPayout(summary?.payout_amount !== null && summary?.payout_amount !== undefined ? String(Number(summary.payout_amount)) : "");
       setNote(summary?.note ?? "");
+      setError((current) => current === promoLoadError ? "" : current);
       setLoadedDay(dayKey);
     }
 
@@ -221,12 +252,17 @@ export default function SalesPage() {
       if (cost === null || saved?.has_missing_cost) missing = true;
       food += qty * (Number(cost) || 0);
     }
+    if (confirmedDay) {
+      gross = Number(confirmedDay.gross_amount);
+      food = Number(confirmedDay.food_cost);
+    }
     const gpRate = (existing?.gp_percent ?? gpByChannel[channel] ?? 0) / 100;
-    const discount = Number(shopDiscount) || 0;
-    const net = payout !== "" ? Number(payout) || 0 : gross - discount - gross * gpRate;
+    const discount = Number(confirmedDay?.shop_discount ?? shopDiscount) || 0;
+    const net = confirmedDay ? Number(confirmedDay.net_received)
+      : payout !== "" ? Number(payout) || 0 : gross - discount - gross * gpRate;
     const fees = gross - discount - net;
     return { gross, food, plates, missing, discount, net, fees, profit: net - food };
-  }, [dayMenus, savedItems, lines, existing, gpByChannel, channel, shopDiscount, payout]);
+  }, [dayMenus, savedItems, lines, confirmedDay, existing, gpByChannel, channel, shopDiscount, payout]);
 
   function setQty(recipeId: string, value: string) {
     setLines((l) => ({ ...l, [recipeId]: { ...l[recipeId], quantity: value } }));
@@ -239,7 +275,7 @@ export default function SalesPage() {
 
   async function handleSave(event: FormEvent) {
     event.preventDefault();
-    if (!dayReady || saving) return;
+    if (!dayReady || saving || confirmedDay) return;
     setError(""); setMessage("");
 
     const items = [];
@@ -334,7 +370,13 @@ export default function SalesPage() {
                 {saleDate && today && saleDate > today && <span className="text-sm text-red-700">วันที่อยู่ในอนาคต</span>}
               </section>
 
-              <fieldset disabled={!dayReady || saving} className="min-w-0 space-y-6 disabled:opacity-60">
+              {confirmedDay && (
+                <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">
+                  ยอดขายวันที่เลือกจับคู่เงินโอนแล้ว หากต้องการแก้ไข ให้ยกเลิกการจับคู่ที่หน้า{" "}
+                  <Link href="/payouts" className="font-semibold underline">ยอดโอนจากแอป</Link>
+                </p>
+              )}
+              <fieldset disabled={!dayReady || saving || Boolean(confirmedDay)} className={`min-w-0 space-y-6 ${confirmedDay ? "" : "disabled:opacity-60"}`}>
               {isWalkIn && !existing && (
                 <p className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">
                   ขายหน้าร้านไม่มี GP แอป — ยอดรับ = ยอดขาย − ส่วนลด{gpByChannel[WALK_IN_CHANNEL] ? ` − ค่าธรรมเนียมรับชำระ ${gpByChannel[WALK_IN_CHANNEL]}%` : ""}.{" "}
@@ -362,6 +404,7 @@ export default function SalesPage() {
                           <span className="col-span-full font-medium text-slate-900 lg:col-span-1">
                             {menu.recipe_name}
                             {menu.archived && <span className="ml-2 text-xs font-normal text-slate-500">ปิดขายแล้ว</span>}
+                            {dayReady && line.promotionalPrice && <span className="ml-2 text-xs font-medium text-emerald-800">ใช้ราคาโปรโมชัน</span>}
                           </span>
                           <div className="flex items-center gap-1">
                             <button type="button" onClick={() => bump(menu.recipe_id, -1)} aria-label={`ลด ${menu.recipe_name}`}
@@ -384,7 +427,7 @@ export default function SalesPage() {
                               type="number" inputMode="decimal" min="0" step="0.01"
                               aria-label={`ราคา ${menu.recipe_name}`}
                               value={line.price}
-                              onChange={(e) => setLines((l) => ({ ...l, [menu.recipe_id]: { ...line, price: e.target.value } }))}
+                              onChange={(e) => setLines((l) => ({ ...l, [menu.recipe_id]: { ...line, price: e.target.value, promotionalPrice: false } }))}
                             />
                           </label>
                           <span className="col-span-full text-right text-sm tabular-nums text-slate-700 lg:col-span-1">
@@ -409,9 +452,10 @@ export default function SalesPage() {
                     value={shopDiscount} onChange={(e) => setShopDiscount(e.target.value)} placeholder="0" />
                 </label>
                 <label className="text-sm font-medium text-slate-700">
-                  {isWalkIn ? "ยอดเงินที่ได้รับจริง (ถ้ารู้)" : "ยอดที่แอปโอนให้จริง (ถ้ารู้)"}
+                  {confirmedDay ? "ยอดรับจริงจากการจับคู่" : isWalkIn ? "ยอดเงินที่ได้รับจริง (ถ้ารู้)" : "ยอดที่แอปโอนให้จริง (ถ้ารู้)"}
                   <input className={`${input} mt-1`} type="number" inputMode="decimal" min="0" step="0.01"
-                    value={payout} onChange={(e) => setPayout(e.target.value)} placeholder={isWalkIn ? "เว้นว่าง = ยอดขาย − ส่วนลด" : "เว้นว่าง = คำนวณจาก GP"} />
+                    value={confirmedDay ? String(confirmedDay.net_received) : payout} onChange={(e) => setPayout(e.target.value)}
+                    placeholder={isWalkIn ? "เว้นว่าง = ยอดขาย − ส่วนลด" : "เว้นว่าง = คำนวณจาก GP"} />
                 </label>
                 <label className="text-sm font-medium text-slate-700">
                   หมายเหตุ
@@ -427,8 +471,8 @@ export default function SalesPage() {
                   { label: "ส่วนลดร้าน", value: totals.discount ? `−${baht.format(totals.discount)}` : "—" },
                   isWalkIn
                     ? { label: totals.fees < 0 ? "ยอดปรับเพิ่ม" : payout !== "" ? "ค่าธรรมเนียม/ส่วนต่าง" : `ค่าธรรมเนียมรับชำระ ${existing?.gp_percent ?? gpByChannel[channel] ?? 0}%`, value: baht.format(-totals.fees) }
-                    : { label: totals.fees < 0 ? "ยอดปรับเพิ่มจากแอป" : payout !== "" ? "ค่าธรรมเนียมแอป" : `GP ${existing?.gp_percent ?? gpByChannel[channel] ?? 0}%`, value: baht.format(-totals.fees) },
-                  { label: payout === "" ? (isWalkIn ? "ยอดรับ" : "ยอดรับประมาณการ") : (isWalkIn ? "ยอดเงินที่ได้รับ" : "ยอดที่แอปโอน"), value: baht.format(totals.net), strong: true },
+                    : { label: totals.fees < 0 ? "ยอดปรับเพิ่มจากแอป" : confirmedDay ? "ค่าธรรมเนียม/ส่วนต่าง" : payout !== "" ? "ค่าธรรมเนียมแอป" : `GP ${existing?.gp_percent ?? gpByChannel[channel] ?? 0}%`, value: baht.format(-totals.fees) },
+                  { label: confirmedDay ? "ยอดรับจริง (จับคู่แล้ว)" : payout === "" ? (isWalkIn ? "ยอดรับ" : "ยอดรับประมาณการ") : (isWalkIn ? "ยอดเงินที่ได้รับ" : "ยอดที่แอปโอน"), value: baht.format(totals.net), strong: true },
                   { label: "ต้นทุนอาหาร", value: `−${baht.format(totals.food)}`, sub: totals.missing ? "บางเมนูต้นทุนไม่ครบ" : undefined },
                   { label: "กำไรขั้นต้น", value: baht.format(totals.profit), strong: true, bad: totals.profit < 0 },
                 ].map((t) => (
@@ -440,10 +484,12 @@ export default function SalesPage() {
                 ))}
               </section>
 
-              <button type="submit" disabled={!dayReady || saving || !saleDate || (Boolean(today) && saleDate > today)}
-                className="w-full rounded-lg bg-emerald-700 px-5 py-3 text-base font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 sm:w-auto">
-                {saving ? "กำลังบันทึก…" : `บันทึกยอดขาย ${CHANNEL_LABELS[channel]}`}
-              </button>
+              {!confirmedDay && (
+                <button type="submit" disabled={!dayReady || saving || !saleDate || (Boolean(today) && saleDate > today)}
+                  className="w-full rounded-lg bg-emerald-700 px-5 py-3 text-base font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 sm:w-auto">
+                  {saving ? "กำลังบันทึก…" : `บันทึกยอดขาย ${CHANNEL_LABELS[channel]}`}
+                </button>
+              )}
               </fieldset>
             </form>
 
@@ -488,7 +534,7 @@ export default function SalesPage() {
                       })}
                     </tbody>
                   </table>
-                  <p className="mt-2 text-xs text-slate-500">เลือกวันที่เพื่อเปิดแก้ไขยอดขาย</p>
+                  <p className="mt-2 text-xs text-slate-500">เลือกวันที่เพื่อเปิดดูยอดขาย</p>
                 </div>
               )}
             </section>

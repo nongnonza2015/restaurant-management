@@ -55,11 +55,16 @@ jobs:
           stamp=$(TZ=Asia/Bangkok date +%Y-%m-%d_%H%M)
           mkdir -p out work
           PG=/usr/lib/postgresql/17/bin
-          # Shop schemas: structure + data.
-          "$PG/pg_dump" "$SUPABASE_DB_URL" --no-owner --no-privileges \
+          # Shop schemas: structure, data and privileges.
+          "$PG/pg_dump" "$SUPABASE_DB_URL" \
             --schema=public --schema=private --format=custom --file=work/app.dump
+          "$PG/pg_restore" --list work/app.dump > work/app.list
+          if ! grep -Eq '^[0-9]+; [0-9]+ [0-9]+ ACL ' work/app.list; then
+            echo "::error::The application dump has no object privileges to restore."
+            exit 1
+          fi
           # Login accounts (needed because rows reference auth.users).
-          "$PG/pg_dump" "$SUPABASE_DB_URL" --no-owner --no-privileges --data-only \
+          "$PG/pg_dump" "$SUPABASE_DB_URL" --data-only \
             --table=auth.users --table=auth.identities --format=custom --file=work/auth.dump
           tar -C work -czf "work/lablarr-db-$stamp.tar.gz" app.dump auth.dump
           gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 \
