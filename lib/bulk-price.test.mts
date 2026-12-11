@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { currentTiers, nextCheaperTier, priceForQuantity, roundQty, type TierInput } from "./bulk-price.ts";
+import {
+  currentTiers, nextCheaperTier, priceForQuantity, purchaseUnitPrice, quoteMinQty, quotePerUnit, roundQty, sourceKey, type TierInput,
+} from "./bulk-price.ts";
 
 // Rows are newest first, as the page reads them.
 const row = (id: string, source: string, perUnit: number, minQty = 0): TierInput<string> => ({ quote: id, source, perUnit, minQty });
@@ -66,4 +68,47 @@ test("next cheaper tier tells how much more to buy", () => {
 
 test("prices that cannot be compared are skipped", () => {
   assert.deepEqual(currentTiers([row("zero", "s", 0), row("nan", "s", Number.NaN), row("inf", "s", Number.POSITIVE_INFINITY)]), []);
+});
+
+test("price per kg includes discount and delivery, whatever unit the pack was recorded in", () => {
+  const kg = { dimension: "mass", factor_to_base: 1000 };
+  const g = { dimension: "mass", factor_to_base: 1 };
+  assert.equal(quotePerUnit({ price: 189, pack_qty: 2 }, kg)?.value, 94.5);
+  assert.equal(quotePerUnit({ price: 100, pack_qty: 500, discount_amount: 10, shipping_amount: 5 }, g)?.value, 190);
+  assert.equal(quotePerUnit({ price: 100, pack_qty: 1 }, undefined), null);
+  assert.equal(quotePerUnit({ price: 100, pack_qty: 0 }, kg), null);
+  assert.equal(quotePerUnit({ price: 100, pack_qty: 1 }, { dimension: "other", factor_to_base: 1 }), null);
+});
+
+test("a minimum recorded in grams becomes kilograms", () => {
+  const g = { dimension: "mass", factor_to_base: 1 };
+  assert.equal(quoteMinQty({ min_order_qty: 5000 }, g), 5);
+  assert.equal(quoteMinQty({ min_order_qty: null }, g), 0);
+  assert.equal(quoteMinQty({ min_order_qty: 5 }, undefined), 0);
+  assert.equal(sourceKey("  Makro Bangna "), "makro bangna");
+});
+
+test("a purchase order line gets the bulk price once it reaches the minimum", () => {
+  const [tiers] = currentTiers([row("normal", "s", 89), row("bulk5", "s", 79, 5)]);
+  // Bought in kg (1 kg = 1 comparison unit).
+  assert.deepEqual(
+    { ...purchaseUnitPrice(tiers, 3, 1), tier: purchaseUnitPrice(tiers, 3, 1).tier?.quote, next: purchaseUnitPrice(tiers, 3, 1).next?.quote },
+    { tier: "normal", next: "bulk5", comparisonQty: 3, unitPrice: 89 },
+  );
+  assert.equal(purchaseUnitPrice(tiers, 5, 1).unitPrice, 79);
+  assert.equal(purchaseUnitPrice(tiers, 5, 1).next, null);
+  // Bought in grams: 5000 g reaches the 5 kg tier, priced per gram with 4 decimals.
+  assert.equal(purchaseUnitPrice(tiers, 4999, 0.001).unitPrice, 0.089);
+  assert.equal(purchaseUnitPrice(tiers, 5000, 0.001).unitPrice, 0.079);
+  // A 2 kg bag as the purchase unit: 3 bags = 6 kg.
+  assert.equal(purchaseUnitPrice(tiers, 3, 2).unitPrice, 158);
+});
+
+test("a purchase order line below a bulk-only minimum gets no price, only the minimum to reach", () => {
+  const [tiers] = currentTiers([row("bulk10", "s", 60, 10)]);
+  const result = purchaseUnitPrice(tiers, 4, 1);
+  assert.equal(result.unitPrice, null);
+  assert.equal(result.next?.minQty, 10);
+  assert.equal(purchaseUnitPrice(tiers, 4, Number.NaN).unitPrice, null);
+  assert.equal(purchaseUnitPrice(tiers, Number.NaN, 1).unitPrice, null);
 });

@@ -1,6 +1,53 @@
-// Bulk prices in the price-compare folders (/price-compare): a quote may hold only when the shop buys at
-// least a minimum amount in one go, e.g. "chicken breast 89 ฿/kg, 79 ฿/kg from 5 kg". Plain logic, unit tested
-// in bulk-price.test.mts. Quantities here are in the comparison unit of the folder (kg, litre or piece).
+// Prices recorded in the price-compare folders (/price-compare) and what they mean for a purchase.
+// A quote may hold only when the shop buys at least a minimum amount in one go, e.g. "chicken breast 89 ฿/kg,
+// 79 ฿/kg from 5 kg". Used by /price-compare and by the new purchase order page. Plain logic without imports, so
+// node --test can load it: unit tested in bulk-price.test.mts. Quantities in tiers are in the comparison unit of
+// the dimension (kg, litre or piece).
+
+/** Prices are compared per this many base units of a dimension: 1 kg (1000 g), 1 litre (1000 ml), 1 piece. */
+export const PER_UNIT: Record<string, { factor: number; label: string }> = {
+  mass: { factor: 1000, label: "กก." },
+  volume: { factor: 1000, label: "ลิตร" },
+  count: { factor: 1, label: "ชิ้น" },
+};
+
+/** A unit from public.units: factor_to_base converts it to its dimension's base unit (g, ml or piece). */
+export type QuoteUnit = { dimension: string; factor_to_base: number };
+export type QuoteAmounts = {
+  price: number;
+  pack_qty: number;
+  discount_amount?: number;
+  shipping_amount?: number;
+  min_order_qty?: number | null;
+};
+
+/** What the shop really pays for one recorded pack: shelf price − discount + delivery fee. */
+export function netPrice(q: Pick<QuoteAmounts, "price" | "discount_amount" | "shipping_amount">) {
+  return Number(q.price) - Number(q.discount_amount ?? 0) + Number(q.shipping_amount ?? 0);
+}
+
+/** Source names match without case or surrounding spaces ("Makro " = "makro"). */
+export function sourceKey(name: string) {
+  return name.trim().toLowerCase();
+}
+
+/** Net price per kg / litre / piece, or null when the unit is unknown or the numbers make no sense. */
+export function quotePerUnit(q: QuoteAmounts, unit: QuoteUnit | undefined) {
+  const per = unit && PER_UNIT[unit.dimension];
+  if (!unit || !per) return null;
+  const baseQty = Number(q.pack_qty) * Number(unit.factor_to_base);
+  const value = (netPrice(q) / baseQty) * per.factor;
+  if (!Number.isFinite(baseQty) || baseQty <= 0 || !Number.isFinite(value) || value <= 0) return null;
+  return { value, label: per.label, dimension: unit.dimension };
+}
+
+/** The quote's minimum purchase in kg / litre / piece (min_order_qty is in the quote's own unit); 0 = no minimum. */
+export function quoteMinQty(q: Pick<QuoteAmounts, "min_order_qty">, unit: QuoteUnit | undefined) {
+  const per = unit && PER_UNIT[unit.dimension];
+  const min = Number(q.min_order_qty ?? 0);
+  if (!unit || !per || !(min > 0) || !Number.isFinite(min)) return 0;
+  return roundQty((min * Number(unit.factor_to_base)) / per.factor);
+}
 
 /** One recorded price, already converted: price per comparison unit and the minimum to buy (0 = no minimum). */
 export type TierInput<Q> = { quote: Q; source: string; perUnit: number; minQty: number };
@@ -54,4 +101,22 @@ export function nextCheaperTier<Q>(tiers: Tier<Q>[], quantity: number): Tier<Q> 
     if (!next || tier.minQty < next.minQty || (tier.minQty === next.minQty && tier.perUnit < next.perUnit)) next = tier;
   }
   return next;
+}
+
+/**
+ * The price per purchase unit for a purchase order line, from one supplier's tiers.
+ * `comparisonPerPurchaseUnit` is how many kg / litres / pieces one purchase unit holds (0.001 for g when compared
+ * per kg). The price is rounded to 4 decimals, like purchase_order_items.unit_price. `unitPrice` is null when the
+ * ordered amount reaches no tier (the supplier only sells from a bigger amount): `next` then says how much.
+ */
+export function purchaseUnitPrice<Q>(tiers: Tier<Q>[], orderedQty: number, comparisonPerPurchaseUnit: number) {
+  const valid = Number.isFinite(comparisonPerPurchaseUnit) && comparisonPerPurchaseUnit > 0;
+  const comparisonQty = valid && Number.isFinite(orderedQty) && orderedQty > 0 ? roundQty(orderedQty * comparisonPerPurchaseUnit) : 0;
+  const tier = valid ? priceForQuantity(tiers, comparisonQty) : null;
+  return {
+    tier,
+    next: valid ? nextCheaperTier(tiers, comparisonQty) : null,
+    comparisonQty,
+    unitPrice: tier ? Math.round(tier.perUnit * comparisonPerPurchaseUnit * 10000) / 10000 : null,
+  };
 }

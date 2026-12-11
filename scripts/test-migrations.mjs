@@ -6,7 +6,7 @@
 // handful this test touches are stubbed below. The migrations under test are the real files.
 import { PGlite } from "@electric-sql/pglite";
 import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -613,6 +613,19 @@ e = await fails(() => db.exec(`UPDATE public.ingredients SET base_unit_code = 'm
 check("unit change rejected once a lot exists", !!e && /base unit cannot change/.test(e.message), e?.message);
 e = await fails(() => db.exec(`UPDATE public.ingredients SET name = 'jasmine rice', base_unit_code = 'g' WHERE id = '${ing1}'`));
 check("rename with the same unit still allowed", e === null, e?.message);
+
+console.log("== supabase/pending one-paste files");
+// A one-paste file is a copy of migrations: it must not drift from them (a fix made to one file only would be lost).
+const normalize = (text) => text.replace(/\r\n/g, "\n").trim();
+for (const name of readdirSync(resolve(root, "supabase/pending")).filter((file) => file.endsWith(".sql"))) {
+  const parts = readFileSync(resolve(root, "supabase/pending", name), "utf8").split(/^-- ===== file: (.+?) =====\r?$/m);
+  const drifted = [];
+  for (let i = 1; i < parts.length; i += 2) {
+    if (normalize(parts[i + 1]) !== normalize(readFileSync(resolve(root, parts[i]), "utf8"))) drifted.push(parts[i]);
+  }
+  check(`${name} matches the migrations it copies`, parts.length > 1 && drifted.length === 0,
+    parts.length > 1 ? drifted.join(", ") : "no -- ===== file: markers");
+}
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

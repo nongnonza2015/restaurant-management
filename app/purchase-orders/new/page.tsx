@@ -5,6 +5,11 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
+import {
+  currentTiers, PER_UNIT, purchaseUnitPrice, quoteMinQty, quotePerUnit, roundQty, sourceKey, type Tier, type TierInput,
+} from "@/lib/bulk-price";
+import { readPriceQuotes } from "@/lib/price-quotes";
+import { readAll } from "@/lib/read-all";
 
 type Ingredient = {
   id: string;
@@ -27,6 +32,7 @@ type Unit = {
   name_th: string;
   symbol: string;
   dimension: string;
+  factor_to_base: number;
 };
 
 type Conversion = {
@@ -35,13 +41,36 @@ type Conversion = {
   factor_to_base: number;
 };
 
+// A price recorded in /price-compare. Its folder links it to an ingredient; its source name links it to a supplier.
+type PriceQuote = {
+  id: string;
+  folder_id: string;
+  source_name: string;
+  price: number;
+  pack_qty: number;
+  unit_code: string;
+  observed_on: string;
+  discount_amount?: number;
+  shipping_amount?: number;
+  min_order_qty?: number | null;
+};
+
 type POItemForm = {
   key: string;
   ingredient_id: string;
   purchase_unit_code: string;
   ordered_qty: string;
   unit_price: string;
+  // auto = follow the supplier's price in the price folders (bulk price once the amount reaches it); manual = typed.
+  price_mode: "auto" | "manual";
 };
+
+type EditableField = "ingredient_id" | "purchase_unit_code" | "ordered_qty" | "unit_price";
+
+const bahtFormat = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
+const qtyFormat = new Intl.NumberFormat("th-TH", { maximumFractionDigits: 3 });
+const unitPriceFormat = new Intl.NumberFormat("th-TH", { maximumFractionDigits: 4 });
+const quoteDate = new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeZone: "UTC" });
 
 const UNIT_LABELS: Record<string, string> = {
   g: "กรัม (g)",
@@ -70,6 +99,7 @@ function newItem(): POItemForm {
     purchase_unit_code: "",
     ordered_qty: "1",
     unit_price: "0",
+    price_mode: "auto",
   };
 }
 
@@ -86,6 +116,8 @@ export default function NewPurchaseOrderPage() {
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
   const [conversions, setConversions] = useState<Conversion[]>([]);
+  const [priceQuotes, setPriceQuotes] = useState<PriceQuote[]>([]);
+  const [folderIngredient, setFolderIngredient] = useState<Record<string, string>>({});
 
   const [supplierId, setSupplierId] = useState("");
   const [warehouseId, setWarehouseId] = useState("");
@@ -128,12 +160,26 @@ export default function NewPurchaseOrderPage() {
 
       const orgId = member.organization_id;
 
+      // Prices from the price-compare folders that are linked to an ingredient. Optional: without them (no folders,
+      // or 202612090001 not run) every price is typed by hand as before.
+      const readFolderPrices = async () => {
+        const [folders, quotes] = await Promise.all([
+          readAll<{ id: string; ingredient_id: string }>((from, to) => supabase.from("price_compare_folders")
+            .select("id, ingredient_id", { count: "exact" }).eq("organization_id", orgId)
+            .not("ingredient_id", "is", null).order("id").range(from, to)),
+          readPriceQuotes<PriceQuote>(supabase, orgId,
+            "id, folder_id, source_name, price, pack_qty, unit_code, observed_on, created_at"),
+        ]);
+        return { folders, quotes: quotes.rows };
+      };
+
       const [
         supplierResult,
         warehouseResult,
         ingredientResult,
         unitResult,
         conversionResult,
+        folderPrices,
       ] = await Promise.all([
         supabase
           .from("suppliers")
@@ -158,13 +204,15 @@ export default function NewPurchaseOrderPage() {
 
         supabase
           .from("units")
-          .select("code, name_th, symbol, dimension")
+          .select("code, name_th, symbol, dimension, factor_to_base")
           .order("code"),
 
         supabase
           .from("ingredient_unit_conversions")
           .select("ingredient_id, unit_code, factor_to_base")
           .eq("organization_id", orgId),
+
+        readFolderPrices().catch(() => null),
       ]);
 
       if (cancelled) return;
@@ -193,6 +241,10 @@ export default function NewPurchaseOrderPage() {
       setIngredients(ingredientData);
       setUnits(unitData);
       setConversions(conversionData);
+      if (folderPrices) {
+        setFolderIngredient(Object.fromEntries(folderPrices.folders.map((folder) => [folder.id, folder.ingredient_id])));
+        setPriceQuotes(folderPrices.quotes);
+      }
 
       setSupplierId(supplierData[0]?.id ?? "");
       setWarehouseId(warehouseData[0]?.id ?? "");
@@ -207,23 +259,82 @@ export default function NewPurchaseOrderPage() {
     };
   }, [router, supabase]);
 
-  const totalAmount = useMemo(() => {
-    return items.reduce((sum, item) => {
-      const qty = Number(item.ordered_qty);
-      const price = Number(item.unit_price);
+  const unitByCode = useMemo(
+    () => Object.fromEntries(units.map((unit) => [unit.code, unit])) as Record<string, Unit>,
+    [units]
+  );
 
-      if (
-        !Number.isFinite(qty) ||
-        !Number.isFinite(price) ||
-        qty <= 0 ||
-        price < 0
-      ) {
-        return sum;
-      }
+  // The selected supplier's current prices per ingredient (normal price and bulk prices), from the price folders
+  // linked to that ingredient whose source name is the supplier's name.
+  const supplierTiers = useMemo(() => {
+    const tiersByIngredient = new Map<string, Tier<PriceQuote>[]>();
+    const supplier = suppliers.find((entry) => entry.id === supplierId);
+    if (!supplier) return tiersByIngredient;
 
-      return sum + qty * price;
-    }, 0);
-  }, [items]);
+    const supplierKey = sourceKey(supplier.name);
+    const rows = new Map<string, TierInput<PriceQuote>[]>();
+    for (const quote of priceQuotes) {
+      const ingredientId = folderIngredient[quote.folder_id];
+      if (!ingredientId || sourceKey(quote.source_name) !== supplierKey) continue;
+      const baseUnit = unitByCode[ingredients.find((entry) => entry.id === ingredientId)?.base_unit_code ?? ""];
+      const quoteUnit = unitByCode[quote.unit_code];
+      const perUnit = quotePerUnit(quote, quoteUnit);
+      if (!baseUnit || !perUnit || perUnit.dimension !== baseUnit.dimension) continue;
+      const list = rows.get(ingredientId) ?? [];
+      list.push({ quote, source: supplierKey, perUnit: perUnit.value, minQty: quoteMinQty(quote, quoteUnit) });
+      rows.set(ingredientId, list);
+    }
+    for (const [ingredientId, list] of rows) {
+      const [tiers] = currentTiers(list);
+      if (tiers?.length) tiersByIngredient.set(ingredientId, tiers);
+    }
+    return tiersByIngredient;
+  }, [suppliers, supplierId, priceQuotes, folderIngredient, ingredients, unitByCode]);
+
+  /** What the price folders say this line costs from the selected supplier, or null when they say nothing. */
+  function priceHint(item: POItemForm) {
+    const tiers = supplierTiers.get(item.ingredient_id);
+    const ingredient = ingredients.find((entry) => entry.id === item.ingredient_id);
+    if (!tiers || !ingredient || !item.purchase_unit_code) return null;
+
+    const baseUnit = unitByCode[ingredient.base_unit_code];
+    const per = baseUnit && PER_UNIT[baseUnit.dimension];
+    // Same factor as create_purchase_order: 1 for the base unit, otherwise the ingredient's own conversion.
+    const factor = item.purchase_unit_code === ingredient.base_unit_code
+      ? 1
+      : conversions.find((entry) => entry.ingredient_id === ingredient.id && entry.unit_code === item.purchase_unit_code)
+        ?.factor_to_base;
+    if (!per || factor === undefined) return null;
+
+    const perPurchaseUnit = (Number(factor) * Number(baseUnit.factor_to_base)) / per.factor;
+    return { ...purchaseUnitPrice(tiers, Number(item.ordered_qty), perPurchaseUnit), label: per.label };
+  }
+
+  const hints = new Map(items.map((item) => [item.key, priceHint(item)]));
+
+  /** The price the line is saved with: the folder price while in auto mode and one exists, else the typed price. */
+  function effectivePrice(item: POItemForm) {
+    const suggested = hints.get(item.key)?.unitPrice;
+    return item.price_mode === "auto" && suggested !== null && suggested !== undefined
+      ? suggested
+      : Number(item.unit_price);
+  }
+
+  const totalAmount = items.reduce((sum, item) => {
+    const qty = Number(item.ordered_qty);
+    const price = effectivePrice(item);
+
+    if (
+      !Number.isFinite(qty) ||
+      !Number.isFinite(price) ||
+      qty <= 0 ||
+      price < 0
+    ) {
+      return sum;
+    }
+
+    return sum + qty * price;
+  }, 0);
 
   function getAvailableUnits(ingredientId: string) {
     const ingredient = ingredients.find(
@@ -255,14 +366,14 @@ export default function NewPurchaseOrderPage() {
 
   function updateItem(
     key: string,
-    field: keyof POItemForm,
+    field: EditableField,
     value: string
   ) {
     setItems((previous) =>
       previous.map((item) => {
         if (item.key !== key) return item;
 
-        const updated = { ...item, [field]: value };
+        const updated: POItemForm = { ...item, [field]: value };
 
         if (field === "ingredient_id") {
           const ingredient = ingredients.find(
@@ -271,10 +382,23 @@ export default function NewPurchaseOrderPage() {
 
           updated.purchase_unit_code =
             ingredient?.base_unit_code ?? "";
+          // A new ingredient follows the price folders again.
+          updated.price_mode = "auto";
+        }
+
+        if (field === "unit_price") {
+          // A typed price stays as typed, whatever the folders say.
+          updated.price_mode = "manual";
         }
 
         return updated;
       })
+    );
+  }
+
+  function applyFolderPrice(key: string) {
+    setItems((previous) =>
+      previous.map((item) => (item.key === key ? { ...item, price_mode: "auto" } : item))
     );
   }
 
@@ -336,7 +460,7 @@ export default function NewPurchaseOrderPage() {
       }
 
       const qty = Number(item.ordered_qty);
-      const price = Number(item.unit_price);
+      const price = effectivePrice(item);
 
       if (!Number.isFinite(qty) || qty <= 0) {
         setPageError(`จำนวนในรายการที่ ${index + 1} ต้องมากกว่า 0`);
@@ -355,7 +479,7 @@ export default function NewPurchaseOrderPage() {
       ingredient_id: item.ingredient_id,
       purchase_unit_code: item.purchase_unit_code,
       ordered_qty: Number(item.ordered_qty),
-      unit_price: Number(item.unit_price),
+      unit_price: effectivePrice(item),
     }));
 
     const { data, error } = await supabase.rpc(
@@ -503,9 +627,15 @@ export default function NewPurchaseOrderPage() {
 
       <section className="rounded-xl border bg-white p-4 shadow-sm md:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-semibold">
-            รายการวัตถุดิบ
-          </h2>
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold">
+              รายการวัตถุดิบ
+            </h2>
+            <p className="mt-1 max-w-2xl text-xs text-gray-500">
+              ราคาต่อหน่วยเติมให้จากแฟ้มเปรียบเทียบราคา เมื่อแฟ้มผูกกับวัตถุดิบและชื่อแหล่งตรงกับชื่อผู้จำหน่าย
+              ถ้าจดราคาซื้อจำนวนมากไว้ (เช่น ตั้งแต่ 5 กก.) ราคาจะเปลี่ยนเองเมื่อจำนวนถึง แก้ราคาเองได้ทุกเมื่อ
+            </p>
+          </div>
 
           <button
             type="button"
@@ -526,6 +656,11 @@ export default function NewPurchaseOrderPage() {
             const availableUnits = getAvailableUnits(
               item.ingredient_id
             );
+
+            const hint = hints.get(item.key) ?? null;
+            const usesFolderPrice =
+              item.price_mode === "auto" && hint?.unitPrice !== null && hint?.unitPrice !== undefined;
+            const linePrice = effectivePrice(item);
 
             return (
               <div
@@ -642,8 +777,8 @@ export default function NewPurchaseOrderPage() {
                     <input
                       type="number"
                       min="0"
-                      step="0.01"
-                      value={item.unit_price}
+                      step="any"
+                      value={usesFolderPrice ? String(hint?.unitPrice) : item.unit_price}
                       onChange={(event) =>
                         updateItem(
                           item.key,
@@ -651,8 +786,37 @@ export default function NewPurchaseOrderPage() {
                           event.target.value
                         )
                       }
-                      className="w-full rounded-lg border p-2.5"
+                      className={`w-full rounded-lg border p-2.5 ${usesFolderPrice ? "border-emerald-400 bg-emerald-50" : ""}`}
                     />
+
+                    {hint && (
+                      <span className="mt-1 block space-y-0.5 text-xs">
+                        {hint.tier && (
+                          <span className={`block ${usesFolderPrice ? "text-emerald-800" : "text-gray-600"}`}>
+                            {usesFolderPrice ? "ใช้ราคาจากแฟ้มเปรียบเทียบราคา" : "แฟ้มเปรียบเทียบราคา"}:{" "}
+                            {bahtFormat.format(hint.tier.perUnit)}/{hint.label}
+                            {hint.tier.minQty > 0 && ` (ราคาซื้อตั้งแต่ ${qtyFormat.format(hint.tier.minQty)} ${hint.label})`}
+                            {" · จด "}{quoteDate.format(new Date(`${hint.tier.quote.observed_on}T00:00:00Z`))}
+                          </span>
+                        )}
+                        {!usesFolderPrice && hint.unitPrice !== null && (
+                          <button
+                            type="button"
+                            onClick={() => applyFolderPrice(item.key)}
+                            className="block font-medium text-emerald-800 underline underline-offset-2"
+                          >
+                            ใช้ราคาจากแฟ้ม {unitPriceFormat.format(hint.unitPrice)} บาท
+                          </button>
+                        )}
+                        {hint.next && (
+                          <span className="block font-medium text-amber-800">
+                            {hint.tier
+                              ? `ซื้อรวมตั้งแต่ ${qtyFormat.format(hint.next.minQty)} ${hint.label} (เพิ่มอีก ${qtyFormat.format(roundQty(hint.next.minQty - hint.comparisonQty))} ${hint.label}) จะได้ ${bahtFormat.format(hint.next.perUnit)}/${hint.label}`
+                              : `ผู้จำหน่ายนี้ขาย ${bahtFormat.format(hint.next.perUnit)}/${hint.label} เมื่อซื้อตั้งแต่ ${qtyFormat.format(hint.next.minQty)} ${hint.label} กรอกราคาเองถ้าซื้อน้อยกว่านี้`}
+                          </span>
+                        )}
+                      </span>
+                    )}
                   </label>
 
                   <div className="flex items-end lg:col-span-2">
@@ -663,7 +827,7 @@ export default function NewPurchaseOrderPage() {
                       <p className="text-lg font-semibold">
                         {(
                           Number(item.ordered_qty || 0) *
-                          Number(item.unit_price || 0)
+                          (Number.isFinite(linePrice) ? linePrice : 0)
                         ).toLocaleString("th-TH", {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2,

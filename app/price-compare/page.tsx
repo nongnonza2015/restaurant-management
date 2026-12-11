@@ -6,7 +6,13 @@ import { useRouter } from "next/navigation";
 import { ArrowDown, ExternalLink, FolderOpen, FolderPlus, PackageCheck, Plus, Search, Trash2, TrendingDown, Trophy } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { readAll } from "@/lib/read-all";
-import { currentTiers, nextCheaperTier, priceForQuantity, roundQty } from "@/lib/bulk-price";
+import {
+  currentTiers, netPrice, nextCheaperTier, PER_UNIT, priceForQuantity, quoteMinQty, quotePerUnit, roundQty, sourceKey,
+} from "@/lib/bulk-price";
+import { readPriceQuotes } from "@/lib/price-quotes";
+import { SHOP_NAME_EN } from "@/lib/brand";
+import type { SheetSpec } from "@/lib/xlsx";
+import { ExcelDownloadButton } from "@/components/excel-download-button";
 import { FlexibleChart } from "@/components/charts/flexible-chart";
 import { ThaiDateInput } from "@/components/thai-date-input";
 
@@ -48,11 +54,6 @@ const NET_COST_HINT = "รันไฟล์ 202612090009_price_quote_net_cost.s
 const BULK_HINT = "รันไฟล์ 202612110002_price_quote_bulk_tiers.sql ใน Supabase เพื่อจดราคาเมื่อซื้อจำนวนมาก";
 const STALE_DAYS = 60;
 
-/** What the shop really pays: shelf price − discount + delivery fee. */
-function netPrice(q: Pick<Quote, "price" | "discount_amount" | "shipping_amount">) {
-  return Number(q.price) - Number(q.discount_amount ?? 0) + Number(q.shipping_amount ?? 0);
-}
-
 function daysBetween(fromIso: string, toIso: string) {
   return Math.round((Date.parse(`${toIso}T00:00:00Z`) - Date.parse(`${fromIso}T00:00:00Z`)) / 86_400_000);
 }
@@ -72,13 +73,6 @@ const SOURCE_TYPES: { value: SourceType; label: string; examples: string }[] = [
 ];
 const SOURCE_LABEL = Object.fromEntries(SOURCE_TYPES.map((s) => [s.value, s.label])) as Record<SourceType, string>;
 
-// Price is compared per this many base units: 1 kg, 1 litre, 1 piece.
-const PER_UNIT: Record<string, { factor: number; label: string }> = {
-  mass: { factor: 1000, label: "กก." },
-  volume: { factor: 1000, label: "ลิตร" },
-  count: { factor: 1, label: "ชิ้น" },
-};
-
 const MIGRATION_HINT =
   "ยังไม่พบตารางแฟ้มเปรียบเทียบราคา กรุณารันไฟล์ 202612090001_cost_analysis_and_price_compare.sql ใน Supabase (SQL Editor)";
 
@@ -91,10 +85,6 @@ function describeError(error: { code?: string; message: string }) {
   if (error.code === "42P01" || error.code === "PGRST205") return MIGRATION_HINT;
   if (error.code === "42501") return "บัญชีนี้ไม่มีสิทธิ์แก้ไขหรือลบ (เฉพาะเจ้าของร้าน ผู้จัดการ และฝ่ายจัดซื้อ)";
   return error.message;
-}
-
-function sourceKey(name: string) {
-  return name.trim().toLowerCase();
 }
 
 // ==========================================
@@ -156,30 +146,11 @@ export default function PriceComparePage() {
   // ----------------------------------------
 
   const readQuotes = useCallback(async (orgId: string) => {
-    const columns = "id, folder_id, source_type, source_name, product_name, price, pack_qty, unit_code, observed_on, url, note, created_at";
-    const read = (select: string) => readAll<Quote>((from, to) => supabase.from("price_quotes")
-      .select(select)
-      .eq("organization_id", orgId).order("observed_on", { ascending: false })
-      .order("created_at", { ascending: false }).order("id").range(from, to) as unknown as PromiseLike<{
-        data: Quote[] | null; error: { message: string } | null; count: number | null;
-      }>);
-    // Newest columns first: before a migration runs its columns do not exist yet (42703), so fall back step by step.
-    const attempts = [
-      { select: `${columns}, discount_amount, shipping_amount, min_order_qty`, net: true, bulk: true },
-      { select: `${columns}, discount_amount, shipping_amount`, net: true, bulk: false },
-      { select: columns, net: false, bulk: false },
-    ];
-    for (const [index, attempt] of attempts.entries()) {
-      try {
-        const rows = await read(attempt.select);
-        setNetCostReady(attempt.net);
-        setBulkReady(attempt.bulk);
-        return rows;
-      } catch (error) {
-        if ((error as { code?: string }).code !== "42703" || index === attempts.length - 1) throw error;
-      }
-    }
-    return [];
+    // Falls back to older columns until 202612090009 / 202612110002 are run, and says which ones are there.
+    const { rows, netCost, bulk } = await readPriceQuotes<Quote>(supabase, orgId);
+    setNetCostReady(netCost);
+    setBulkReady(bulk);
+    return rows;
   }, [supabase]);
 
   const loadData = useCallback(async (orgId: string) => {
@@ -254,15 +225,10 @@ export default function PriceComparePage() {
   const selected = folders.find((f) => f.id === selectedId) ?? null;
 
   /** Price per kg / litre / piece, or null if the unit is unknown. */
-  const perUnit = useCallback((q: Pick<Quote, "price" | "pack_qty" | "unit_code" | "discount_amount" | "shipping_amount">) => {
-    const unit = unitByCode[q.unit_code];
-    const per = unit && PER_UNIT[unit.dimension];
-    if (!unit || !per) return null;
-    const baseQty = Number(q.pack_qty) * Number(unit.factor_to_base);
-    const value = (netPrice(q) / baseQty) * per.factor;
-    if (!Number.isFinite(baseQty) || baseQty <= 0 || !Number.isFinite(value) || value <= 0) return null;
-    return { value, label: per.label, dimension: unit.dimension };
-  }, [unitByCode]);
+  const perUnit = useCallback(
+    (q: Pick<Quote, "price" | "pack_qty" | "unit_code" | "discount_amount" | "shipping_amount">) => quotePerUnit(q, unitByCode[q.unit_code]),
+    [unitByCode]
+  );
 
   const folderQuotes = useMemo(() => quotes.filter((q) => q.folder_id === selectedId), [quotes, selectedId]);
 
@@ -280,13 +246,10 @@ export default function PriceComparePage() {
   const mainDimension = requestedDimension && dimensions.includes(requestedDimension) ? requestedDimension : dimensions[0];
 
   /** The quote's minimum purchase in the comparison unit (kg / litre / piece); 0 = normal price. */
-  const minQtyOf = useCallback((q: Pick<Quote, "min_order_qty" | "unit_code">) => {
-    const unit = unitByCode[q.unit_code];
-    const per = unit && PER_UNIT[unit.dimension];
-    const min = Number(q.min_order_qty ?? 0);
-    if (!unit || !per || !(min > 0)) return 0;
-    return roundQty((min * Number(unit.factor_to_base)) / per.factor);
-  }, [unitByCode]);
+  const minQtyOf = useCallback(
+    (q: Pick<Quote, "min_order_qty" | "unit_code">) => quoteMinQty(q, unitByCode[q.unit_code]),
+    [unitByCode]
+  );
 
   // Every source's current prices: the newest one per minimum (normal price, from 5 kg, from 20 kg...).
   const sourceTiers = useMemo(() => currentTiers(folderQuotes.flatMap((q) => {
@@ -361,6 +324,56 @@ export default function PriceComparePage() {
     discount_amount: Number(discount) || 0, shipping_amount: Number(shipping) || 0,
   }) : null;
   const isStale = (q: Quote) => Boolean(today) && daysBetween(q.observed_on, today) > STALE_DAYS;
+
+  // Excel copy of the open folder: the comparison for the planned amount, then every recorded price.
+  const excelSheets: SheetSpec[] = !selected ? [] : [
+    ...(latestBySource.length || minimumNotReached.length ? [{
+      name: "เทียบราคา",
+      columns: [
+        { header: "แหล่ง" },
+        { header: `ราคาที่ได้ต่อ${perLabel}`, kind: "money" as const },
+        { header: `ราคานี้เมื่อซื้อตั้งแต่ (${perLabel})`, kind: "number" as const },
+        ...(plannedQty > 0 ? [{ header: `ยอดรวมเมื่อซื้อ ${number.format(plannedQty)} ${perLabel}`, kind: "money" as const }] : []),
+        { header: "ขั้นถัดไป / เงื่อนไข" },
+        { header: "จดเมื่อ", kind: "date" as const },
+      ],
+      rows: [
+        ...latestBySource.map((row) => [
+          row.quote.source_name, row.perUnit, row.minQty > 0 ? row.minQty : null,
+          ...(plannedQty > 0 ? [row.perUnit * plannedQty] : []),
+          row.next ? `ตั้งแต่ ${number.format(row.next.minQty)} ${perLabel} ได้ ${baht.format(row.next.perUnit)}/${perLabel}` : "",
+          row.quote.observed_on,
+        ]),
+        ...minimumNotReached.map((tier) => [
+          tier.quote.source_name, tier.perUnit, tier.minQty,
+          ...(plannedQty > 0 ? [null] : []),
+          `ขายเฉพาะเมื่อซื้อตั้งแต่ ${number.format(tier.minQty)} ${perLabel}`,
+          tier.quote.observed_on,
+        ]),
+      ],
+    }] : []),
+    {
+      name: "ราคาทั้งหมด",
+      columns: [
+        { header: "วันที่เห็นราคา", kind: "date" }, { header: "แหล่ง" }, { header: "ประเภทแหล่ง" }, { header: "สินค้า / ยี่ห้อ" },
+        { header: "ราคาป้าย", kind: "money" }, { header: "ส่วนลด", kind: "money" }, { header: "ค่าส่ง", kind: "money" },
+        { header: "ราคาสุทธิ", kind: "money" }, { header: "ปริมาณ", kind: "number" }, { header: "หน่วย" },
+        { header: "ราคานี้เมื่อซื้อตั้งแต่ (หน่วยเดียวกับปริมาณ)", kind: "number" },
+        { header: "ราคาต่อหน่วยเทียบ", kind: "money" }, { header: "หน่วยเทียบ" }, { header: "หมายเหตุ" }, { header: "ลิงก์" },
+      ],
+      rows: folderQuotes.map((q) => {
+        const p = perUnit(q);
+        return [
+          q.observed_on, q.source_name, SOURCE_LABEL[q.source_type] ?? q.source_type, q.product_name,
+          Number(q.price), Number(q.discount_amount ?? 0), Number(q.shipping_amount ?? 0), netPrice(q),
+          Number(q.pack_qty), unitByCode[q.unit_code]?.symbol ?? q.unit_code,
+          Number(q.min_order_qty ?? 0) > 0 ? Number(q.min_order_qty) : null,
+          p?.value ?? null, p?.label ?? "", q.note, q.url,
+        ];
+      }),
+    },
+  ];
+  const excelName = `${SHOP_NAME_EN}-price-compare-${(selected?.name ?? "").replace(/[\\/:*?"<>|]+/g, " ").trim().slice(0, 60) || "folder"}-${today || "export"}.xlsx`;
 
   // ----------------------------------------
   // ACTIONS
@@ -578,6 +591,9 @@ export default function PriceComparePage() {
                       className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-emerald-800 px-3 text-sm font-semibold text-white hover:bg-emerald-900">
                       <Plus className="size-4" aria-hidden="true" /> จดราคา <ArrowDown className="size-3.5" aria-hidden="true" />
                     </a>
+                    {folderQuotes.length > 0 && (
+                      <ExcelDownloadButton filename={excelName} sheets={excelSheets} shareTitle={`แฟ้มราคา ${selected.name}`} />
+                    )}
                     {canManage && (
                       <button type="button" onClick={() => handleDeleteFolder(selected)} disabled={saving}
                         className="inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50">
