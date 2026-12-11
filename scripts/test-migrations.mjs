@@ -439,6 +439,54 @@ e = await fails(() => promoPrice("2026-09-12"));
 check("anon cannot read promotional prices", e?.code === "42501", e?.message);
 await db.exec("RESET ROLE; RESET app.organization_id; SET app.role = 'owner'");
 
+console.log("== bulk prices in price-compare folders (202612110002)");
+// Stand-in for price_quotes as 202612090001 + 0004 leave it: column grants, members add, buyers edit.
+await db.exec(`
+  CREATE TABLE public.price_quotes (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(), organization_id uuid NOT NULL, folder_id uuid NOT NULL,
+    source_name text NOT NULL, price numeric(14,2) NOT NULL CHECK (price > 0),
+    pack_qty numeric(14,3) NOT NULL CHECK (pack_qty > 0), unit_code text NOT NULL);
+  ALTER TABLE public.price_quotes ENABLE ROW LEVEL SECURITY;
+  REVOKE ALL ON TABLE public.price_quotes FROM PUBLIC, anon, authenticated;
+  GRANT SELECT, DELETE ON TABLE public.price_quotes TO authenticated;
+  GRANT INSERT (organization_id, folder_id, source_name, price, pack_qty, unit_code) ON public.price_quotes TO authenticated;
+  GRANT UPDATE (source_name, price, pack_qty, unit_code) ON public.price_quotes TO authenticated;
+  CREATE POLICY price_quotes_select ON public.price_quotes FOR SELECT TO authenticated
+    USING ((SELECT private.has_org_role(organization_id, ARRAY['owner', 'manager', 'purchasing', 'kitchen'])));
+  CREATE POLICY price_quotes_insert ON public.price_quotes FOR INSERT TO authenticated
+    WITH CHECK ((SELECT private.has_org_role(organization_id, ARRAY['owner', 'manager', 'purchasing', 'kitchen'])));
+  CREATE POLICY price_quotes_update ON public.price_quotes FOR UPDATE TO authenticated
+    USING ((SELECT private.has_org_role(organization_id, ARRAY['owner', 'manager', 'purchasing'])))
+    WITH CHECK ((SELECT private.has_org_role(organization_id, ARRAY['owner', 'manager', 'purchasing'])));
+`);
+await db.exec(read("202612110002_price_quote_bulk_tiers.sql"));
+await db.exec(read("202612110002_price_quote_bulk_tiers.sql"));
+check("bulk price migration runs twice without error", true);
+
+const priceFolder = "88888888-8888-4888-8888-888888888888";
+const addQuote = (minQty) => db.query(
+  `INSERT INTO public.price_quotes (organization_id, folder_id, source_name, price, pack_qty, unit_code, min_order_qty)
+   VALUES ($1, $2, 'Makro', 79, 1, 'kg', $3) RETURNING id, min_order_qty`, [org, priceFolder, minQty]);
+await db.exec(`SET ROLE authenticated; SET app.organization_id = '${org}'; SET app.role = 'kitchen'`);
+const bulkQuote = (await addQuote("5")).rows[0];
+check("any member can record a price that holds from 5 kg", near(bulkQuote?.min_order_qty, 5), JSON.stringify(bulkQuote));
+const normalQuote = (await addQuote(null)).rows[0];
+check("a price without a minimum stays the normal price", normalQuote?.min_order_qty === null, JSON.stringify(normalQuote));
+const badMinimums = [];
+for (const bad of ["0", "-1", "NaN", "Infinity", "1000000"]) {
+  if (!(await fails(() => addQuote(bad)))) badMinimums.push(bad);
+}
+check("zero, negative, NaN, infinite and too-large minimums are refused", badMinimums.length === 0, badMinimums.join(", "));
+let changed = await db.query("UPDATE public.price_quotes SET min_order_qty = 10 WHERE id = $1 RETURNING id", [bulkQuote.id]);
+check("kitchen cannot change the minimum of a recorded price", changed.rows.length === 0, JSON.stringify(changed.rows));
+await db.exec("SET app.role = 'purchasing'");
+changed = await db.query("UPDATE public.price_quotes SET min_order_qty = 10 WHERE id = $1 RETURNING min_order_qty", [bulkQuote.id]);
+check("purchasing can change the minimum", near(changed.rows[0]?.min_order_qty, 10), JSON.stringify(changed.rows));
+await db.exec("SET ROLE anon");
+e = await fails(() => addQuote("5"));
+check("anon cannot record prices", e?.code === "42501", e?.message);
+await db.exec("RESET ROLE; RESET app.organization_id; SET app.role = 'owner'");
+
 console.log("== scripts/audit-security.sql");
 await db.exec(`
   CREATE TABLE public.organization_members (organization_id uuid, user_id uuid, role text);
@@ -463,9 +511,17 @@ check("the security audit script runs and ends with a summary row", !!byNo[99], 
 const failing = auditRows.filter((r) => r.status === "FAIL" && r.no !== 99);
 check("a database with every migration applied has no FAIL row", failing.length === 0,
   JSON.stringify(failing.map((r) => [r.no, r.detail])));
-const migrationChecks = [50, 51, 52, 53, 54].map((n) => byNo[n]);
-check("every migration check passes (functions, triggers, sales, payout and promotion versions)",
+const migrationChecks = [50, 51, 52, 53, 54, 55].map((n) => byNo[n]);
+check("every migration check passes (functions, triggers, sales, payout, promotion and bulk price versions)",
   migrationChecks.every((row) => row?.status === "OK"), JSON.stringify(migrationChecks));
+
+await db.exec("BEGIN");
+await db.exec("ALTER TABLE public.price_quotes DROP COLUMN min_order_qty");
+const missingBulkCheck = (await db.query(auditSql)).rows.find((row) => row.no === 55);
+await db.exec("ROLLBACK");
+check("the audit flags a database without bulk prices (202612110002)",
+  missingBulkCheck?.status === "FAIL" && /min_order_qty/.test(missingBulkCheck.detail)
+    && /202612110002/.test(missingBulkCheck.fix), JSON.stringify(missingBulkCheck));
 
 await db.exec("BEGIN");
 await db.exec("ALTER TABLE public.menu_price_promotions DROP CONSTRAINT menu_price_promotions_no_overlap");

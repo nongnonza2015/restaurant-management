@@ -192,6 +192,23 @@ results AS (
               AND p.policyname = 'menu_price_promotions_managers'))
     ) AS w(name, present)
     WHERE NOT w.present
+
+    UNION ALL
+    SELECT 55, 'ราคาตามจำนวนที่ซื้อ (ซื้อมากได้ราคาถูก) ยังติดตั้งไม่ครบ',
+           CASE WHEN count(*) = 0 THEN 'OK' ELSE 'FAIL' END,
+           COALESCE(string_agg(w.name, ', ' ORDER BY w.name), '-'),
+           'รัน 202612110002_price_quote_bulk_tiers.sql'
+    FROM (VALUES
+        ('คอลัมน์ price_quotes.min_order_qty', EXISTS (
+            SELECT 1 FROM pg_attribute a
+            WHERE a.attrelid = to_regclass('public.price_quotes')
+              AND a.attname = 'min_order_qty' AND NOT a.attisdropped)),
+        ('ตัวตรวจค่า price_quotes_min_order_qty_check', EXISTS (
+            SELECT 1 FROM pg_constraint k
+            WHERE k.conrelid = to_regclass('public.price_quotes')
+              AND k.conname = 'price_quotes_min_order_qty_check'))
+    ) AS w(name, present)
+    WHERE NOT w.present
 )
 SELECT no, check_name, status, detail, fix
 FROM results

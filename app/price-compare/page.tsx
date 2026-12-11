@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { ArrowDown, ExternalLink, FolderOpen, FolderPlus, PackageCheck, Plus, Search, Trash2, TrendingDown, Trophy } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { readAll } from "@/lib/read-all";
+import { currentTiers, nextCheaperTier, priceForQuantity, roundQty } from "@/lib/bulk-price";
 import { FlexibleChart } from "@/components/charts/flexible-chart";
 import { ThaiDateInput } from "@/components/thai-date-input";
 
@@ -39,9 +40,12 @@ type Quote = {
   // Added by 202612090009_price_quote_net_cost.sql; missing before it is run.
   discount_amount?: number;
   shipping_amount?: number;
+  // Added by 202612110002_price_quote_bulk_tiers.sql: the price holds from this amount (in unit_code). Null = no minimum.
+  min_order_qty?: number | null;
 };
 
 const NET_COST_HINT = "รันไฟล์ 202612090009_price_quote_net_cost.sql ใน Supabase เพื่อใช้ช่องส่วนลดและค่าส่ง";
+const BULK_HINT = "รันไฟล์ 202612110002_price_quote_bulk_tiers.sql ใน Supabase เพื่อจดราคาเมื่อซื้อจำนวนมาก";
 const STALE_DAYS = 60;
 
 /** What the shop really pays: shelf price − discount + delivery fee. */
@@ -138,8 +142,12 @@ export default function PriceComparePage() {
   const [note, setNote] = useState("");
   const [discount, setDiscount] = useState("");
   const [shipping, setShipping] = useState("");
+  const [minOrderQty, setMinOrderQty] = useState("");
   const [netCostReady, setNetCostReady] = useState(true);
+  const [bulkReady, setBulkReady] = useState(true);
   const [today, setToday] = useState("");
+  // How much the shop plans to buy, per folder, in the comparison unit (kg / litre / piece).
+  const [plan, setPlan] = useState<{ folderId: string; value: string } | null>(null);
 
   const canManage = role === "owner" || role === "manager" || role === "purchasing";
 
@@ -155,16 +163,23 @@ export default function PriceComparePage() {
       .order("created_at", { ascending: false }).order("id").range(from, to) as unknown as PromiseLike<{
         data: Quote[] | null; error: { message: string } | null; count: number | null;
       }>);
-    try {
-      const rows = await read(`${columns}, discount_amount, shipping_amount`);
-      setNetCostReady(true);
-      return rows;
-    } catch (error) {
-      // Before the net-cost migration runs, the new columns do not exist yet.
-      if ((error as { code?: string }).code !== "42703") throw error;
-      setNetCostReady(false);
-      return read(columns);
+    // Newest columns first: before a migration runs its columns do not exist yet (42703), so fall back step by step.
+    const attempts = [
+      { select: `${columns}, discount_amount, shipping_amount, min_order_qty`, net: true, bulk: true },
+      { select: `${columns}, discount_amount, shipping_amount`, net: true, bulk: false },
+      { select: columns, net: false, bulk: false },
+    ];
+    for (const [index, attempt] of attempts.entries()) {
+      try {
+        const rows = await read(attempt.select);
+        setNetCostReady(attempt.net);
+        setBulkReady(attempt.bulk);
+        return rows;
+      } catch (error) {
+        if ((error as { code?: string }).code !== "42703" || index === attempts.length - 1) throw error;
+      }
     }
+    return [];
   }, [supabase]);
 
   const loadData = useCallback(async (orgId: string) => {
@@ -264,19 +279,36 @@ export default function PriceComparePage() {
   const requestedDimension = comparison?.folderId === selectedId ? comparison.dimension : linkedUnit?.dimension;
   const mainDimension = requestedDimension && dimensions.includes(requestedDimension) ? requestedDimension : dimensions[0];
 
-  // Latest quote per source, cheapest first.
-  const latestBySource = useMemo(() => {
-    const seen = new Map<string, Quote>();
-    for (const q of folderQuotes) {
-      const p = perUnit(q);
-      if (!p || p.dimension !== mainDimension) continue;
-      const key = sourceKey(q.source_name);
-      if (!seen.has(key)) seen.set(key, q); // folderQuotes is already newest-first
-    }
-    return [...seen.values()]
-      .map((q) => ({ quote: q, perUnit: perUnit(q)!.value }))
-      .sort((a, b) => a.perUnit - b.perUnit);
-  }, [folderQuotes, perUnit, mainDimension]);
+  /** The quote's minimum purchase in the comparison unit (kg / litre / piece); 0 = normal price. */
+  const minQtyOf = useCallback((q: Pick<Quote, "min_order_qty" | "unit_code">) => {
+    const unit = unitByCode[q.unit_code];
+    const per = unit && PER_UNIT[unit.dimension];
+    const min = Number(q.min_order_qty ?? 0);
+    if (!unit || !per || !(min > 0)) return 0;
+    return roundQty((min * Number(unit.factor_to_base)) / per.factor);
+  }, [unitByCode]);
+
+  // Every source's current prices: the newest one per minimum (normal price, from 5 kg, from 20 kg...).
+  const sourceTiers = useMemo(() => currentTiers(folderQuotes.flatMap((q) => {
+    const p = perUnit(q);
+    if (!p || p.dimension !== mainDimension) return [];
+    return [{ quote: q, source: sourceKey(q.source_name), perUnit: p.value, minQty: minQtyOf(q) }];
+  })), [folderQuotes, perUnit, mainDimension, minQtyOf]); // folderQuotes is already newest-first
+
+  const planText = plan?.folderId === selectedId ? plan.value : "";
+  const plannedQty = Number(planText) > 0 && Number.isFinite(Number(planText)) ? Number(planText) : 0;
+
+  // The price each source charges for the planned amount (normal prices when none is entered), cheapest first.
+  const latestBySource = useMemo(() => sourceTiers.flatMap((tiers) => {
+    const best = priceForQuantity(tiers, plannedQty);
+    return best ? [{ ...best, tiers, next: nextCheaperTier(tiers, plannedQty) }] : [];
+  }).sort((a, b) => a.perUnit - b.perUnit), [sourceTiers, plannedQty]);
+  // Sources that only sell from a bigger amount than planned: shown apart, never ranked against reachable prices.
+  const minimumNotReached = useMemo(
+    () => sourceTiers.filter((tiers) => !priceForQuantity(tiers, plannedQty)).map((tiers) => tiers[0]),
+    [sourceTiers, plannedQty]
+  );
+  const hasBulkPrices = sourceTiers.some((tiers) => tiers.some((tier) => tier.minQty > 0));
 
   const perLabel = mainDimension ? PER_UNIT[mainDimension]?.label ?? "" : "";
   const cheapest = latestBySource[0];
@@ -296,15 +328,21 @@ export default function PriceComparePage() {
     [folderQuotes, mainDimension, perUnit]
   );
   const activeHistorySource = sourceOptions.find((s) => sourceKey(s) === sourceKey(historySource)) ?? sourceOptions[0] ?? "";
-  const historyData = useMemo(() => {
+  // One line per source: its lowest tier only (the normal price when there is one), so bulk prices do not zigzag it.
+  const { historyData, historyMinQty } = useMemo(() => {
+    const rows = folderQuotes.filter((q) => sourceKey(q.source_name) === sourceKey(activeHistorySource)
+      && perUnit(q)?.dimension === mainDimension);
+    const lowestMin = rows.length ? Math.min(...rows.map(minQtyOf)) : 0;
     const byDay = new Map<string, number>();
-    for (const q of [...folderQuotes].reverse()) {
-      if (sourceKey(q.source_name) !== sourceKey(activeHistorySource)) continue;
+    for (const q of [...rows].reverse()) {
       const p = perUnit(q);
-      if (p && p.dimension === mainDimension) byDay.set(q.observed_on, p.value);
+      if (p && minQtyOf(q) === lowestMin) byDay.set(q.observed_on, p.value);
     }
-    return [...byDay].map(([label, value]) => ({ label, value })).sort((a, b) => a.label.localeCompare(b.label));
-  }, [folderQuotes, activeHistorySource, perUnit, mainDimension]);
+    return {
+      historyData: [...byDay].map(([label, value]) => ({ label, value })).sort((a, b) => a.label.localeCompare(b.label)),
+      historyMinQty: lowestMin,
+    };
+  }, [folderQuotes, activeHistorySource, perUnit, mainDimension, minQtyOf]);
 
   const quoteCount = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -375,6 +413,11 @@ export default function PriceComparePage() {
       setError("ส่วนลดมากกว่าราคา กรุณาตรวจตัวเลขอีกครั้ง");
       return;
     }
+    const minValue = minOrderQty.trim() === "" ? null : Number(minOrderQty);
+    if (minValue !== null && !(minValue > 0 && minValue <= 999999)) {
+      setError("จำนวนขั้นต่ำต้องมากกว่า 0 (เว้นว่างถ้าเป็นราคาปกติ)");
+      return;
+    }
     const cleanUrl = url.trim();
     if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
       setError("ลิงก์ต้องขึ้นต้นด้วย http:// หรือ https://");
@@ -394,10 +437,11 @@ export default function PriceComparePage() {
       url: cleanUrl || null,
       note: note.trim() || null,
       ...(netCostReady ? { discount_amount: discountValue, shipping_amount: shippingValue } : {}),
+      ...(bulkReady ? { min_order_qty: minValue } : {}),
     });
     setSaving(false);
     if (insertError) { setError(describeError(insertError)); return; }
-    setPrice(""); setProductName(""); setUrl(""); setNote(""); setDiscount(""); setShipping("");
+    setPrice(""); setProductName(""); setUrl(""); setNote(""); setDiscount(""); setShipping(""); setMinOrderQty("");
     await loadData(organizationId);
     setMessage("บันทึกราคาแล้ว");
   }
@@ -553,13 +597,87 @@ export default function PriceComparePage() {
                   </label>
                 )}
 
+                {/* How much to buy: bulk prices */}
+                {sourceTiers.length > 0 && (
+                  <section className="lablarr-panel space-y-3 rounded-2xl p-4 sm:p-5" aria-labelledby="bulk-plan-heading">
+                    <div className="flex flex-wrap items-end justify-between gap-3">
+                      <div className="min-w-0 max-w-xl">
+                        <h3 id="bulk-plan-heading" className="text-lg font-semibold text-emerald-950">ซื้อเท่าไร ได้ราคาเท่าไร</h3>
+                        <p className="text-sm text-slate-600">
+                          ใส่จำนวนที่จะซื้อ ระบบเลือกราคาที่ได้จริงของแต่ละแหล่ง เช่น ซื้อตั้งแต่ 5 {perLabel} ได้ราคาส่ง และคิดยอดรวมให้
+                          {!hasBulkPrices && " · จดราคาซื้อจำนวนมากได้ที่ช่อง \"ราคานี้ใช้เมื่อซื้อตั้งแต่\" ในฟอร์มด้านล่าง"}
+                        </p>
+                      </div>
+                      <label className="text-sm font-medium text-slate-700">
+                        จะซื้อทั้งหมด ({perLabel})
+                        <input className={`${input} mt-1 sm:w-40`} type="number" inputMode="decimal" min="0" step="any"
+                          value={planText} onChange={(e) => setPlan({ folderId: selectedId, value: e.target.value })} placeholder="เช่น 5" />
+                      </label>
+                    </div>
+                    {(hasBulkPrices || plannedQty > 0) && (
+                      <ul className="divide-y divide-[#e8eee4] text-sm" aria-label="ราคาที่ได้ตามจำนวนที่ซื้อ">
+                        {latestBySource.map((row) => (
+                          <li key={row.quote.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2.5">
+                            <div className="min-w-0">
+                              <p className="break-words font-semibold text-emerald-950">
+                                {row.quote.source_name}
+                                {row.quote.id === cheapest?.quote.id && latestBySource.length > 1 && (
+                                  <span className="ml-2 rounded-lg bg-emerald-800 px-1.5 py-0.5 text-xs font-medium text-white">ถูกสุด</span>
+                                )}
+                              </p>
+                              {row.tiers.length > 1 && (
+                                <p className="text-xs text-slate-600">
+                                  {row.tiers.map((tier) => (
+                                    <span key={tier.quote.id} className={`mr-2 inline-block ${tier.quote.id === row.quote.id ? "font-semibold text-emerald-900" : ""}`}>
+                                      {tier.minQty > 0 ? `ตั้งแต่ ${number.format(tier.minQty)} ${perLabel}` : "ปกติ"} {baht.format(tier.perUnit)}
+                                    </span>
+                                  ))}
+                                </p>
+                              )}
+                              {row.next && (
+                                <p className="text-xs font-medium text-amber-800">
+                                  {plannedQty > 0
+                                    ? `ซื้อเพิ่มอีก ${number.format(roundQty(row.next.minQty - plannedQty))} ${perLabel} (รวม ${number.format(row.next.minQty)} ${perLabel}) จะได้ ${baht.format(row.next.perUnit)}/${perLabel}`
+                                    : `ถ้าซื้อตั้งแต่ ${number.format(row.next.minQty)} ${perLabel} จะได้ ${baht.format(row.next.perUnit)}/${perLabel}`}
+                                </p>
+                              )}
+                            </div>
+                            <p className="text-right tabular-nums">
+                              <span className="font-bold text-emerald-950">{baht.format(row.perUnit)}/{perLabel}</span>
+                              {row.minQty > 0 && <span className="block text-xs text-slate-600">ราคาซื้อตั้งแต่ {number.format(row.minQty)} {perLabel}</span>}
+                              {plannedQty > 0 && <span className="block text-xs text-slate-700">รวม {baht.format(row.perUnit * plannedQty)}</span>}
+                            </p>
+                          </li>
+                        ))}
+                        {minimumNotReached.map((tier) => (
+                          <li key={tier.quote.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2.5 text-slate-600">
+                            <p className="min-w-0 break-words">
+                              <span className="font-semibold text-slate-800">{tier.quote.source_name}</span>
+                              <span className="block text-xs text-amber-800">
+                                ขายเฉพาะเมื่อซื้อตั้งแต่ {number.format(tier.minQty)} {perLabel}
+                                {plannedQty > 0 ? ` (ขาดอีก ${number.format(roundQty(tier.minQty - plannedQty))} ${perLabel})` : ""}
+                              </span>
+                            </p>
+                            <p className="tabular-nums">{baht.format(tier.perUnit)}/{perLabel}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                )}
+
                 {/* Summary */}
                 {cheapest && (
                   <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-3">
                     <div className="min-w-0 rounded-2xl border border-[#194a36] bg-[#174531] p-4 text-emerald-50 sm:p-5 2xl:col-span-1">
-                      <p className="flex items-center gap-2 text-sm font-semibold"><Trophy className="size-4 text-[#f2d99c]" aria-hidden="true" /> ราคาต่ำสุดที่จด</p>
+                      <p className="flex items-center gap-2 text-sm font-semibold">
+                        <Trophy className="size-4 text-[#f2d99c]" aria-hidden="true" />
+                        {plannedQty > 0 ? `ราคาต่ำสุดเมื่อซื้อ ${number.format(plannedQty)} ${perLabel}` : "ราคาต่ำสุดที่จด"}
+                      </p>
                       <p className="mt-2 break-words text-3xl font-bold tabular-nums">{baht.format(cheapest.perUnit)}<span className="text-sm font-medium">/{perLabel}</span></p>
                       <p className="mt-1 break-words text-sm">{cheapest.quote.source_name}</p>
+                      {cheapest.minQty > 0 && <p className="text-xs text-emerald-100">ราคาเมื่อซื้อตั้งแต่ {number.format(cheapest.minQty)} {perLabel}</p>}
+                      {plannedQty > 0 && <p className="mt-1 text-sm font-semibold tabular-nums">รวม {baht.format(cheapest.perUnit * plannedQty)}</p>}
                       <time dateTime={cheapest.quote.observed_on} className="mt-2 block text-xs text-emerald-100">จดเมื่อ {thaiDate.format(new Date(`${cheapest.quote.observed_on}T00:00:00Z`))}</time>
                       {isStale(cheapest.quote) && (
                         <p className="mt-1 text-xs font-semibold text-[#f2d99c]">ราคานี้จดไว้เกิน {STALE_DAYS} วัน ควรเช็กราคาใหม่</p>
@@ -597,7 +715,7 @@ export default function PriceComparePage() {
 
                 {latestBySource.length > 0 && (
                   <FlexibleChart
-                    title={`ราคาต่อ${perLabel} แยกตามแหล่ง (ราคาล่าสุด)`}
+                    title={`ราคาต่อ${perLabel} แยกตามแหล่ง (${plannedQty > 0 ? `เมื่อซื้อ ${number.format(plannedQty)} ${perLabel}` : "ราคาล่าสุด"})`}
                     description="ราคาสุทธิ (หักส่วนลด รวมค่าส่ง) · แท่งสีเขียว = ถูกที่สุด"
                     data={latestBySource.map((r) => ({ label: r.quote.source_name, value: r.perUnit }))}
                     kinds={["bar"]}
@@ -618,7 +736,10 @@ export default function PriceComparePage() {
                     </label>
                     <FlexibleChart
                       title={`ราคาย้อนหลัง · ${activeHistorySource}`}
-                      description={historyData.length < 2 ? "จดราคาจากแหล่งนี้หลายวันเพื่อดูแนวโน้ม" : undefined}
+                      description={[
+                        historyMinQty > 0 ? `ราคาเมื่อซื้อตั้งแต่ ${number.format(historyMinQty)} ${perLabel}` : "",
+                        historyData.length < 2 ? "จดราคาจากแหล่งนี้หลายวันเพื่อดูแนวโน้ม" : "",
+                      ].filter(Boolean).join(" · ") || undefined}
                       data={historyData}
                       kinds={["line", "column"]}
                       labelType="day"
@@ -683,6 +804,12 @@ export default function PriceComparePage() {
                         </select>
                       </label>
                     </div>
+                    <label className="text-sm font-medium text-slate-700">
+                      ราคานี้ใช้เมื่อซื้อตั้งแต่ ({unitByCode[unitCode]?.symbol ?? unitCode})
+                      <input className={`${input} mt-1`} type="number" inputMode="decimal" min="0.001" step="any"
+                        value={minOrderQty} onChange={(e) => setMinOrderQty(e.target.value)}
+                        placeholder="เว้นว่าง = ราคาปกติ" disabled={!bulkReady} />
+                    </label>
                     <fieldset>
                       <legend className="mb-1 text-sm font-medium text-slate-700">วันที่เห็นราคา *</legend>
                       <ThaiDateInput label="วันที่เห็นราคา" value={observedOn} onChange={setObservedOn} required />
@@ -701,6 +828,10 @@ export default function PriceComparePage() {
                     {netCostReady
                       ? "ค่าส่งใส่เฉพาะส่วนของสินค้านี้ ถ้าสั่งหลายอย่างในบิลเดียวให้แบ่งตามสัดส่วน · ระบบเทียบด้วยราคาสุทธิ = ราคาป้าย − ส่วนลด + ค่าส่ง"
                       : NET_COST_HINT}
+                    {" · "}
+                    {bulkReady
+                      ? "ราคาส่งหรือราคาเมื่อซื้อจำนวนมาก ให้จดเป็นอีกรายการของแหล่งเดิมพร้อมจำนวนขั้นต่ำ เช่น ปกติ 89 บาท/กก. และ 79 บาท/กก. เมื่อซื้อตั้งแต่ 5 กก."
+                      : BULK_HINT}
                   </p>
                   <div className="flex flex-wrap items-center gap-3">
                     <button type="submit" disabled={saving}
@@ -711,6 +842,7 @@ export default function PriceComparePage() {
                       <p className="text-sm text-slate-700">
                         {(Number(discount) > 0 || Number(shipping) > 0) && <>สุทธิ {baht.format(netPrice({ price: Number(price), discount_amount: Number(discount) || 0, shipping_amount: Number(shipping) || 0 }))} </>}
                         = <strong className="tabular-nums">{baht.format(previewPerUnit.value)}</strong> ต่อ{previewPerUnit.label}
+                        {Number(minOrderQty) > 0 && <> เมื่อซื้อตั้งแต่ {number.format(Number(minOrderQty))} {unitByCode[unitCode]?.symbol ?? unitCode}</>}
                       </p>
                     )}
                   </div>
@@ -773,6 +905,11 @@ export default function PriceComparePage() {
                                 <td role="cell" className="order-5 text-right tabular-nums md:px-3 md:py-2">
                                   <span className="block text-xs text-slate-600 md:hidden">ปริมาณ</span>
                                   {number.format(Number(q.pack_qty))} {unit?.symbol ?? q.unit_code}
+                                  {Number(q.min_order_qty ?? 0) > 0 && (
+                                    <span className="block text-xs font-medium text-amber-800">
+                                      เมื่อซื้อตั้งแต่ {number.format(Number(q.min_order_qty))} {unit?.symbol ?? q.unit_code}
+                                    </span>
+                                  )}
                                 </td>
                                 <td role="cell" className="order-6 min-w-0 md:px-3 md:py-2 md:text-right">
                                   <span className="block text-xs text-slate-600 md:hidden">ราคาต่อหน่วย</span>
