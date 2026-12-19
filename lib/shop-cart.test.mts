@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  changeQuantity, DELIVERY_TERMS, deliveryDays, deliveryFeeFor, dropLonelyExtras, formatOrder, hasBox, lineOrderUrl, matchesDish, parsePlannerInput, planBoxes, readCart, splitDelivery,
+  changeQuantity, DELIVERY_TERMS, deliveryDays, deliveryFeeFor, dropLonelyExtras, formatOrder, hasBox, lineOrderUrl, matchesDish, openSlots, orderDays, parsePlannerInput, planBoxes, readCart, splitDelivery,
   summarize,
 } from "./shop-cart.ts";
 
@@ -52,6 +52,21 @@ test("the days a customer can ask for start today in Bangkok and cross months an
     ["วันนี้ พ. 30 ธ.ค.", "พรุ่งนี้ พฤ. 31 ธ.ค.", "ศ. 1 ม.ค.", "ส. 2 ม.ค."]);
   assert.equal(deliveryDays("2026-12-19").length, 7);
   assert.equal(deliveryDays("2026-12-19").at(-1)?.value, "2026-12-25");
+});
+
+test("today offers only the slots that have not started, and drops out after its last slot", () => {
+  const slots = ["11:00–12:00", "12:00–13:00", "13:00–15:00", "17:00–19:00"];
+  assert.deepEqual(openSlots(slots, "2026-12-19", "2026-12-19", "12:30"), ["13:00–15:00", "17:00–19:00"]);
+  assert.deepEqual(openSlots(slots, "2026-12-19", "2026-12-19", "07:05"), slots);
+  assert.deepEqual(openSlots(slots, "2026-12-20", "2026-12-19", "12:30"), slots, "another day keeps every slot");
+  assert.deepEqual(openSlots(slots, "", "2026-12-19", "12:30"), slots, "no day chosen yet");
+  assert.deepEqual(openSlots(slots, "2026-12-19", "2026-12-19", ""), slots, "no clock on the server");
+  assert.equal(orderDays("2026-12-19", "16:59", slots)[0].label, "วันนี้ ส. 19 ธ.ค.");
+  const late = orderDays("2026-12-19", "17:00", slots);
+  assert.equal(late.length, 7);
+  assert.equal(late[0].label, "พรุ่งนี้ อา. 20 ธ.ค.");
+  assert.equal(late.at(-1)?.value, "2026-12-26");
+  assert.deepEqual(orderDays("", "", slots), []);
 });
 
 test("delivery is charged once per order, and is free from 5 boxes", () => {

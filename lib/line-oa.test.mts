@@ -242,9 +242,18 @@ test("free delivery from 5 boxes in chat orders, and a link to keep shopping on 
   assert.match(dump(replyFor(event({ type: "follow" }), live)), /ข้าวที่ใส่ใจคุณ[\s\S]*สั่งครบ 5 กล่องส่งฟรี/);
 });
 
+test("customers who ask a common question are sent to the answers on the website", () => {
+  for (const words of ["คำถาม", "คำถามที่พบบ่อย", "FAQ"]) {
+    const reply = say(words, live);
+    assert.ok(reply, words);
+    assert.ok(actionsIn(reply).some((action) => action.uri === "https://shop.example/shop#faq"), words);
+  }
+  assert.ok(actionsIn(tap("info=how", live)).some((action) => action.uri === "https://shop.example/shop#faq"));
+});
+
 test("every button the bot sends gets an answer or opens this website, within LINE's label limit", () => {
   const replies = [
-    ...["menu=all", "menu=ไก่", "sets=all", "sets=elders", "for=all", "info=fee", "info=how", "info=promo", "orderset=week",
+    ...["menu=all", "menu=ไก่", "sets=all", "sets=elders", "for=all", "info=fee", "info=how", "info=faq", "info=promo", "orderset=week",
       `order=${boxes[0].id}`].flatMap((data) => [tap(data, liveOpen), tap(data, liveSample)]),
     replyFor(event({ type: "follow" }), liveOpen), say(formatOrderRequest(boxes[0], 3), liveOpen),
   ];

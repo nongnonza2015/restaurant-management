@@ -195,11 +195,14 @@ export function planBoxes(
 const THAI_DAYS = ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."];
 const THAI_MONTHS = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
 
+/** How many days ahead a customer can ask for delivery. */
+export const ORDER_DAYS = 7;
+
 /**
  * Days a customer can ask for, from `today` (YYYY-MM-DD in Bangkok; "" on the server gives none):
  * { value: "2026-12-20", label: "พรุ่งนี้ อา. 20 ธ.ค." }. The label goes into the order message as it is.
  */
-export function deliveryDays(today: string, count = 7) {
+export function deliveryDays(today: string, count = ORDER_DAYS) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(today);
   if (!match) return [];
   const start = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
@@ -208,6 +211,20 @@ export function deliveryDays(today: string, count = 7) {
     const date = `${THAI_DAYS[day.getUTCDay()]} ${day.getUTCDate()} ${THAI_MONTHS[day.getUTCMonth()]}`;
     return { value: day.toISOString().slice(0, 10), label: i === 0 ? `วันนี้ ${date}` : i === 1 ? `พรุ่งนี้ ${date}` : date };
   });
+}
+
+/**
+ * Delivery slots such as "11:00–12:00" a customer can still ask for on `day`: on today only those that start after
+ * `now` ("HH:MM" in Bangkok). Without a day or a clock (server render) every slot is offered. The shop has not set an
+ * order cut-off yet; when it does, compare with now + that lead time here.
+ */
+export function openSlots(slots: readonly string[], day: string, today: string, now: string) {
+  return day && day === today && now ? slots.filter(slot => slot.slice(0, 5) > now) : [...slots];
+}
+
+/** The next ORDER_DAYS days to choose from. Today drops out once its last slot has started. */
+export function orderDays(today: string, now: string, slots: readonly string[], count = ORDER_DAYS) {
+  return deliveryDays(today, count + 1).filter(day => openSlots(slots, day.value, today, now).length).slice(0, count);
 }
 
 /**

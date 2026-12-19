@@ -15,3 +15,14 @@ const subscribe = () => () => {};
 export function useBangkokToday() {
   return useSyncExternalStore(subscribe, () => bangkokDate.format(new Date()), () => "");
 }
+
+const bangkokTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const everyHalfMinute = (onChange: () => void) => {
+  const timer = window.setInterval(onChange, 30_000);
+  return () => window.clearInterval(timer);
+};
+
+/** The time in Bangkok as HH:MM, kept current while the page is open, or "" on the server. */
+export function useBangkokTime() {
+  return useSyncExternalStore(everyHalfMinute, () => bangkokTime.format(new Date()), () => "");
+}

@@ -484,7 +484,13 @@ function infoReply(topic: string, context: LineContext): LineMessage | null {
       return text(
         "วิธีสั่ง\n1. เลือกเมนูหรือเซตและจำนวนกล่อง\n2. ส่งตำแหน่ง วัน และเวลาที่อยากรับ\n" +
           `3. รอร้านยืนยันเมนู พื้นที่ และเวลาส่ง แล้วค่อยชำระเงิน\n${feeTerms(context)}`,
-        seeMenu, uri("สั่งบนเว็บไซต์", shopLink(context)),
+        seeMenu, uri("สั่งบนเว็บไซต์", shopLink(context)), uri("คำถามที่พบบ่อย", shopLink(context, "", "faq")),
+      );
+    case "faq":
+      // The answers live on the website (app/shop/faq.ts), so LINE and the web never say different things.
+      return text(
+        `คำถามที่พบบ่อย เช่น สั่งขั้นต่ำ ค่าส่ง พื้นที่ส่ง วันเวลารับ และวิธีชำระเงิน อ่านได้บนเว็บไซต์ร้าน\n${feeTerms(context)}`,
+        uri("อ่านคำถามที่พบบ่อย", shopLink(context, "", "faq")), seeMenu,
       );
     default:
       return null;
@@ -498,6 +504,7 @@ const keywords = new Map([
   ["เซต", "sets=all"], ["เซ็ต", "sets=all"], ["เซตใส่ใจ", "sets=all"], ["เซตอาหาร", "sets=all"],
   ["สั่งให้ใคร", "for=all"], ["สั่งให้ทีม", "for=all"],
   ["วิธีสั่ง", "info=how"], ["วิธีสั่งซื้อ", "info=how"],
+  ["คำถาม", "info=faq"], ["คำถามที่พบบ่อย", "info=faq"], ["faq", "info=faq"],
   ["โปร", "info=promo"], ["โปรโมชั่น", "info=promo"], ["โปรโมชัน", "info=promo"],
   ["ค่าส่ง", "info=fee"], ["ส่งฟรี", "info=fee"], ["พื้นที่ส่ง", "info=area"], ["เช็กพื้นที่ส่ง", "info=area"],
   ["เวลาเปิด", "info=hours"], ["เปิดกี่โมง", "info=hours"],

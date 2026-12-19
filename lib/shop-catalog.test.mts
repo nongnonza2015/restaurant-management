@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { boxes, EXTRAS, menu } from "../app/shop/catalog.ts";
+import { boxes, deliverySlots, EXTRAS, menu, zones } from "../app/shop/catalog.ts";
+import { faq } from "../app/shop/faq.ts";
 import { OCCASIONS, SETS, setSummary } from "../app/shop/sets.ts";
 import { isMenu, rawQuantities, recipeNutrition } from "./menu-set.ts";
-import { addToCart, cartParam, parseCartParam, summarize } from "./shop-cart.ts";
+import { addToCart, cartParam, DELIVERY_FEE, FREE_DELIVERY_BOXES, ORDER_DAYS, parseCartParam, summarize } from "./shop-cart.ts";
 import { STARTER_MENU } from "./starter-menu.ts";
 
 const recipes = STARTER_MENU.recipes.filter(isMenu);
@@ -44,7 +45,8 @@ test("every dish has a link-safe id and a picture for the website, and every box
 
 test("nothing is promised before the shop really buys it", () => {
   // The owner's rule: no Royal Project, keto or no-sugar claims on the website until bought (HANDOVER section 0).
-  const published = JSON.stringify({ menu, SETS, OCCASIONS });
+  const questions = faq({ fee: DELIVERY_FEE, freeBoxes: FREE_DELIVERY_BOXES, zones, slots: deliverySlots, days: ORDER_DAYS });
+  const published = JSON.stringify({ menu, SETS, OCCASIONS, questions });
   for (const word of ["โครงการหลวง", "คีโต", "ไม่เติมน้ำตาล", "รักษา", "ป้องกันโรค", "ลดน้ำหนักได้"]) {
     assert.ok(!published.includes(word), word);
   }

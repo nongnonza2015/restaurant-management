@@ -9,13 +9,15 @@ import {
 } from "lucide-react";
 import { SHOP_NAME } from "@/lib/brand";
 import {
-  addToCart, type Cart, changeQuantity, DELIVERY_FEE, DELIVERY_TERMS, deliveryDays, dropLonelyExtras, FREE_DELIVERY_BOXES,
-  formatOrder, hasBox, lineOrderUrl, matchesDish, MAX_QUANTITY, parseCartParam, readCart, splitDelivery, summarize,
+  addToCart, type Cart, changeQuantity, DELIVERY_FEE, DELIVERY_TERMS, dropLonelyExtras, FREE_DELIVERY_BOXES, formatOrder,
+  hasBox, lineOrderUrl, matchesDish, MAX_QUANTITY, openSlots, ORDER_DAYS, orderDays, parseCartParam, readCart,
+  splitDelivery, summarize,
 } from "@/lib/shop-cart";
-import { useBangkokToday } from "@/lib/use-today";
+import { useBangkokTime, useBangkokToday } from "@/lib/use-today";
 import {
   boxes, categoryBySlug, deliverySlots, type Dish, EXTRAS, extras, logo, menu, menuConfirmed, zones,
 } from "./catalog";
+import { faq } from "./faq";
 import { CONCEPT, findSet, type MealSet, OCCASIONS, SETS, setSummary } from "./sets";
 import BudgetPlanner, { baht } from "./budget-planner";
 import s from "./shop.module.css";
@@ -27,6 +29,7 @@ const categories = [
 ] as const;
 const occasionIcons = { self: Heart, team: UsersRound, elders: HandHeart } as const;
 const noteIdeas = ["ไม่เผ็ด", "ขอรสไม่เผ็ด ลดเค็ม", "แยกน้ำจิ้ม", "ไม่รับช้อนส้อม"];
+const questions = faq({ fee: DELIVERY_FEE, freeBoxes: FREE_DELIVERY_BOXES, zones, slots: deliverySlots, days: ORDER_DAYS });
 
 const storageKey = menuConfirmed ? "lablarr-cart" : "lablarr-preview-cart";
 function subscribeToCart(refresh: () => void) {
@@ -190,13 +193,19 @@ type OrderProps = { summary: ReturnType<typeof summarize>; shopUrl: string | nul
 // the last box (also from another tab) unmounts this form and clears them.
 function Checkout({ summary, lineId, shopUrl }: OrderProps & { lineId: string | null }) {
   const today = useBangkokToday();
-  const days = deliveryDays(today);
+  const now = useBangkokTime();
+  const days = orderDays(today, now, deliverySlots);
   const [area, setArea] = useState("");
   const [note, setNote] = useState("");
   const [day, setDay] = useState("");
   const [slot, setSlot] = useState("");
   const [status, onCopy] = useState<CopyStatus>(null);
-  const when = [days.find(option => option.value === day)?.label, slot && `ช่วง ${slot}`].filter(Boolean).join(" ");
+  // A day or slot that has passed while the cart was open (or today's morning slots) is simply no longer chosen.
+  const chosenDay = days.some(option => option.value === day) ? day : "";
+  const slots = openSlots(deliverySlots, chosenDay, today, now);
+  const chosenSlot = slots.includes(slot) ? slot : "";
+  const when = [days.find(option => option.value === chosenDay)?.label, chosenSlot && `ช่วง ${chosenSlot}`]
+    .filter(Boolean).join(" ");
   const order = formatOrder(summary, area, note, when);
   const message = menuConfirmed ? order : `[สอบถามจากเมนูและราคาตัวอย่าง]\n${order}`;
   const picked = note.split(" · ").map(part => part.trim()).filter(Boolean);
@@ -221,15 +230,15 @@ function Checkout({ summary, lineId, shopUrl }: OrderProps & { lineId: string | 
       </label>
       <div className={s.when}>
         <label>วันที่อยากรับ
-          <select className={s.field} value={day} onChange={e => setDay(e.target.value)} disabled={!days.length}>
+          <select className={s.field} value={chosenDay} onChange={e => setDay(e.target.value)} disabled={!days.length}>
             <option value="">ยังไม่ระบุ</option>
             {days.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </label>
         <label>ช่วงเวลา
-          <select className={s.field} value={slot} onChange={e => setSlot(e.target.value)}>
+          <select className={s.field} value={chosenSlot} onChange={e => setSlot(e.target.value)}>
             <option value="">ยังไม่ระบุ</option>
-            {deliverySlots.map(option => <option key={option} value={option}>{option}</option>)}
+            {slots.map(option => <option key={option} value={option}>{option}</option>)}
           </select>
         </label>
       </div>
@@ -602,6 +611,15 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
                 <MessageCircle size={20} /> เพิ่มเพื่อน LINE ร้าน {lineId}
               </a>
             )}
+            <div id="faq" className={s.faq}>
+              <h3>คำถามที่พบบ่อย</h3>
+              {questions.map(({ question, answer }) => (
+                <details key={question}>
+                  <summary>{question}</summary>
+                  <p>{answer}</p>
+                </details>
+              ))}
+            </div>
           </div>
         </section>
       </main>
