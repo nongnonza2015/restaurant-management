@@ -336,7 +336,7 @@ export default function PayoutsPage() {
               {batches.length === 0 ? (
                 <p className="text-sm text-slate-600">ยังไม่มีการจับคู่ยอดโอน</p>
               ) : (
-                <div className="overflow-x-auto">
+                <div className="relative overflow-x-auto">
                   <table className="w-full min-w-[720px] text-sm">
                     <thead className="bg-slate-50 text-left text-slate-700">
                       <tr>

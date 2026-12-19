@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   APP_CHANNELS,
   CHANNEL_LABELS,
+  EXPENSE_CATEGORIES,
   SALES_CHANNELS,
   VAT_REGISTRATION_THRESHOLD,
   WALK_IN_CHANNEL,
@@ -11,8 +12,10 @@ import {
   isMissingFeature,
   isMissingFinanceTable,
   projectYearSales,
+  suggestExpenseCategory,
   vatStatus,
 } from "./finance.ts";
+import { formatAuditValue } from "./audit.ts";
 import { addDays, daysBetween, formatThaiDate, signedBaht } from "./format.ts";
 
 test("vatStatus warns at 80% and flags 100%", () => {
@@ -74,4 +77,18 @@ test("signedBaht keeps the sign visible and treats tiny differences as zero", ()
   assert.equal(signedBaht(12), "+฿12.00");
   assert.equal(signedBaht(-3.5), "−฿3.50");
   assert.equal(signedBaht(0.001), "฿0.00");
+});
+
+test("the description of a bill points to its category", () => {
+  const cases = {
+    "ค่าไฟเดือน ธ.ค.": "utilities", "ทิชชู่ 6 ม้วน": "supplies", "น้ำยาล้างจาน": "supplies", "ค่าน้ำแข็ง": "supplies",
+    "แก๊สถัง 15 กก.": "gas", "หมึกเติมตรายาง": "bags", "ต่ออายุโดเมน": "software", "LINE OA รายเดือน": "software",
+    "ค่าส่งให้ลูกค้า": "transport", "น้ำมันรถ": "transport", "ซื้อของทดลองสูตรใหม่": "testing", "คืนเงินลูกค้า": "refund", "ซ่อมเตาแก๊ส": "equipment", "ค่าเช่าที่จอดรถ": "rent",
+  };
+  for (const [text, category] of Object.entries(cases)) assert.equal(suggestExpenseCategory(text), category, text);
+  assert.equal(suggestExpenseCategory("ซื้อของ"), null, "no guess is better than a wrong one");
+});
+
+test("the change history shows every expense category by the same name as the expenses page", () => {
+  for (const { value, label } of EXPENSE_CATEGORIES) assert.equal(formatAuditValue("category", value), label);
 });

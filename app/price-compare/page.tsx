@@ -870,7 +870,7 @@ export default function PriceComparePage() {
                   {folderQuotes.length === 0 ? (
                     <p className="text-sm text-slate-600">ยังไม่มีราคา จดราคาแรกจากฟอร์มด้านบน</p>
                   ) : (
-                    <div className="md:overflow-x-auto">
+                    <div className="relative md:overflow-x-auto">
                       <table aria-label="ราคาทั้งหมดในแฟ้มนี้" role="table" className="block w-full text-sm md:table md:min-w-[640px]">
                         <thead role="rowgroup" className="sr-only bg-slate-50 text-slate-700 md:not-sr-only md:table-header-group">
                           <tr role="row">
