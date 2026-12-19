@@ -462,12 +462,14 @@ await db.exec(`
   CREATE TABLE public.price_quotes (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(), organization_id uuid NOT NULL, folder_id uuid NOT NULL,
     source_name text NOT NULL, price numeric(14,2) NOT NULL CHECK (price > 0),
-    pack_qty numeric(14,3) NOT NULL CHECK (pack_qty > 0), unit_code text NOT NULL);
+    pack_qty numeric(14,3) NOT NULL CHECK (pack_qty > 0), unit_code text NOT NULL,
+    observed_on date NOT NULL DEFAULT current_date);
   ALTER TABLE public.price_quotes ENABLE ROW LEVEL SECURITY;
   REVOKE ALL ON TABLE public.price_quotes FROM PUBLIC, anon, authenticated;
   GRANT SELECT, DELETE ON TABLE public.price_quotes TO authenticated;
-  GRANT INSERT (organization_id, folder_id, source_name, price, pack_qty, unit_code) ON public.price_quotes TO authenticated;
-  GRANT UPDATE (source_name, price, pack_qty, unit_code) ON public.price_quotes TO authenticated;
+  GRANT INSERT (organization_id, folder_id, source_name, price, pack_qty, unit_code, observed_on)
+    ON public.price_quotes TO authenticated;
+  GRANT UPDATE (source_name, price, pack_qty, unit_code, observed_on) ON public.price_quotes TO authenticated;
   CREATE POLICY price_quotes_select ON public.price_quotes FOR SELECT TO authenticated
     USING ((SELECT private.has_org_role(organization_id, ARRAY['owner', 'manager', 'purchasing', 'kitchen'])));
   CREATE POLICY price_quotes_insert ON public.price_quotes FOR INSERT TO authenticated
@@ -502,6 +504,44 @@ check("purchasing can change the minimum", near(changed.rows[0]?.min_order_qty, 
 await db.exec("SET ROLE anon");
 e = await fails(() => addQuote("5"));
 check("anon cannot record prices", e?.code === "42501", e?.message);
+await db.exec("RESET ROLE; RESET app.organization_id; SET app.role = 'owner'");
+
+console.log("== supplier promotions in price-compare folders (202612190004)");
+await db.exec(read("202612190004_price_quote_promotions.sql"));
+await db.exec(read("202612190004_price_quote_promotions.sql"));
+check("supplier promotion migration runs twice without error", true);
+const addSupplierPromo = (startsOn, endsOn, observedOn = "2026-12-19") => db.query(
+  `INSERT INTO public.price_quotes (organization_id, folder_id, source_name, price, pack_qty, unit_code, observed_on,
+     promo_starts_on, promo_ends_on)
+   VALUES ($1, $2, 'Makro', 69, 1, 'kg', $3, $4, $5) RETURNING id, promo_starts_on, promo_ends_on`,
+  [org, priceFolder, observedOn, startsOn, endsOn]);
+await db.exec(`SET ROLE authenticated; SET app.organization_id = '${org}'; SET app.role = 'kitchen'`);
+const promoQuote = (await addSupplierPromo(null, "2026-12-31")).rows[0];
+check("any member can record a promotion that ends on 31 December", !!promoQuote?.id && promoQuote.promo_starts_on === null,
+  JSON.stringify(promoQuote));
+const dated = (await addSupplierPromo("2026-12-20", "2026-12-25")).rows[0];
+check("a promotion can start after the day it was seen", !!dated?.id, JSON.stringify(dated));
+check("a one-day promotion and one recorded after it started are allowed",
+  !(await fails(() => addSupplierPromo(null, "2026-12-19"))) && !(await fails(() => addSupplierPromo("2026-12-01", "2026-12-24"))));
+const badPromos = [];
+for (const [label, startsOn, endsOn] of [
+  ["start without an end", "2026-12-20", null], ["end before start", "2026-12-25", "2026-12-20"],
+  ["end before the day it was seen", null, "2026-12-18"], ["longer than a year", null, "2027-12-21"],
+]) {
+  if (!(await fails(() => addSupplierPromo(startsOn, endsOn)))) badPromos.push(label);
+}
+check("a promotion without an end, ending before it starts or lasting over a year is refused",
+  badPromos.length === 0, badPromos.join(", "));
+changed = await db.query("UPDATE public.price_quotes SET promo_ends_on = '2026-12-30' WHERE id = $1 RETURNING id", [promoQuote.id]);
+check("kitchen cannot change a recorded promotion", changed.rows.length === 0, JSON.stringify(changed.rows));
+await db.exec("SET app.role = 'purchasing'");
+changed = await db.query("UPDATE public.price_quotes SET promo_ends_on = '2026-12-30' WHERE id = $1 RETURNING promo_ends_on",
+  [promoQuote.id]);
+check("purchasing can change when a promotion ends", changed.rows[0]?.promo_ends_on instanceof Date
+  || changed.rows[0]?.promo_ends_on === "2026-12-30", JSON.stringify(changed.rows));
+await db.exec("SET ROLE anon");
+e = await fails(() => addSupplierPromo(null, "2026-12-31"));
+check("anon cannot record promotions", e?.code === "42501", e?.message);
 await db.exec("RESET ROLE; RESET app.organization_id; SET app.role = 'owner'");
 
 console.log("== delete unused ingredients, suppliers and recipes (202612190001)");
@@ -653,9 +693,18 @@ check("the security audit script runs and ends with a summary row", !!byNo[99], 
 const failing = auditRows.filter((r) => r.status === "FAIL" && r.no !== 99);
 check("a database with every migration applied has no FAIL row", failing.length === 0,
   JSON.stringify(failing.map((r) => [r.no, r.detail])));
-const migrationChecks = [50, 51, 52, 53, 54, 55, 56].map((n) => byNo[n]);
-check("every migration check passes (functions, triggers, sales, payout, promotion, bulk price and true cost versions)",
+const migrationChecks = [50, 51, 52, 53, 54, 55, 56, 57].map((n) => byNo[n]);
+check("every migration check passes (functions, triggers, sales, payout, promotion, bulk price, true cost and supplier promotion versions)",
   migrationChecks.every((row) => row?.status === "OK"), JSON.stringify(migrationChecks));
+
+await db.exec("BEGIN");
+await db.exec("ALTER TABLE public.price_quotes DROP COLUMN promo_ends_on");
+const missingSupplierPromo = (await db.query(auditSql)).rows.find((row) => row.no === 57);
+await db.exec("ROLLBACK");
+check("the audit flags a database without supplier promotions (202612190004)",
+  missingSupplierPromo?.status === "FAIL" && /promo_ends_on/.test(missingSupplierPromo.detail)
+    && !/promo_starts_on/.test(missingSupplierPromo.detail) && /202612190004/.test(missingSupplierPromo.fix),
+  JSON.stringify(missingSupplierPromo));
 
 await db.exec("BEGIN");
 await db.exec("ALTER TABLE public.price_quotes DROP COLUMN min_order_qty");

@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
 import { comparisonPerPurchaseUnit, PER_UNIT, purchaseUnitPrice, roundQty, supplierTiers } from "@/lib/bulk-price";
 import { readFolderPrices, type FolderPriceQuote } from "@/lib/price-quotes";
+import { useBangkokToday } from "@/lib/use-today";
 
 type Ingredient = {
   id: string;
@@ -89,6 +90,8 @@ function newItem(): POItemForm {
 export default function NewPurchaseOrderPage() {
   const router = useRouter();
   const supabase = createClient();
+  // Supplier promotions in the price folders count only on the days they run.
+  const today = useBangkokToday();
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -243,7 +246,8 @@ export default function NewPurchaseOrderPage() {
     folderIngredient,
     (ingredientId) => unitByCode[ingredients.find((entry) => entry.id === ingredientId)?.base_unit_code ?? ""],
     (code) => unitByCode[code],
-  ), [suppliers, supplierId, priceQuotes, folderIngredient, ingredients, unitByCode]);
+    today,
+  ), [suppliers, supplierId, priceQuotes, folderIngredient, ingredients, unitByCode, today]);
 
   /** How many kg / litres / pieces one purchase unit of the line holds, with the factor create_purchase_order uses. */
   function perPurchaseUnit(item: POItemForm) {
@@ -755,6 +759,11 @@ export default function NewPurchaseOrderPage() {
                             {bahtFormat.format(hint.tier.perUnit)}/{hint.label}
                             {hint.tier.minQty > 0 && ` (ราคาซื้อตั้งแต่ ${qtyFormat.format(hint.tier.minQty)} ${hint.label})`}
                             {" · จด "}{quoteDate.format(new Date(`${hint.tier.quote.observed_on}T00:00:00Z`))}
+                            {hint.tier.promo && (
+                              <strong className="font-semibold text-rose-700">
+                                {" · ราคาโปรถึง "}{quoteDate.format(new Date(`${hint.tier.promo.to}T00:00:00Z`))}
+                              </strong>
+                            )}
                           </span>
                         )}
                         {!usesFolderPrice && hint.unitPrice !== null && (

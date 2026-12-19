@@ -1,7 +1,8 @@
 -- ONE-PASTE FILE, 19 December 2026. Holds every migration since 9 December, in order:
 --   0016 anon rights, 0017 payouts, 202612110001 promotional prices, 202612110002 bulk prices,
 --   202612110003 audit of promotional prices, 202612190001 deleting unused items,
---   202612190002 estimated prices + true cost + menu set, 202612190003 expense categories
+--   202612190002 estimated prices + true cost + menu set, 202612190003 expense categories,
+--   202612190004 supplier promotions in the price book
 -- How: Supabase Dashboard -> SQL Editor -> New query -> paste this whole file -> Run.
 -- Every part is safe to run twice, so it does not matter that the first four were already run.
 -- If it stops with an error, send the error text and the line "-- ===== file: ..." just above it to whoever
@@ -857,5 +858,46 @@ ALTER TABLE public.expenses ADD CONSTRAINT expenses_category_check CHECK (catego
     'rent', 'utilities', 'gas', 'labor', 'supplies', 'bags', 'equipment', 'transport', 'marketing', 'software',
     'testing', 'fees', 'refund', 'other'
 ));
+
+COMMIT;
+
+
+-- ===== file: supabase/migrations/202612190004_price_quote_promotions.sql =====
+-- Supplier promotions in price-compare folders (/price-compare): a recorded price can be a promotion that only
+-- holds for a while, e.g. "69 ฿/kg until 31 December". promo_ends_on is the promotion's last day, promo_starts_on
+-- its first day (NULL = from observed_on, the day the price was seen). Both NULL = a normal price.
+-- The app counts a promotion only from its first to its last day, then goes back to the normal price.
+-- Safe to run more than once.
+
+BEGIN;
+
+ALTER TABLE public.price_quotes
+    ADD COLUMN IF NOT EXISTS promo_starts_on date,
+    ADD COLUMN IF NOT EXISTS promo_ends_on date;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'price_quotes_promo_dates_check'
+          AND conrelid = 'public.price_quotes'::regclass
+    ) THEN
+        -- A first day needs a last day; the last day is not before the first one, and a promotion lasts at most
+        -- a year (a typed year far off would otherwise make a promotion look like the normal price for ever).
+        ALTER TABLE public.price_quotes ADD CONSTRAINT price_quotes_promo_dates_check CHECK (
+            (promo_starts_on IS NULL AND promo_ends_on IS NULL)
+            OR (
+                promo_ends_on IS NOT NULL
+                AND promo_ends_on >= COALESCE(promo_starts_on, observed_on)
+                AND promo_ends_on - COALESCE(promo_starts_on, observed_on) <= 366
+            )
+        );
+    END IF;
+END $$;
+
+-- Column-level grants (see 202612090004): allow the new columns only. Row access stays with the existing policies:
+-- every member may record a price, only owner / manager / purchasing may change one.
+GRANT INSERT (promo_starts_on, promo_ends_on) ON public.price_quotes TO authenticated;
+GRANT UPDATE (promo_starts_on, promo_ends_on) ON public.price_quotes TO authenticated;
 
 COMMIT;

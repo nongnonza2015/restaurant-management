@@ -234,6 +234,27 @@ results AS (
               AND pg_get_constraintdef(k.oid) LIKE '%supplies%'))
     ) AS w(name, present)
     WHERE NOT w.present
+
+    UNION ALL
+    SELECT 57, 'ราคาโปรโมชันของผู้จำหน่ายในแฟ้มราคายังติดตั้งไม่ครบ',
+           CASE WHEN count(*) = 0 THEN 'OK' ELSE 'FAIL' END,
+           COALESCE(string_agg(w.name, ', ' ORDER BY w.name), '-'),
+           'รัน 202612190004_price_quote_promotions.sql'
+    FROM (VALUES
+        ('คอลัมน์ price_quotes.promo_starts_on', EXISTS (
+            SELECT 1 FROM pg_attribute a
+            WHERE a.attrelid = to_regclass('public.price_quotes')
+              AND a.attname = 'promo_starts_on' AND NOT a.attisdropped)),
+        ('คอลัมน์ price_quotes.promo_ends_on', EXISTS (
+            SELECT 1 FROM pg_attribute a
+            WHERE a.attrelid = to_regclass('public.price_quotes')
+              AND a.attname = 'promo_ends_on' AND NOT a.attisdropped)),
+        ('ตัวตรวจวันที่ price_quotes_promo_dates_check', EXISTS (
+            SELECT 1 FROM pg_constraint k
+            WHERE k.conrelid = to_regclass('public.price_quotes')
+              AND k.conname = 'price_quotes_promo_dates_check'))
+    ) AS w(name, present)
+    WHERE NOT w.present
 )
 SELECT no, check_name, status, detail, fix
 FROM results

@@ -9,13 +9,18 @@ export const PRICE_QUOTE_COLUMNS =
 /**
  * Reads every price recorded by a shop, newest first. Newest columns first: before a migration runs its columns
  * do not exist yet (42703), so it falls back step by step and says which extras were there:
- * netCost = discount_amount / shipping_amount (202612090009), bulk = min_order_qty (202612110002).
+ * netCost = discount_amount / shipping_amount (202612090009), bulk = min_order_qty (202612110002),
+ * promo = promo_starts_on / promo_ends_on (202612190004).
  */
 export async function readPriceQuotes<T>(supabase: SupabaseClient, organizationId: string, columns = PRICE_QUOTE_COLUMNS) {
   const attempts = [
-    { select: `${columns}, discount_amount, shipping_amount, min_order_qty`, netCost: true, bulk: true },
-    { select: `${columns}, discount_amount, shipping_amount`, netCost: true, bulk: false },
-    { select: columns, netCost: false, bulk: false },
+    {
+      select: `${columns}, discount_amount, shipping_amount, min_order_qty, promo_starts_on, promo_ends_on`,
+      netCost: true, bulk: true, promo: true,
+    },
+    { select: `${columns}, discount_amount, shipping_amount, min_order_qty`, netCost: true, bulk: true, promo: false },
+    { select: `${columns}, discount_amount, shipping_amount`, netCost: true, bulk: false, promo: false },
+    { select: columns, netCost: false, bulk: false, promo: false },
   ];
   for (const [index, attempt] of attempts.entries()) {
     try {
@@ -24,7 +29,7 @@ export async function readPriceQuotes<T>(supabase: SupabaseClient, organizationI
         .eq("organization_id", organizationId).order("observed_on", { ascending: false })
         .order("created_at", { ascending: false }).order("id").range(from, to)
         .overrideTypes<T[], { merge: false }>());
-      return { rows, netCost: attempt.netCost, bulk: attempt.bulk };
+      return { rows, netCost: attempt.netCost, bulk: attempt.bulk, promo: attempt.promo };
     } catch (error) {
       if ((error as { code?: string }).code !== "42703" || index === attempts.length - 1) throw error;
     }

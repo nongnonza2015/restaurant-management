@@ -827,7 +827,8 @@ useEffect(() => {
     folderPrices?.folderIngredient ?? {},
     (ingredientId) => unitByCode[ingredients.find((item) => item.id === ingredientId)?.base_unit_code ?? ""],
     (code) => unitByCode[code],
-  ), [suppliers, supplierId, folderPrices, ingredients, unitByCode]);
+    today, // supplier promotions count only on the days they run
+  ), [suppliers, supplierId, folderPrices, ingredients, unitByCode, today]);
 
   const ingredientsWithPrices = useMemo(
     () => new Set((folderPrices?.quotes ?? []).map((quote) => folderPrices?.folderIngredient[quote.folder_id])),
@@ -1910,6 +1911,11 @@ useEffect(() => {
                               {formatCurrency(hint.tier.perUnit)}/{hint.label}
                               {hint.tier.minQty > 0 && ` (ราคาซื้อตั้งแต่ ${formatNumber(hint.tier.minQty)} ${hint.label})`}
                               {" · จด "}{formatThaiDate(hint.tier.quote.observed_on)}
+                              {hint.tier.promo && (
+                                <strong className="font-semibold text-rose-700">
+                                  {" · ราคาโปรถึง "}{formatThaiDate(hint.tier.promo.to)}
+                                </strong>
+                              )}
                               {usesFolderPrice && " · ถ้าบิลจริงไม่ตรง พิมพ์ทับได้"}
                             </p>
                           )}

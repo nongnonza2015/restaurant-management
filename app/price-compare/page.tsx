@@ -7,7 +7,8 @@ import { ArrowDown, ExternalLink, FolderOpen, FolderPlus, PackageCheck, Plus, Se
 import { createClient } from "@/lib/supabase/client";
 import { readAll } from "@/lib/read-all";
 import {
-  currentTiers, netPrice, nextCheaperTier, PER_UNIT, priceForQuantity, quoteMinQty, quotePerUnit, roundQty, sourceKey,
+  currentTiers, netPrice, nextCheaperTier, PER_UNIT, priceForQuantity, promoStatus, promoWindow, quoteMinQty, quotePerUnit,
+  roundQty, sourceKey, type PromoWindow,
 } from "@/lib/bulk-price";
 import { readPriceQuotes } from "@/lib/price-quotes";
 import { SHOP_NAME_EN } from "@/lib/brand";
@@ -48,11 +49,24 @@ type Quote = {
   shipping_amount?: number;
   // Added by 202612110002_price_quote_bulk_tiers.sql: the price holds from this amount (in unit_code). Null = no minimum.
   min_order_qty?: number | null;
+  // Added by 202612190004_price_quote_promotions.sql: a supplier promotion's first and last day. Null = normal price.
+  promo_starts_on?: string | null;
+  promo_ends_on?: string | null;
 };
 
 const NET_COST_HINT = "รันไฟล์ 202612090009_price_quote_net_cost.sql ใน Supabase เพื่อใช้ช่องส่วนลดและค่าส่ง";
-const BULK_HINT = "รันไฟล์ 202612110002_price_quote_bulk_tiers.sql ใน Supabase เพื่อจดราคาเมื่อซื้อจำนวนมาก";
+/** The one file the owner pastes into the Supabase SQL Editor to bring the database up to date. */
+const RUN_ALL_FILE = "supabase/pending/RUN-ALL-2026-12-19.sql";
 const STALE_DAYS = 60;
+/** A promotion longer than this is refused (price_quotes_promo_dates_check). */
+const MAX_PROMO_DAYS = 366;
+
+type PriceKind = "normal" | "bulk" | "promo";
+const PRICE_KINDS: { value: PriceKind; label: string; example: string }[] = [
+  { value: "normal", label: "ราคาปกติ", example: "ราคาป้ายทั่วไป ซื้อเท่าไรก็ราคานี้" },
+  { value: "bulk", label: "ราคาซื้อล็อตใหญ่", example: "ราคาส่งเมื่อซื้อถึงจำนวนขั้นต่ำ เช่น ปกติ 89 บาท/กก. ซื้อตั้งแต่ 5 กก. ได้ 79 บาท/กก." },
+  { value: "promo", label: "ราคาโปรโมชัน", example: "ลดราคาช่วงหนึ่ง เช่น 69 บาท/กก. ถึง 31 ธ.ค. หมดโปรแล้วระบบกลับไปใช้ราคาปกติเอง" },
+];
 
 function daysBetween(fromIso: string, toIso: string) {
   return Math.round((Date.parse(`${toIso}T00:00:00Z`) - Date.parse(`${fromIso}T00:00:00Z`)) / 86_400_000);
@@ -133,8 +147,12 @@ export default function PriceComparePage() {
   const [discount, setDiscount] = useState("");
   const [shipping, setShipping] = useState("");
   const [minOrderQty, setMinOrderQty] = useState("");
+  const [priceKind, setPriceKind] = useState<PriceKind>("normal");
+  const [promoStartsOn, setPromoStartsOn] = useState("");
+  const [promoEndsOn, setPromoEndsOn] = useState("");
   const [netCostReady, setNetCostReady] = useState(true);
   const [bulkReady, setBulkReady] = useState(true);
+  const [promoReady, setPromoReady] = useState(true);
   const [today, setToday] = useState("");
   // How much the shop plans to buy, per folder, in the comparison unit (kg / litre / piece).
   const [plan, setPlan] = useState<{ folderId: string; value: string } | null>(null);
@@ -146,10 +164,11 @@ export default function PriceComparePage() {
   // ----------------------------------------
 
   const readQuotes = useCallback(async (orgId: string) => {
-    // Falls back to older columns until 202612090009 / 202612110002 are run, and says which ones are there.
-    const { rows, netCost, bulk } = await readPriceQuotes<Quote>(supabase, orgId);
+    // Falls back to older columns until 202612090009 / 202612110002 / 202612190004 are run, and says which are there.
+    const { rows, netCost, bulk, promo } = await readPriceQuotes<Quote>(supabase, orgId);
     setNetCostReady(netCost);
     setBulkReady(bulk);
+    setPromoReady(promo);
     return rows;
   }, [supabase]);
 
@@ -251,12 +270,20 @@ export default function PriceComparePage() {
     [unitByCode]
   );
 
-  // Every source's current prices: the newest one per minimum (normal price, from 5 kg, from 20 kg...).
+  // Every source's prices today: the newest one per minimum (normal price, from 5 kg, from 20 kg...), or a cheaper
+  // promotion running today. Ended and future promotions do not count.
   const sourceTiers = useMemo(() => currentTiers(folderQuotes.flatMap((q) => {
     const p = perUnit(q);
     if (!p || p.dimension !== mainDimension) return [];
-    return [{ quote: q, source: sourceKey(q.source_name), perUnit: p.value, minQty: minQtyOf(q) }];
-  })), [folderQuotes, perUnit, mainDimension, minQtyOf]); // folderQuotes is already newest-first
+    return [{ quote: q, source: sourceKey(q.source_name), perUnit: p.value, minQty: minQtyOf(q), promo: promoWindow(q) }];
+  }), today), [folderQuotes, perUnit, mainDimension, minQtyOf, today]); // folderQuotes is already newest-first
+  // Sources whose only prices are promotions that ended or have not started: nothing to compare until a normal price.
+  const promoOnlySources = useMemo(() => {
+    const counted = new Set(sourceTiers.map((tiers) => sourceKey(tiers[0].quote.source_name)));
+    return [...new Map(folderQuotes
+      .filter((q) => perUnit(q)?.dimension === mainDimension && !counted.has(sourceKey(q.source_name)))
+      .map((q) => [sourceKey(q.source_name), q.source_name])).values()];
+  }, [sourceTiers, folderQuotes, perUnit, mainDimension]);
 
   const planText = plan?.folderId === selectedId ? plan.value : "";
   const plannedQty = Number(planText) > 0 && Number.isFinite(Number(planText)) ? Number(planText) : 0;
@@ -272,6 +299,7 @@ export default function PriceComparePage() {
     [sourceTiers, plannedQty]
   );
   const hasBulkPrices = sourceTiers.some((tiers) => tiers.some((tier) => tier.minQty > 0));
+  const hasRunningPromo = sourceTiers.some((tiers) => tiers.some((tier) => tier.promo));
 
   const perLabel = mainDimension ? PER_UNIT[mainDimension]?.label ?? "" : "";
   const cheapest = latestBySource[0];
@@ -292,9 +320,10 @@ export default function PriceComparePage() {
   );
   const activeHistorySource = sourceOptions.find((s) => sourceKey(s) === sourceKey(historySource)) ?? sourceOptions[0] ?? "";
   // One line per source: its lowest tier only (the normal price when there is one), so bulk prices do not zigzag it.
+  // Promotions are left out for the same reason: the line shows how the normal price moves.
   const { historyData, historyMinQty } = useMemo(() => {
     const rows = folderQuotes.filter((q) => sourceKey(q.source_name) === sourceKey(activeHistorySource)
-      && perUnit(q)?.dimension === mainDimension);
+      && perUnit(q)?.dimension === mainDimension && !promoWindow(q));
     const lowestMin = rows.length ? Math.min(...rows.map(minQtyOf)) : 0;
     const byDay = new Map<string, number>();
     for (const q of [...rows].reverse()) {
@@ -324,6 +353,24 @@ export default function PriceComparePage() {
     discount_amount: Number(discount) || 0, shipping_amount: Number(shipping) || 0,
   }) : null;
   const isStale = (q: Quote) => Boolean(today) && daysBetween(q.observed_on, today) > STALE_DAYS;
+  const formatDay = (iso: string) => thaiDate.format(new Date(`${iso}T00:00:00Z`));
+  /** What a promotion's badge says today, and how to colour it. */
+  const promoLabel = (window: PromoWindow) => {
+    const status = promoStatus(window, today);
+    if (status === "upcoming") return { status, text: `โปรเริ่ม ${formatDay(window.from)} ถึง ${formatDay(window.to)}` };
+    if (status === "ended") return { status, text: `โปรหมดแล้ว (${formatDay(window.to)})` };
+    const left = daysBetween(today, window.to);
+    const soon = left === 0 ? " · วันนี้วันสุดท้าย" : left <= 7 ? ` · หมดในอีก ${left} วัน` : "";
+    return { status, text: `ราคาโปรถึง ${formatDay(window.to)}${soon}` };
+  };
+  const promoBadge = (window: PromoWindow | null, extra = "") => {
+    if (!window) return null;
+    const { status, text } = promoLabel(window);
+    const tone = status === "active" ? "bg-rose-100 text-rose-800" : "bg-slate-100 text-slate-600";
+    return <span className={`inline-block rounded-lg px-1.5 py-0.5 text-xs font-medium ${tone} ${extra}`}>{text}</span>;
+  };
+  const priceKindOf = (q: Quote) => (promoWindow(q) ? "โปรโมชัน" : Number(q.min_order_qty ?? 0) > 0 ? "ซื้อล็อตใหญ่" : "ปกติ");
+  const missingKinds = [!bulkReady && "ราคาซื้อล็อตใหญ่", !promoReady && "ราคาโปรโมชัน"].filter(Boolean) as string[];
 
   // Excel copy of the open folder: the comparison for the planned amount, then every recorded price.
   const excelSheets: SheetSpec[] = !selected ? [] : [
@@ -341,7 +388,10 @@ export default function PriceComparePage() {
         ...latestBySource.map((row) => [
           row.quote.source_name, row.perUnit, row.minQty > 0 ? row.minQty : null,
           ...(plannedQty > 0 ? [row.perUnit * plannedQty] : []),
-          row.next ? `ตั้งแต่ ${number.format(row.next.minQty)} ${perLabel} ได้ ${baht.format(row.next.perUnit)}/${perLabel}` : "",
+          [
+            row.promo ? `ราคาโปรถึง ${formatDay(row.promo.to)}` : "",
+            row.next ? `ตั้งแต่ ${number.format(row.next.minQty)} ${perLabel} ได้ ${baht.format(row.next.perUnit)}/${perLabel}` : "",
+          ].filter(Boolean).join(" · "),
           row.quote.observed_on,
         ]),
         ...minimumNotReached.map((tier) => [
@@ -359,15 +409,18 @@ export default function PriceComparePage() {
         { header: "ราคาป้าย", kind: "money" }, { header: "ส่วนลด", kind: "money" }, { header: "ค่าส่ง", kind: "money" },
         { header: "ราคาสุทธิ", kind: "money" }, { header: "ปริมาณ", kind: "number" }, { header: "หน่วย" },
         { header: "ราคานี้เมื่อซื้อตั้งแต่ (หน่วยเดียวกับปริมาณ)", kind: "number" },
+        { header: "ประเภทราคา" }, { header: "โปรเริ่ม", kind: "date" }, { header: "โปรถึง", kind: "date" },
         { header: "ราคาต่อหน่วยเทียบ", kind: "money" }, { header: "หน่วยเทียบ" }, { header: "หมายเหตุ" }, { header: "ลิงก์" },
       ],
       rows: folderQuotes.map((q) => {
         const p = perUnit(q);
+        const promo = promoWindow(q);
         return [
           q.observed_on, q.source_name, SOURCE_LABEL[q.source_type] ?? q.source_type, q.product_name,
           Number(q.price), Number(q.discount_amount ?? 0), Number(q.shipping_amount ?? 0), netPrice(q),
           Number(q.pack_qty), unitByCode[q.unit_code]?.symbol ?? q.unit_code,
           Number(q.min_order_qty ?? 0) > 0 ? Number(q.min_order_qty) : null,
+          priceKindOf(q), promo?.from ?? null, promo?.to ?? null,
           p?.value ?? null, p?.label ?? "", q.note, q.url,
         ];
       }),
@@ -426,10 +479,35 @@ export default function PriceComparePage() {
       setError("ส่วนลดมากกว่าราคา กรุณาตรวจตัวเลขอีกครั้ง");
       return;
     }
-    const minValue = minOrderQty.trim() === "" ? null : Number(minOrderQty);
-    if (minValue !== null && !(minValue > 0 && minValue <= 999999)) {
-      setError("จำนวนขั้นต่ำต้องมากกว่า 0 (เว้นว่างถ้าเป็นราคาปกติ)");
+    const isBulk = priceKind === "bulk";
+    const isPromo = priceKind === "promo";
+    if ((isBulk && !bulkReady) || (isPromo && !promoReady)) {
+      setError(`ยังจดราคาประเภทนี้ไม่ได้ ให้เจ้าของร้านรันไฟล์ ${RUN_ALL_FILE} ใน Supabase ก่อน`);
       return;
+    }
+    const minValue = priceKind === "normal" || minOrderQty.trim() === "" ? null : Number(minOrderQty);
+    if (isBulk && minValue === null) {
+      setError("ราคาซื้อล็อตใหญ่ต้องใส่จำนวนขั้นต่ำ เช่น ซื้อตั้งแต่ 5 กก.");
+      return;
+    }
+    if (minValue !== null && !(minValue > 0 && minValue <= 999999)) {
+      setError("จำนวนขั้นต่ำต้องมากกว่า 0");
+      return;
+    }
+    const promoFrom = promoStartsOn || observedOn;
+    if (isPromo) {
+      if (!promoEndsOn) {
+        setError("ราคาโปรโมชันต้องใส่วันสุดท้ายของโปร");
+        return;
+      }
+      if (promoEndsOn < promoFrom) {
+        setError("วันสุดท้ายของโปรต้องไม่ก่อนวันเริ่มโปร (ถ้าไม่ใส่วันเริ่ม ใช้วันที่เห็นราคา)");
+        return;
+      }
+      if (daysBetween(promoFrom, promoEndsOn) > MAX_PROMO_DAYS) {
+        setError("โปรโมชันยาวได้ไม่เกิน 1 ปี ถ้าเป็นราคาประจำให้เลือก \"ราคาปกติ\"");
+        return;
+      }
     }
     const cleanUrl = url.trim();
     if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
@@ -451,10 +529,14 @@ export default function PriceComparePage() {
       note: note.trim() || null,
       ...(netCostReady ? { discount_amount: discountValue, shipping_amount: shippingValue } : {}),
       ...(bulkReady ? { min_order_qty: minValue } : {}),
+      ...(promoReady
+        ? { promo_starts_on: isPromo ? promoStartsOn || null : null, promo_ends_on: isPromo ? promoEndsOn : null }
+        : {}),
     });
     setSaving(false);
     if (insertError) { setError(describeError(insertError)); return; }
     setPrice(""); setProductName(""); setUrl(""); setNote(""); setDiscount(""); setShipping(""); setMinOrderQty("");
+    setPriceKind("normal"); setPromoStartsOn(""); setPromoEndsOn("");
     await loadData(organizationId);
     setMessage("บันทึกราคาแล้ว");
   }
@@ -493,6 +575,20 @@ export default function PriceComparePage() {
 
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
         {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p>}
+
+        {!loading && missingKinds.length > 0 && (
+          <section aria-labelledby="database-update-title" className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 sm:p-5">
+            <h2 id="database-update-title" className="font-semibold">
+              ช่อง{missingKinds.join(" และ ")} ยังใช้ไม่ได้ เพราะฐานข้อมูลของร้านยังไม่ได้อัปเดต
+            </h2>
+            <p className="mt-1">ให้เจ้าของร้านทำครั้งเดียว ข้อมูลเดิมไม่หาย และรันซ้ำได้:</p>
+            <ol className="mt-1 list-decimal space-y-0.5 pl-5">
+              <li>เปิด Supabase Dashboard → SQL Editor → New query</li>
+              <li>คัดลอกไฟล์ <code className="break-all rounded bg-white/70 px-1">{RUN_ALL_FILE}</code> ทั้งไฟล์ วาง แล้วกด Run</li>
+              <li>กลับมารีเฟรชหน้านี้ ช่องจะเปิดให้ใช้</li>
+            </ol>
+          </section>
+        )}
 
         {loading ? (
           <p role="status" className="text-sm text-slate-600">กำลังโหลด…</p>
@@ -620,8 +716,8 @@ export default function PriceComparePage() {
                       <div className="min-w-0 max-w-xl">
                         <h3 id="bulk-plan-heading" className="text-lg font-semibold text-emerald-950">ซื้อเท่าไร ได้ราคาเท่าไร</h3>
                         <p className="text-sm text-slate-600">
-                          ใส่จำนวนที่จะซื้อ ระบบเลือกราคาที่ได้จริงของแต่ละแหล่ง เช่น ซื้อตั้งแต่ 5 {perLabel} ได้ราคาส่ง และคิดยอดรวมให้
-                          {!hasBulkPrices && " · จดราคาซื้อจำนวนมากได้ที่ช่อง \"ราคานี้ใช้เมื่อซื้อตั้งแต่\" ในฟอร์มด้านล่าง"}
+                          ใส่จำนวนที่จะซื้อ ระบบเลือกราคาที่ได้จริงวันนี้ของแต่ละแหล่ง ทั้งราคาซื้อล็อตใหญ่และราคาโปรที่ยังไม่หมด แล้วคิดยอดรวมให้
+                          {!hasBulkPrices && " · จดราคาซื้อล็อตใหญ่ได้โดยเลือก \"ราคาซื้อล็อตใหญ่\" ในฟอร์มด้านล่าง"}
                         </p>
                       </div>
                       <label className="text-sm font-medium text-slate-700">
@@ -630,7 +726,7 @@ export default function PriceComparePage() {
                           value={planText} onChange={(e) => setPlan({ folderId: selectedId, value: e.target.value })} placeholder="เช่น 5" />
                       </label>
                     </div>
-                    {(hasBulkPrices || plannedQty > 0) && (
+                    {(hasBulkPrices || hasRunningPromo || plannedQty > 0) && (
                       <ul className="divide-y divide-[#e8eee4] text-sm" aria-label="ราคาที่ได้ตามจำนวนที่ซื้อ">
                         {latestBySource.map((row) => (
                           <li key={row.quote.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2.5">
@@ -641,11 +737,13 @@ export default function PriceComparePage() {
                                   <span className="ml-2 rounded-lg bg-emerald-800 px-1.5 py-0.5 text-xs font-medium text-white">ถูกสุด</span>
                                 )}
                               </p>
+                              {promoBadge(row.promo)}
                               {row.tiers.length > 1 && (
                                 <p className="text-xs text-slate-600">
                                   {row.tiers.map((tier) => (
                                     <span key={tier.quote.id} className={`mr-2 inline-block ${tier.quote.id === row.quote.id ? "font-semibold text-emerald-900" : ""}`}>
-                                      {tier.minQty > 0 ? `ตั้งแต่ ${number.format(tier.minQty)} ${perLabel}` : "ปกติ"} {baht.format(tier.perUnit)}
+                                      {tier.minQty > 0 ? `ตั้งแต่ ${number.format(tier.minQty)} ${perLabel}` : "ปกติ"}
+                                      {tier.promo ? " (โปร)" : ""} {baht.format(tier.perUnit)}
                                     </span>
                                   ))}
                                 </p>
@@ -679,6 +777,11 @@ export default function PriceComparePage() {
                         ))}
                       </ul>
                     )}
+                    {promoOnlySources.length > 0 && (
+                      <p className="text-xs text-slate-600">
+                        ยังไม่นำมาเทียบ: {promoOnlySources.join(", ")} — มีแต่ราคาโปรที่หมดแล้วหรือยังไม่เริ่ม จดราคาปกติของแหล่งนี้เพิ่มเพื่อเทียบ
+                      </p>
+                    )}
                   </section>
                 )}
 
@@ -693,6 +796,7 @@ export default function PriceComparePage() {
                       <p className="mt-2 break-words text-3xl font-bold tabular-nums">{baht.format(cheapest.perUnit)}<span className="text-sm font-medium">/{perLabel}</span></p>
                       <p className="mt-1 break-words text-sm">{cheapest.quote.source_name}</p>
                       {cheapest.minQty > 0 && <p className="text-xs text-emerald-100">ราคาเมื่อซื้อตั้งแต่ {number.format(cheapest.minQty)} {perLabel}</p>}
+                      {cheapest.promo && <p className="mt-1 text-xs font-semibold text-[#f2d99c]">{promoLabel(cheapest.promo).text}</p>}
                       {plannedQty > 0 && <p className="mt-1 text-sm font-semibold tabular-nums">รวม {baht.format(cheapest.perUnit * plannedQty)}</p>}
                       <time dateTime={cheapest.quote.observed_on} className="mt-2 block text-xs text-emerald-100">จดเมื่อ {thaiDate.format(new Date(`${cheapest.quote.observed_on}T00:00:00Z`))}</time>
                       {isStale(cheapest.quote) && (
@@ -768,6 +872,29 @@ export default function PriceComparePage() {
                 {/* Add quote */}
                 <form id="new-price-quote" onSubmit={handleAddQuote} className="lablarr-panel scroll-mt-20 space-y-4 rounded-2xl p-4 sm:p-5">
                   <h3 className="break-words text-lg font-bold text-emerald-950">จดราคาใหม่ · {selected.name}</h3>
+                  <fieldset>
+                    <legend className="mb-1.5 text-sm font-medium text-slate-700">ประเภทราคา</legend>
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      {PRICE_KINDS.map((kind) => {
+                        const unavailable = (kind.value === "bulk" && !bulkReady) || (kind.value === "promo" && !promoReady);
+                        const chosen = priceKind === kind.value;
+                        return (
+                          <label key={kind.value} className={`flex gap-2.5 rounded-xl border p-3 text-sm ${
+                            chosen ? "border-emerald-600 bg-emerald-50" : "border-[#dce5d5] bg-white"
+                          } ${unavailable ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:border-emerald-400"}`}>
+                            <input type="radio" name="price-kind" value={kind.value} checked={chosen} disabled={unavailable}
+                              onChange={() => setPriceKind(kind.value)} className="mt-0.5 size-4 shrink-0 accent-emerald-700" />
+                            <span className="min-w-0">
+                              <span className="block font-semibold text-emerald-950">{kind.label}</span>
+                              <span className="block text-xs text-slate-600">
+                                {unavailable ? "ยังใช้ไม่ได้ ต้องอัปเดตฐานข้อมูลก่อน (ดูกล่องสีเหลืองด้านบน)" : kind.example}
+                              </span>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
                   <div className="grid gap-3 md:grid-cols-3">
                     <label className="text-sm font-medium text-slate-700">
                       ประเภทแหล่ง
@@ -820,12 +947,28 @@ export default function PriceComparePage() {
                         </select>
                       </label>
                     </div>
-                    <label className="text-sm font-medium text-slate-700">
-                      ราคานี้ใช้เมื่อซื้อตั้งแต่ ({unitByCode[unitCode]?.symbol ?? unitCode})
-                      <input className={`${input} mt-1`} type="number" inputMode="decimal" min="0.001" step="any"
-                        value={minOrderQty} onChange={(e) => setMinOrderQty(e.target.value)}
-                        placeholder="เว้นว่าง = ราคาปกติ" disabled={!bulkReady} />
-                    </label>
+                    {priceKind !== "normal" && (
+                      <label className="text-sm font-medium text-slate-700">
+                        {priceKind === "bulk"
+                          ? `ซื้อตั้งแต่ (${unitByCode[unitCode]?.symbol ?? unitCode}) *`
+                          : `โปรนี้ต้องซื้อตั้งแต่ (${unitByCode[unitCode]?.symbol ?? unitCode})`}
+                        <input className={`${input} mt-1`} type="number" inputMode="decimal" min="0.001" step="any"
+                          value={minOrderQty} onChange={(e) => setMinOrderQty(e.target.value)} required={priceKind === "bulk"}
+                          placeholder={priceKind === "bulk" ? "เช่น 5" : "เว้นว่าง = ไม่มีขั้นต่ำ"} disabled={!bulkReady} />
+                      </label>
+                    )}
+                    {priceKind === "promo" && (
+                      <>
+                        <fieldset>
+                          <legend className="mb-1 text-sm font-medium text-slate-700">โปรเริ่ม (เว้นว่าง = วันที่เห็นราคา)</legend>
+                          <ThaiDateInput label="วันเริ่มโปร" value={promoStartsOn} onChange={setPromoStartsOn} yearsForward={1} />
+                        </fieldset>
+                        <fieldset>
+                          <legend className="mb-1 text-sm font-medium text-slate-700">โปรถึงวันที่ (วันสุดท้าย) *</legend>
+                          <ThaiDateInput label="วันสุดท้ายของโปร" value={promoEndsOn} onChange={setPromoEndsOn} yearsForward={2} required />
+                        </fieldset>
+                      </>
+                    )}
                     <fieldset>
                       <legend className="mb-1 text-sm font-medium text-slate-700">วันที่เห็นราคา *</legend>
                       <ThaiDateInput label="วันที่เห็นราคา" value={observedOn} onChange={setObservedOn} required />
@@ -837,7 +980,7 @@ export default function PriceComparePage() {
                     <label className="text-sm font-medium text-slate-700">
                       หมายเหตุ
                       <input className={`${input} mt-1`} value={note} onChange={(e) => setNote(e.target.value)}
-                        placeholder="เช่น ราคาโปรถึงสิ้นเดือน" maxLength={500} />
+                        placeholder="เช่น เฉพาะสมาชิก, เฉพาะสาขานี้" maxLength={500} />
                     </label>
                   </div>
                   <p className="text-xs text-slate-600">
@@ -845,9 +988,7 @@ export default function PriceComparePage() {
                       ? "ค่าส่งใส่เฉพาะส่วนของสินค้านี้ ถ้าสั่งหลายอย่างในบิลเดียวให้แบ่งตามสัดส่วน · ระบบเทียบด้วยราคาสุทธิ = ราคาป้าย − ส่วนลด + ค่าส่ง"
                       : NET_COST_HINT}
                     {" · "}
-                    {bulkReady
-                      ? "ราคาส่งหรือราคาเมื่อซื้อจำนวนมาก ให้จดเป็นอีกรายการของแหล่งเดิมพร้อมจำนวนขั้นต่ำ เช่น ปกติ 89 บาท/กก. และ 79 บาท/กก. เมื่อซื้อตั้งแต่ 5 กก."
-                      : BULK_HINT}
+                    ราคาล็อตใหญ่และราคาโปรให้จดแยกเป็นอีกรายการของแหล่งเดิม ราคาปกติที่จดไว้ยังอยู่ ระบบเลือกราคาที่ถูกกว่าตามจำนวนที่ซื้อและวันที่ให้เอง
                   </p>
                   <div className="flex flex-wrap items-center gap-3">
                     <button type="submit" disabled={saving}
@@ -858,7 +999,10 @@ export default function PriceComparePage() {
                       <p className="text-sm text-slate-700">
                         {(Number(discount) > 0 || Number(shipping) > 0) && <>สุทธิ {baht.format(netPrice({ price: Number(price), discount_amount: Number(discount) || 0, shipping_amount: Number(shipping) || 0 }))} </>}
                         = <strong className="tabular-nums">{baht.format(previewPerUnit.value)}</strong> ต่อ{previewPerUnit.label}
-                        {Number(minOrderQty) > 0 && <> เมื่อซื้อตั้งแต่ {number.format(Number(minOrderQty))} {unitByCode[unitCode]?.symbol ?? unitCode}</>}
+                        {priceKind !== "normal" && Number(minOrderQty) > 0 && (
+                          <> เมื่อซื้อตั้งแต่ {number.format(Number(minOrderQty))} {unitByCode[unitCode]?.symbol ?? unitCode}</>
+                        )}
+                        {priceKind === "promo" && promoEndsOn && <> · ราคาโปรถึง {formatDay(promoEndsOn)}</>}
                       </p>
                     )}
                   </div>
@@ -917,6 +1061,7 @@ export default function PriceComparePage() {
                                       {Number(q.shipping_amount ?? 0) > 0 && ` + ส่ง ${baht.format(Number(q.shipping_amount))}`}
                                     </span>
                                   )}
+                                  {promoBadge(promoWindow(q), "mt-1")}
                                 </td>
                                 <td role="cell" className="order-5 text-right tabular-nums md:px-3 md:py-2">
                                   <span className="block text-xs text-slate-600 md:hidden">ปริมาณ</span>

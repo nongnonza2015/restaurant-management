@@ -1,6 +1,7 @@
 // Prices recorded in the price-compare folders (/price-compare) and what they mean for a purchase.
 // A quote may hold only when the shop buys at least a minimum amount in one go, e.g. "chicken breast 89 ฿/kg,
-// 79 ฿/kg from 5 kg". Used by /price-compare, the new purchase order page and /stock-receiving. Plain logic without imports, so
+// 79 ฿/kg from 5 kg", or only for a while (a supplier promotion: "69 ฿/kg until 31 December").
+// Used by /price-compare, the new purchase order page and /stock-receiving. Plain logic without imports, so
 // node --test can load it: unit tested in bulk-price.test.mts. Quantities in tiers are in the comparison unit of
 // the dimension (kg, litre or piece).
 
@@ -49,9 +50,31 @@ export function quoteMinQty(q: Pick<QuoteAmounts, "min_order_qty">, unit: QuoteU
   return roundQty((min * Number(unit.factor_to_base)) / per.factor);
 }
 
-/** One recorded price, already converted: price per comparison unit and the minimum to buy (0 = no minimum). */
-export type TierInput<Q> = { quote: Q; source: string; perUnit: number; minQty: number };
-export type Tier<Q> = { quote: Q; perUnit: number; minQty: number };
+/** A supplier promotion's first and last day, both counted, as "YYYY-MM-DD". */
+export type PromoWindow = { from: string; to: string };
+export type PromoDates = { observed_on?: string; promo_starts_on?: string | null; promo_ends_on?: string | null };
+
+/**
+ * The days a recorded price is a promotion (202612190004): from promo_starts_on, or the day it was seen, to
+ * promo_ends_on. Null for a normal price.
+ */
+export function promoWindow(q: PromoDates): PromoWindow | null {
+  if (!q.promo_ends_on) return null;
+  return { from: q.promo_starts_on || q.observed_on || q.promo_ends_on, to: q.promo_ends_on };
+}
+
+/** Whether a promotion runs on `today` ("YYYY-MM-DD"). An unknown day ("") counts as before every promotion. */
+export function promoStatus(window: PromoWindow, today: string): "upcoming" | "active" | "ended" {
+  if (!today || today < window.from) return "upcoming";
+  return today > window.to ? "ended" : "active";
+}
+
+/**
+ * One recorded price, already converted: price per comparison unit and the minimum to buy (0 = no minimum).
+ * `promo` is set when it is a promotion (see promoWindow).
+ */
+export type TierInput<Q> = { quote: Q; source: string; perUnit: number; minQty: number; promo?: PromoWindow | null };
+export type Tier<Q> = { quote: Q; perUnit: number; minQty: number; promo: PromoWindow | null };
 
 const EPSILON = 1e-9;
 
@@ -61,19 +84,42 @@ export function roundQty(value: number) {
 }
 
 /**
- * The current price list of every source: for each minimum, the newest price recorded.
+ * The price list of every source on `today`: for each minimum, the newest normal price recorded, unless a
+ * promotion running that day is cheaper. A promotion never hides the normal price: once it ends, or before it
+ * starts, the normal price counts again. Without `today` promotions are left out.
  * `rows` must be newest first (the page reads them that way). Each list is sorted by minimum, smallest first.
  */
-export function currentTiers<Q>(rows: TierInput<Q>[]): Tier<Q>[][] {
-  const bySource = new Map<string, Map<number, Tier<Q>>>();
+export function currentTiers<Q>(rows: TierInput<Q>[], today = ""): Tier<Q>[][] {
+  const normal = new Map<string, Map<number, Tier<Q>>>();
+  const promos = new Map<string, Map<number, Tier<Q>>>();
+  const listOf = (lists: Map<string, Map<number, Tier<Q>>>, source: string) => {
+    let tiers = lists.get(source);
+    if (!tiers) lists.set(source, (tiers = new Map()));
+    return tiers;
+  };
   for (const row of rows) {
     if (!Number.isFinite(row.perUnit) || row.perUnit <= 0) continue;
     const minQty = Number.isFinite(row.minQty) && row.minQty > 0 ? roundQty(row.minQty) : 0;
-    let tiers = bySource.get(row.source);
-    if (!tiers) bySource.set(row.source, (tiers = new Map()));
-    if (!tiers.has(minQty)) tiers.set(minQty, { quote: row.quote, perUnit: row.perUnit, minQty });
+    const tier = { quote: row.quote, perUnit: row.perUnit, minQty, promo: row.promo ?? null };
+    if (tier.promo) {
+      if (promoStatus(tier.promo, today) !== "active") continue;
+      // Two promotions running at once: the cheaper one.
+      const tiers = listOf(promos, row.source);
+      const held = tiers.get(minQty);
+      if (!held || tier.perUnit < held.perUnit) tiers.set(minQty, tier);
+    } else {
+      const tiers = listOf(normal, row.source);
+      if (!tiers.has(minQty)) tiers.set(minQty, tier);
+    }
   }
-  return [...bySource.values()].map((tiers) => [...tiers.values()].sort((a, b) => a.minQty - b.minQty));
+  return [...new Set([...normal.keys(), ...promos.keys()])].map((source) => {
+    const tiers = new Map(normal.get(source));
+    for (const [minQty, promo] of promos.get(source) ?? []) {
+      const held = tiers.get(minQty);
+      if (!held || promo.perUnit < held.perUnit) tiers.set(minQty, promo);
+    }
+    return [...tiers.values()].sort((a, b) => a.minQty - b.minQty);
+  });
 }
 
 /**
@@ -104,10 +150,10 @@ export function nextCheaperTier<Q>(tiers: Tier<Q>[], quantity: number): Tier<Q> 
 }
 
 /** A recorded price with what links it to an ingredient (its folder) and to a supplier (its source name). */
-export type FolderQuote = QuoteAmounts & { folder_id: string; source_name: string; unit_code: string };
+export type FolderQuote = QuoteAmounts & PromoDates & { folder_id: string; source_name: string; unit_code: string };
 
 /**
- * One supplier's current price list per ingredient id, from the folders linked to an ingredient.
+ * One supplier's price list on `today` per ingredient id, from the folders linked to an ingredient.
  * `quotes` must be newest first. Quotes in another dimension than the ingredient's stock unit are left out.
  */
 export function supplierTiers<Q extends FolderQuote>(
@@ -116,6 +162,7 @@ export function supplierTiers<Q extends FolderQuote>(
   folderIngredient: Record<string, string>,
   baseUnitOf: (ingredientId: string) => QuoteUnit | undefined,
   unitOf: (unitCode: string) => QuoteUnit | undefined,
+  today = "",
 ) {
   const source = sourceKey(supplierName);
   const rows = new Map<string, TierInput<Q>[]>();
@@ -126,10 +173,10 @@ export function supplierTiers<Q extends FolderQuote>(
     const perUnit = quotePerUnit(quote, unit);
     if (!perUnit || perUnit.dimension !== baseUnitOf(ingredientId)?.dimension) continue;
     const list = rows.get(ingredientId) ?? [];
-    list.push({ quote, source, perUnit: perUnit.value, minQty: quoteMinQty(quote, unit) });
+    list.push({ quote, source, perUnit: perUnit.value, minQty: quoteMinQty(quote, unit), promo: promoWindow(quote) });
     rows.set(ingredientId, list);
   }
-  return new Map([...rows].map(([ingredientId, list]) => [ingredientId, currentTiers(list)[0] ?? []]));
+  return new Map([...rows].map(([ingredientId, list]) => [ingredientId, currentTiers(list, today)[0] ?? []]));
 }
 
 /** How many kg / litres / pieces one purchase unit holds. `factor` converts it to the ingredient's stock unit. */

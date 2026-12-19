@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  comparisonPerPurchaseUnit, currentTiers, nextCheaperTier, priceForQuantity, purchaseUnitPrice, quoteMinQty, quotePerUnit, roundQty, sourceKey, supplierTiers, type TierInput,
+  comparisonPerPurchaseUnit, currentTiers, nextCheaperTier, priceForQuantity, promoStatus, promoWindow, purchaseUnitPrice, quoteMinQty,
+  quotePerUnit, roundQty, sourceKey, supplierTiers, type TierInput,
 } from "./bulk-price.ts";
 
 // Rows are newest first, as the page reads them.
@@ -158,4 +159,63 @@ test("a purchase unit is converted through the ingredient's stock unit", () => {
   assert.equal(comparisonPerPurchaseUnit(g, 2000), 2);
   assert.equal(comparisonPerPurchaseUnit(g, undefined), null);
   assert.equal(comparisonPerPurchaseUnit(undefined, 1), null);
+});
+
+// Promotions (202612190004): rows carry their window, newest first.
+const promo = (id: string, source: string, perUnit: number, from: string, to: string, minQty = 0): TierInput<string> =>
+  ({ quote: id, source, perUnit, minQty, promo: { from, to } });
+
+test("a promotion counts from its first to its last day, then the normal price is back", () => {
+  const rows = [promo("promo", "s", 69, "2026-12-20", "2026-12-31"), row("normal", "s", 89)];
+  const on = (today: string) => priceForQuantity(currentTiers(rows, today)[0], 1)?.quote;
+  assert.equal(on("2026-12-19"), "normal", "not started yet");
+  assert.equal(on("2026-12-20"), "promo", "first day counts");
+  assert.equal(on("2026-12-31"), "promo", "last day counts");
+  assert.equal(on("2027-01-01"), "normal", "ended");
+  assert.equal(on(""), "normal", "unknown day: promotions left out");
+  assert.equal(currentTiers(rows, "2026-12-25")[0][0].promo?.to, "2026-12-31");
+});
+
+test("a promotion never hides an older normal price, and a normal price recorded during it does not hide it", () => {
+  const rows = [row("normal-new", "s", 89), promo("promo", "s", 69, "2026-12-01", "2026-12-31"), row("normal-old", "s", 85)];
+  assert.equal(currentTiers(rows, "2026-12-15")[0][0].quote, "promo");
+  assert.equal(currentTiers(rows, "2027-01-02")[0][0].quote, "normal-new");
+  // A promotion dearer than the normal price is not chosen.
+  assert.equal(currentTiers([promo("dear", "s", 99, "2026-12-01", "2026-12-31"), row("normal", "s", 89)], "2026-12-15")[0][0].quote, "normal");
+});
+
+test("promotions work with bulk minimums and with sources that only have promotions", () => {
+  const rows = [
+    promo("promo-bulk", "makro", 65, "2026-12-01", "2026-12-31", 5), promo("promo-a", "lotus", 70, "2026-12-01", "2026-12-31"),
+    promo("promo-b", "lotus", 68, "2026-12-10", "2026-12-31"), row("bulk", "makro", 79, 5), row("normal", "makro", 89),
+    promo("over", "bigc", 60, "2026-11-01", "2026-11-30"),
+  ];
+  const lists = currentTiers(rows, "2026-12-15");
+  assert.deepEqual(lists.map((tiers) => tiers.map((tier) => tier.quote)), [["normal", "promo-bulk"], ["promo-b"]],
+    "the cheaper of two running promotions; a source whose only price is an ended promotion is left out");
+  assert.equal(priceForQuantity(lists[0], 5)?.quote, "promo-bulk");
+  assert.equal(priceForQuantity(currentTiers(rows, "2027-01-05")[0], 5)?.quote, "bulk");
+});
+
+test("a recorded price is a promotion only with a last day; its first day defaults to the day it was seen", () => {
+  assert.deepEqual(promoWindow({ observed_on: "2026-12-19", promo_ends_on: "2026-12-31" }), { from: "2026-12-19", to: "2026-12-31" });
+  assert.deepEqual(promoWindow({ observed_on: "2026-12-19", promo_starts_on: "2026-12-24", promo_ends_on: "2026-12-31" }),
+    { from: "2026-12-24", to: "2026-12-31" });
+  assert.equal(promoWindow({ observed_on: "2026-12-19", promo_starts_on: null, promo_ends_on: null }), null);
+  assert.equal(promoWindow({ observed_on: "2026-12-19" }), null);
+  assert.equal(promoStatus({ from: "2026-12-20", to: "2026-12-31" }, "2026-12-19"), "upcoming");
+  assert.equal(promoStatus({ from: "2026-12-20", to: "2026-12-31" }, "2027-01-01"), "ended");
+});
+
+test("a supplier's promotion fills a purchase only while it runs", () => {
+  const kg = { dimension: "mass", factor_to_base: 1000 };
+  const quotes = [
+    { id: "promo", folder_id: "f1", source_name: "Makro", price: 69, pack_qty: 1, unit_code: "kg", observed_on: "2026-12-19", promo_ends_on: "2026-12-31" },
+    { id: "normal", folder_id: "f1", source_name: "Makro", price: 89, pack_qty: 1, unit_code: "kg", observed_on: "2026-12-01" },
+  ];
+  const on = (today?: string) => supplierTiers("Makro", quotes, { f1: "chicken" }, () => kg, () => kg, today).get("chicken")
+    ?.map((tier) => tier.quote.id);
+  assert.deepEqual(on("2026-12-24"), ["promo"]);
+  assert.deepEqual(on("2027-01-01"), ["normal"]);
+  assert.deepEqual(on(), ["normal"]);
 });
