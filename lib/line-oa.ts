@@ -41,6 +41,7 @@ export type LineShop = {
   name: string;
   phone: string | null;
   mapUrl: string | null;
+  address?: string | null;
   hours: string | null;
   promotion: string | null;
   apps: { name: string; url: string | null }[];
@@ -477,7 +478,8 @@ function infoReply(topic: string, context: LineContext): LineMessage | null {
     case "phone":
       return shop.phone ? text(`โทรหาร้านได้ที่ ${shop.phone}`) : notSet("เบอร์โทร");
     case "map":
-      return shop.mapUrl ? text(`แผนที่ร้าน ${shop.mapUrl}`) : notSet("แผนที่");
+      if (!shop.mapUrl && !shop.address) return notSet("แผนที่");
+      return text([shop.address && `ที่อยู่ร้าน ${shop.address}`, shop.mapUrl && `แผนที่ร้าน ${shop.mapUrl}`].filter(Boolean).join("\n"));
     case "hours":
       return shop.hours ? text(shop.hours, seeMenu) : notSet("เวลาเปิด");
     case "how":

@@ -86,8 +86,17 @@ test("rich menus stay inside LINE's limits and cover the picture without overlap
 test("every in-chat button on the rich menu gets an answer", () => {
   for (const tile of Object.values(richMenuTiles({ shop: lineShop, siteUrl })).flat()) {
     if (tile.action.type === "postback") assert.ok(tap(String(tile.action.data)), tile.title);
+    else if (tile.title === "โทรหาร้าน") assert.equal(tile.action.uri, `tel:${lineShop.phone?.replace(/[^\d+]/g, "")}`);
+    else if (tile.title === "แผนที่ร้าน") assert.equal(tile.action.uri, lineShop.mapUrl);
     else assert.match(String(tile.action.uri), /^https:\/\/shop\.example\/shop/);
   }
+});
+
+test("asking for the map gives the address as well as the link", () => {
+  const shop = { ...lineShop, address: "18/119 ซอยตัวอย่าง", mapUrl: "https://maps.example/a" };
+  const reply = dump(tap("info=map", { ...open, shop }));
+  assert.match(reply, /18\/119 ซอยตัวอย่าง/);
+  assert.match(reply, /maps\.example\/a/);
 });
 
 test("phone and map jump straight out once the shop fills them in", () => {

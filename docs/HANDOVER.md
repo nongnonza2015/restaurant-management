@@ -10,6 +10,26 @@ Stack: Next.js 16.5 (App Router + Cache Components) · React 19 · Supabase (`@s
 
 ## 0. สถานะสั้นที่สุด
 
+### ข้อมูลร้านจริงและ LINE OA · 19 ธ.ค. 2569 · Claude
+
+- **ฐานจริง: เจ้าของรัน `RUN-ALL-2026-12-19.sql` และ `scripts/audit-security.sql` แล้ว ไม่มี FAIL** (แจ้งในแชท 19 ธ.ค.) ถือว่า migration ถึง `202612190004` ติดตั้งครบ
+- **ใส่ข้อมูลร้านใน `lib/line-shop-info.ts`** โทร 092-260-6466 · ที่อยู่ แกรนด์วิว แมนชั่น 18/119 ซ.พหลโยธิน 34 แยก 1 แขวงเสนานิคม เขตจตุจักร กทม. 10900 · แผนที่ https://maps.app.goo.gl/BXBwicpciC3CcZnn9 · เปิด 10.00–23.00 น. · เพิ่มช่อง `address` (ไม่บังคับ) ใน `LineShop` ปุ่ม/คำว่า "แผนที่" ในแชทตอบทั้งที่อยู่และลิงก์ · ปุ่มโทรและแผนที่บนเมนูล่างแชทกลายเป็นโทรออก/เปิดแผนที่ทันทีเมื่อ publish เมนูใหม่ · เทสต์ LINE 23 ผ่าน · `npm test` ผ่านทั้งหมด · lint และ tsc ผ่าน
+- **LINE OA:** เจ้าของสร้างบัญชีแล้ว ส่ง Channel ID และ Channel secret มาในแชท ใส่ไว้ใน `.env.local` ของเครื่องนี้เท่านั้น (gitignore) **ไม่อยู่ใน Git** · เพราะ secret ผ่านแชทแล้ว แนะนำให้กด Issue ค่าใหม่ใน LINE Developers Console ก่อนเปิดจริง แล้วแก้ `.env.local` และที่ฝากเว็บ
+- **ยังขาด (เจ้าของต้องให้ข้อมูลหรือทำเอง)**
+  1. ขึ้นเว็บออนไลน์ (Vercel Pro หรือที่อนุญาตเชิงพาณิชย์) ใส่ env `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SHOP_SITE_URL`, `SHOP_LINE_OA_ID`, `LINE_CHANNEL_SECRET`, `LINE_CHANNEL_ACCESS_TOKEN`
+  2. **Channel access token (long-lived)** และ **ไอดี OA ที่ขึ้นต้นด้วย @** ยังไม่มี
+  3. ตั้ง Webhook `https://<เว็บ>/api/line/webhook` → Verify → Use webhook · ปิดข้อความทักทายและตอบกลับอัตโนมัติใน OA Manager
+  4. รัน `npm run line:menu -- --publish` หลังมี token และ `SHOP_SITE_URL` ใน `.env.local`
+  5. ข้อมูลที่ยังว่าง: วันหยุดและเวลาปิดรับออเดอร์ (ต่อท้าย `hours`) · ลิงก์ร้านใน LINE MAN / Grab / ShopeeFood (`apps`) · โปรโมชัน · วิธีชำระเงิน · รูปและโลโก้จริง · ยืนยันสูตร ราคา แล้วตั้ง `menuConfirmed = true` ใน `app/shop/catalog.ts`
+  6. หน้าเว็บ `/shop` ยังไม่แสดงเบอร์ ที่อยู่ เวลาเปิด (ข้อมูลนี้อยู่ฝั่ง LINE อย่างเดียว) ถ้าจะให้เว็บแสดงด้วย ให้อ่านจาก `lineShop` ไฟล์เดียวกัน
+  7. ไฟล์ค้างที่ไม่ใช่ของรอบนี้: `app/shop/catalog.ts`, `app/shop/shop.module.css`, `lib/starter-menu.ts` (แก้ไว้แต่ยังไม่ commit)
+
+### ตอบคำถามเจ้าของ · 19 ธ.ค. 2569 · Claude (ไม่ได้แก้โค้ด)
+
+- เจ้าของถาม: ต้องรัน SQL อะไรเพิ่ม · สร้าง LINE OA แล้วทำอะไรต่อ · เว็บออนไลน์หรือยัง
+- ตรวจแล้ว: SQL ล่าสุดยังเป็น `202612190004` (commit `6c35bcd`, `7241000` ไม่มี migration ใหม่) จึงรัน `RUN-ALL-2026-12-19.sql` + `scripts/audit-security.sql` ไฟล์เดียวพอ · ในโปรเจกต์ไม่มี `.vercel` หรือค่าตั้งที่ฝากเว็บ และ `.env.local` มีแค่ค่า Supabase 2 ค่า (ไม่มี `SHOP_SITE_URL`, `SHOP_LINE_OA_ID`, `LINE_CHANNEL_*`) จึงถือว่า **ยังไม่ได้ขึ้นออนไลน์** ต้องให้เจ้าของยืนยัน
+- ลำดับต่อ: deploy (Vercel Pro หรือที่อนุญาตเชิงพาณิชย์) → ใส่ env → ตั้ง webhook ตาม `docs/LINE-OA.md` → `npm run line:menu -- --publish`
+
 ### ความคืบหน้า · 19 ธ.ค. 2569 ดึก · Claude (push แล้วทุกข้อ)
 
 - **รวม `line-oa` เข้า `main` แล้ว** (`1cec85e`) ไม่มี conflict · unit 102 ผ่านหลังรวม
@@ -292,7 +312,7 @@ Stack: Next.js 16.5 (App Router + Cache Components) · React 19 · Supabase (`@s
 | `202612190001` delete_unused_items | RPC `delete_unused_item(org, kind, id)` ลบวัตถุดิบ/ผู้จำหน่าย/สูตรที่ยังไม่เคยใช้ (owner/manager) คืน `used_in` เมื่อมีประวัติ และ trigger `*_delete_audit` เก็บแถวที่ลบลง `audit_log` · ต้องรันหลัง 0014 รันซ้ำได้ · audit ข้อ 50 และ 52 จะ FAIL จนกว่าจะรัน | ⏳ รอผู้ใช้รัน |
 | `202612190002` true_cost_and_menu_set | (1) ราคาประเมินของวัตถุดิบ และฟังก์ชันต้นทุนที่ใช้ราคาประเมินเมื่อยังไม่เคยรับของ (2) ตาราง `true_cost_items`, `true_cost_settings` พร้อม RLS และประวัติการแก้ไข (3) RPC `import_menu_set(org, ingredients, recipes)` เพิ่มชุดเมนูครั้งเดียว (owner/manager) · audit ข้อ 56 ตรวจให้ | ⏳ รวมอยู่ใน `RUN-ALL-2026-12-19.sql` |
 | `202612190003` expense_categories | เพิ่มหมวดค่าใช้จ่ายเป็น 14 หมวด (น้ำไฟ แก๊ส ของใช้ ถุง อุปกรณ์ ค่าเดินทาง ฯลฯ) ของเดิมไม่ถูกย้าย | ⏳ รวมอยู่ใน `RUN-ALL-2026-12-19.sql` |
-| `202612190004` price_quote_promotions | ราคาโปรโมชันของผู้จำหน่ายในสมุดจดราคา: `price_quotes.promo_starts_on` (ว่าง = วันที่เห็นราคา), `promo_ends_on` (วันสุดท้าย) ตัวตรวจ `price_quotes_promo_dates_check` และสิทธิ์รายคอลัมน์แบบเดียวกับ `min_order_qty` · audit ข้อ 57 | ⏳ รวมอยู่ใน `RUN-ALL-2026-12-19.sql` |
+| `202612190004` price_quote_promotions | ราคาโปรโมชันของผู้จำหน่ายในสมุดจดราคา: `price_quotes.promo_starts_on` (ว่าง = วันที่เห็นราคา), `promo_ends_on` (วันสุดท้าย) ตัวตรวจ `price_quotes_promo_dates_check` และสิทธิ์รายคอลัมน์แบบเดียวกับ `min_order_qty` · audit ข้อ 57 | ✅ รันแล้วผ่าน `RUN-ALL-2026-12-19.sql` (เจ้าของแจ้ง 19 ธ.ค. audit ไม่มี FAIL — ใช้กับ `202612110003`–`202612190004` ทั้งหมด) |
 
 ใช้ผลตรวจด้านล่างเลือก migration ที่ยังขาด แล้วรันตามลำดับชื่อไฟล์
 
