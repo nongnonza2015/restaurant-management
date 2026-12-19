@@ -4,6 +4,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -16,7 +17,9 @@ import { comparisonPerPurchaseUnit, PER_UNIT, purchaseUnitPrice, roundQty, suppl
 import { readFolderPrices, type FolderPriceQuote } from "@/lib/price-quotes";
 import { bangkokToday } from "@/lib/finance";
 import { useBangkokToday } from "@/lib/use-today";
-import { autoLotDates, lotDates, type LotDateDraft } from "@/lib/receipt-dates";
+import {
+  autoLotDates, editLotDates, lotDates, lotDateView, MAX_SHELF_DAYS, type LotDateDraft, type LotDateField,
+} from "@/lib/receipt-dates";
 import { formatThaiDate } from "@/lib/format";
 
 // ==================================================
@@ -69,55 +72,83 @@ type Ingredient = {
   shelf_life_days: number | null;
 };
 
+// Manufacture date + shelf life = expiry: change one and the others follow (lib/receipt-dates.ts).
 function LotDateFields({ receivedOn, ingredient, draft, required, onChange }: {
   receivedOn: string;
   ingredient?: Ingredient;
   draft: LotDateDraft;
   required: boolean;
-  onChange: (patch: Partial<LotDateDraft>) => void;
+  onChange: (dates: LotDateDraft) => void;
 }) {
-  const dates = lotDates(receivedOn, ingredient, draft);
-  const days = ingredient?.shelf_life_days;
-  const automatic = draft.expiry_date === null;
-  const canCalculate = !!days || ingredient?.item_type === "packaging";
+  const daysId = useId();
+  const view = lotDateView(receivedOn, ingredient, draft);
+  const edit = (field: LotDateField, value: string) => onChange(editLotDates(draft, field, value));
+  const noManufacture = !view.manufacture_date;
+
+  let daysHint = view.defaultDays === null
+    ? "ยังไม่ได้ตั้งที่หน้าวัตถุดิบ"
+    : `ค่าเริ่มต้นของวัตถุดิบ ${view.defaultDays} วัน`;
+  if (view.daysInvalid) daysHint = `ใส่เป็นจำนวนวันเต็ม 0–${MAX_SHELF_DAYS}`;
+  else if (noManufacture) daysHint = "ไม่ทราบวันผลิต จึงคิดอายุไม่ได้";
+  else if (view.basis === "label") daysHint = "คิดจากวันหมดอายุที่กรอก";
+
+  let expiryHint = "กรอกตามฉลาก หรือใส่อายุสินค้าเป็นจำนวนวัน";
+  if (view.expiryBeforeManufacture) expiryHint = "อยู่ก่อนวันผลิต ตรวจฉลากอีกครั้ง";
+  else if (view.basis === "days") expiryHint = `= วันผลิต + ${view.days} วัน · แก้ตามฉลากได้`;
+  else if (view.basis === "label") expiryHint = "ตามฉลากที่กรอก · เปลี่ยนวันผลิตแล้ววันนี้ไม่เลื่อน";
+  else if (view.basis === "packaging") expiryHint = "บรรจุภัณฑ์ · วันรับเข้า + 5 ปี · แก้ตามฉลากได้";
+  else if (noManufacture) expiryHint = "กรอกตามฉลาก";
 
   return (
-    <>
+    <div className="grid grid-cols-1 gap-3 md:col-span-2 md:grid-cols-[minmax(0,1fr)_9rem_minmax(0,1fr)]">
       <div>
         <label className="mb-1.5 block text-sm font-medium">วันผลิต</label>
         <ThaiDateInput
-          label="วันผลิต" value={dates.manufacture_date} yearsForward={0} showToday
-          onChange={(date) => onChange({ manufacture_date: date })}
+          label="วันผลิต" value={view.manufacture_date} yearsForward={0} showToday
+          onChange={(date) => edit("manufacture_date", date)}
         />
         <p className="mt-1 text-xs text-slate-600">
-          เริ่มจากวันรับเข้า แก้ตามฉลากหรือล้างหากไม่ทราบวันผลิต
+          เริ่มจากวันรับเข้า แก้ตามฉลาก หรือกดล้างถ้าไม่ทราบ
+        </p>
+      </div>
+      <div>
+        <label htmlFor={daysId} className="mb-1.5 block text-sm font-medium">อายุสินค้า (วัน)</label>
+        <input
+          id={daysId} inputMode="numeric" autoComplete="off" value={noManufacture ? "" : view.daysText}
+          disabled={noManufacture} aria-invalid={view.daysInvalid}
+          onChange={(e) => edit("shelf_days", e.target.value)}
+          placeholder={noManufacture ? "—" : "เช่น 7"}
+          className={`w-full rounded-lg border bg-white px-3 py-2.5 text-sm disabled:bg-slate-100 ${
+            view.daysInvalid ? "border-red-500" : "border-slate-300"
+          }`}
+        />
+        <p className={`mt-1 text-xs ${view.daysInvalid ? "font-medium text-red-700" : "text-slate-600"}`}>
+          {daysHint}
         </p>
       </div>
       <div>
         <label className="mb-1.5 block text-sm font-medium">วันหมดอายุ{required && " *"}</label>
         <ThaiDateInput
-          label="วันหมดอายุ" value={dates.expiry_date} required={required} yearsBack={0} yearsForward={10}
-          onChange={(date) => onChange({ expiry_date: date })}
+          label="วันหมดอายุ" value={view.expiry_date} required={required} yearsBack={0} yearsForward={10}
+          onChange={(date) => edit("expiry_date", date)}
         />
-        <div className="mt-1.5 text-xs text-slate-600">
-          {!automatic && canCalculate ? (
-            <>
-              แก้เฉพาะล็อตนี้แล้ว{" "}
-              <button type="button" className="font-medium text-emerald-800 underline"
-                onClick={() => onChange({ expiry_date: null })}>
-                กลับไปคำนวณอัตโนมัติ
-              </button>
-            </>
-          ) : automatic && dates.expiry_date ? (
-            <span className="text-emerald-800">
-              {days ? `วันผลิต + ${days} วัน` : "บรรจุภัณฑ์ · วันรับเข้า + 5 ปี"} · แก้ตามฉลากได้
-            </span>
-          ) : (
-            "กรอกตามฉลาก หรือตั้งอายุสินค้าเริ่มต้นในหน้าวัตถุดิบ"
-          )}
-        </div>
+        <p className={`mt-1.5 text-xs ${
+          view.expiryBeforeManufacture ? "font-medium text-red-700"
+            : view.basis === "days" || view.basis === "packaging" ? "text-emerald-800" : "text-slate-600"
+        }`}>
+          {expiryHint}
+        </p>
       </div>
-    </>
+      {view.edited && (
+        <p className="text-xs md:col-span-3">
+          <button type="button" className="font-medium text-emerald-800 underline"
+            onClick={() => onChange(autoLotDates)}>
+            กลับไปใช้ค่าเริ่มต้น (วันผลิต = วันรับเข้า
+            {view.defaultDays === null ? "" : ` · อายุ ${view.defaultDays} วัน`})
+          </button>
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -990,6 +1021,11 @@ useEffect(() => {
       for (let index = 0; index < receiptLines.length; index++) {
         const line = receiptLines[index];
 
+        if (lotDateView(today, ingredients.find(i => i.id === line.ingredient_id), lines[index]).daysInvalid) {
+          setError(`อายุสินค้าของรายการที่ ${index + 1} ต้องเป็นจำนวนวันเต็ม 0–${MAX_SHELF_DAYS}`);
+          return;
+        }
+
         if (
           !line.ingredient_id ||
           !line.purchase_unit_code ||
@@ -1088,6 +1124,14 @@ useEffect(() => {
         if (receivingBase > outstandingBase + 0.000001) {
           setError(
             `รายการ ${getIngredientName(item.ingredient_id)} รับเกินยอดค้าง`
+          );
+          return;
+        }
+
+        const draft = poReceiptInputs[item.id];
+        if (draft && lotDateView(today, ingredients.find(i => i.id === item.ingredient_id), draft).daysInvalid) {
+          setError(
+            `อายุสินค้าของ ${getIngredientName(item.ingredient_id)} ต้องเป็นจำนวนวันเต็ม 0–${MAX_SHELF_DAYS}`
           );
           return;
         }
