@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import test from "node:test";
+import { menu as shopMenu, menuConfirmed, zones } from "../app/shop/catalog.ts";
+import { publish } from "../scripts/line-rich-menu.mjs";
+import {
+  formatOrderRequest, isValidSignature, type LineContext, readSiteUrl, replyFor, richMenu, RICH_MENU_SIZE, richMenuTiles, tabs,
+} from "./line-oa.ts";
+import { lineShop } from "./line-shop-info.ts";
+import { DELIVERY_FEE, formatOrder, summarize } from "./shop-cart.ts";
+
+const siteUrl = "https://shop.example";
+const menu = [
+  { id: "chicken", name: "ข้าวไก่ย่าง", price: 89, category: "ไก่", description: "ข้าวกล้อง" },
+  { id: "pork", name: "ข้าวหมูย่าง", price: 1095, category: "หมู", description: "ผักสด" },
+];
+const sample: LineContext = { shop: lineShop, menu, menuConfirmed: false, zones: ["เกษตร", "พหลโยธิน"], deliveryFee: 40, siteUrl };
+const open: LineContext = { ...sample, menuConfirmed: true };
+
+const event = (extra: object) => ({ mode: "active", replyToken: "t", source: { type: "user", userId: "U" }, ...extra });
+const say = (text: string, context = open) => replyFor(event({ type: "message", message: { type: "text", text } }), context);
+const tap = (data: string, context = open) => replyFor(event({ type: "postback", postback: { data } }), context);
+const dump = (value: unknown) => JSON.stringify(value);
+
+test("signature must be the HMAC of the exact body", () => {
+  const sign = (body: string, secret = "s") => createHmac("sha256", secret).update(body).digest("base64");
+  assert.equal(isValidSignature('{"a":"ไก่"}', "s", sign('{"a":"ไก่"}')), true);
+  assert.equal(isValidSignature('{"a":"หมู"}', "s", sign('{"a":"ไก่"}')), false);
+  assert.equal(isValidSignature("{}", "s", sign("{}", "other")), false);
+  for (const bad of [null, "", "x", "%%%"]) assert.equal(isValidSignature("{}", "s", bad), false);
+  assert.equal(isValidSignature("{}", "", sign("{}", "")), false);
+});
+
+test("website address must be https and loses its path", () => {
+  assert.equal(readSiteUrl(" https://shop.example/shop/ "), "https://shop.example");
+  for (const bad of [undefined, "", "shop.example", "http://shop.example"]) assert.equal(readSiteUrl(bad), null);
+});
+
+test("rich menus stay inside LINE's limits and cover the picture without overlap", () => {
+  const { width, height } = RICH_MENU_SIZE;
+  for (const { id } of tabs) {
+    const { areas, chatBarText } = richMenu(id, { shop: lineShop, siteUrl });
+    assert.ok(chatBarText.length <= 14);
+    assert.equal(areas.filter(({ action }) => action.type === "richmenuswitch").length, tabs.length - 1);
+    let covered = 0;
+    for (const [index, { bounds: a, action }] of areas.entries()) {
+      assert.ok(Object.values(a).every(Number.isInteger));
+      assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.width <= width && a.y + a.height <= height);
+      assert.ok(String(action.label).length <= 20);
+      covered += a.width * a.height;
+      for (const { bounds: b } of areas.slice(index + 1)) {
+        assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
+      }
+    }
+    // Everything except the tab already open.
+    assert.ok(Math.abs(covered / (width * height) - (1 - 280 / height / 3)) < 0.001);
+    const file = new URL(`../public/lablarr/line/menu-${id}.jpg`, import.meta.url);
+    assert.ok(readFileSync(file).length <= 1_000_000);
+  }
+});
+
+test("every in-chat button on the rich menu gets an answer", () => {
+  for (const tile of Object.values(richMenuTiles({ shop: lineShop, siteUrl })).flat()) {
+    if (tile.action.type === "postback") assert.ok(tap(String(tile.action.data)), tile.title);
+    else assert.match(String(tile.action.uri), /^https:\/\/shop\.example\/shop/);
+  }
+});
+
+test("phone and map jump straight out once the shop fills them in", () => {
+  const { contact } = richMenuTiles({ shop: { ...lineShop, phone: "081-234 5678", mapUrl: "https://maps.example/a" }, siteUrl });
+  assert.equal(contact[1].action.uri, "tel:0812345678");
+  assert.equal(contact[2].action.uri, "https://maps.example/a");
+});
+
+test("every dish on the website has a JPEG for LINE", () => {
+  for (const { id } of shopMenu) {
+    assert.ok(existsSync(new URL(`../public/lablarr/line/${id}.jpg`, import.meta.url)), `${id}: run npm run line:images`);
+  }
+});
+
+test("a category shows its own dishes, and an unknown one shows all", () => {
+  const chicken = dump(tap("menu=ไก่"));
+  assert.match(chicken, /ข้าวไก่ย่าง/);
+  assert.doesNotMatch(chicken, /ข้าวหมูย่าง/);
+  assert.match(chicken, /https:\/\/shop\.example\/lablarr\/line\/chicken\.jpg/);
+  assert.match(dump(tap("menu=ปลา")), /ข้าวหมูย่าง/);
+  assert.ok(tap("menu=all", { ...open, menu: [] }));
+});
+
+test("a long menu stays inside the limits for cards and quick replies", () => {
+  const many = Array.from({ length: 30 }, (_, i) => ({ ...menu[0], id: `d${i}`, category: `หมวดที่ชื่อยาวมากมากมาก ${i}` }));
+  const reply = tap("menu=all", { ...open, menu: many });
+  const flex = reply!.messages.at(-1) as unknown as {
+    contents: { contents: unknown[] }; quickReply: { items: { action: { label: string } }[] };
+  };
+  assert.equal(flex.contents.contents.length, 12);
+  assert.ok(flex.quickReply.items.length <= 13);
+  assert.ok(flex.quickReply.items.every(({ action }) => action.label.length <= 20));
+  assert.ok(Buffer.byteLength(dump(flex.contents)) < 50_000);
+});
+
+test("order: pick a dish, pick a number, get the total and a request to wait", () => {
+  assert.match(dump(tap("order=pork")), /ขอสั่ง ข้าวหมูย่าง 10 กล่อง/);
+  const reply = dump(say(formatOrderRequest(menu[1], 2)));
+  assert.match(reply, /2 กล่อง รวม 2,190 บาท\\nค่าส่ง 40 บาทต่อออเดอร์/);
+  assert.match(reply, /รอร้านยืนยัน/);
+  assert.match(dump(tap("order=old")), /ไม่มีขายแล้ว/);
+  for (const bad of ["ขอสั่ง ข้าวหมูย่าง 0 กล่อง", "ขอสั่ง ข้าวหมูย่าง 100 กล่อง", "ขอสั่ง อย่างอื่น 1 กล่อง"]) assert.equal(say(bad), null);
+});
+
+test("the sample menu is labelled and never takes an order", () => {
+  const shown = dump(tap("menu=all", sample));
+  assert.match(shown, /เป็นตัวอย่าง/);
+  assert.match(shown, /ราคาตัวอย่าง/);
+  assert.doesNotMatch(shown, /order=/);
+  assert.match(dump(tap("order=pork", sample)), /ยังไม่เปิดรับ/);
+  assert.match(dump(say(formatOrderRequest(menu[0], 1), sample)), /ยังไม่เปิดรับ/);
+});
+
+test("the order text made by the website is recognised", () => {
+  const order = formatOrder(summarize(menu, { chicken: 2 }), "ตลาด", "");
+  assert.match(dump(say(order)), /ได้รับรายการจากเว็บไซต์/);
+  assert.match(dump(say(`[สอบถามจากเมนูและราคาตัวอย่าง]\n${order}`, sample)), /เป็นตัวอย่าง รอร้านแจ้ง/);
+});
+
+test("delivery answers use the website's areas and fee, and the shop confirms the place", () => {
+  const live: LineContext = { shop: lineShop, menu: shopMenu, menuConfirmed, zones, deliveryFee: DELIVERY_FEE, siteUrl };
+  assert.ok(zones.length && zones.every((zone) => dump(tap("info=area", live)).includes(zone)));
+  assert.ok(dump(tap("info=fee", live)).includes(`ค่าส่ง ${DELIVERY_FEE} บาทต่อออเดอร์`));
+  const place = event({ type: "message", message: { type: "location", latitude: 13.8, longitude: 100.5 } });
+  assert.match(dump(replyFor(place, live)), /ได้รับตำแหน่งแล้ว รอร้านยืนยัน/);
+});
+
+test("stays quiet during ordinary chat, in groups and for other events", () => {
+  for (const words of ["ขอเมนูเพิ่มหน่อยครับ", "สวัสดี", "constructor", ""]) assert.equal(say(words), null);
+  assert.ok(say(" เมนู "));
+  const message = { type: "message", message: { type: "text", text: "เมนู" } };
+  assert.equal(replyFor(event({ ...message, source: { type: "group", groupId: "G" } }), open), null);
+  assert.equal(replyFor(event({ ...message, mode: "standby" }), open), null);
+  assert.equal(replyFor(event({ ...message, replyToken: undefined }), open), null);
+  for (const odd of [null, 1, [], {}, event({ type: "unfollow" }), event({ type: "postback" }), event({ type: "message", message: { type: "image" } })]) {
+    assert.equal(replyFor(odd, open), null);
+  }
+  assert.equal(tap("tab=order"), null);
+  assert.match(dump(replyFor(event({ type: "follow" }), open)), /ยินดีต้อนรับสู่ร้านลับแล/);
+});
+
+// A stand-in for LINE that remembers menus, aliases and the default.
+function fakeLine(failUpload = false) {
+  const menus = new Map<string, string>([["hand-made", "เมนูที่ร้านทำเอง"]]);
+  const aliases = new Map<string, string>();
+  let next = 0;
+  const state = { menus, aliases, main: "" };
+  const request = async (url: string, init: { method: string; body?: string }) => {
+    const path = new URL(url).pathname.replace("/v2/bot/", "");
+    const ok = (body: object = {}) => new Response(JSON.stringify(body));
+    if (path === "richmenu/validate") return ok();
+    if (path === "richmenu/list") return ok({ richmenus: [...menus].map(([richMenuId, name]) => ({ richMenuId, name })) });
+    if (path === "richmenu/alias/list") return ok({ aliases: [...aliases.keys()].map((richMenuAliasId) => ({ richMenuAliasId })) });
+    if (path === "richmenu") { const id = `m${++next}`; menus.set(id, JSON.parse(init.body!).name); return ok({ richMenuId: id }); }
+    if (path.endsWith("/content")) return failUpload ? new Response("bad", { status: 400 }) : ok();
+    if (path === "richmenu/alias") {
+      const body = JSON.parse(init.body!);
+      if (aliases.has(body.richMenuAliasId)) return new Response("conflict", { status: 409 });
+      aliases.set(body.richMenuAliasId, body.richMenuId);
+      return ok();
+    }
+    if (path.startsWith("richmenu/alias/")) { aliases.set(path.split("/")[2], JSON.parse(init.body!).richMenuId); return ok(); }
+    if (path.startsWith("user/all/richmenu/")) { state.main = path.split("/")[3]; return ok(); }
+    if (init.method === "DELETE") { menus.delete(path.split("/")[1]); return ok(); }
+    return new Response("unknown", { status: 404 });
+  };
+  return { state, options: { token: "t", siteUrl, request: request as unknown as typeof fetch, log: () => {} } };
+}
+
+test("publishing twice replaces our menus and keeps the shop's own", async () => {
+  const { state, options } = fakeLine();
+  await publish(options);
+  await publish(options);
+  assert.deepEqual([...state.menus.keys()], ["hand-made", "m4", "m5", "m6"]);
+  assert.deepEqual([...state.aliases.values()], ["m4", "m5", "m6"]);
+  assert.equal(state.main, "m4");
+});
+
+test("a failed upload leaves nothing behind", async () => {
+  const { state, options } = fakeLine(true);
+  await assert.rejects(publish(options), /400/);
+  assert.deepEqual([...state.menus.keys()], ["hand-made"]);
+  assert.equal(state.main, "");
+});
