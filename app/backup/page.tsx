@@ -37,6 +37,8 @@ const TABLES: { name: string; label: string; order?: string[]; ownerOnly?: boole
   { name: "daily_sales_summaries", label: "ยอดขายรายวัน" },
   { name: "daily_sales_items", label: "เมนูที่ขายรายวัน", order: ["summary_id", "recipe_id"] },
   { name: "expenses", label: "รายจ่าย" },
+  { name: "true_cost_items", label: "รายการต้นทุนแท้จริง" },
+  { name: "true_cost_settings", label: "ตั้งค่าต้นทุนแท้จริง", order: ["organization_id"] },
   { name: "promotions", label: "โปรโมชัน" },
   { name: "channel_ratings", label: "คะแนนรีวิวแอป" },
   { name: "payout_batches", label: "ยอดโอนจากแอป" },

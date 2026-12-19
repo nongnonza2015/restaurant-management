@@ -133,6 +133,7 @@ async function AnalysisContent({ searchParams }: { searchParams: SearchParams })
   const recipeTotal = recipeData.reduce((s, d) => s + d.value, 0);
   const servings = (recipe?.yield_unit_code ?? "serving") === "serving" ? Number(recipe?.yield_servings) || 1 : 1;
   const recipeMissing = recipeLines.some((l) => l.cost_source === "no_cost_data");
+  const recipeEstimated = recipeLines.some((l) => l.cost_source === "estimate");
   const topIngredient = recipeData[0];
 
   return (
@@ -248,6 +249,11 @@ async function AnalysisContent({ searchParams }: { searchParams: SearchParams })
           {recipeMissing && (
             <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
               บางวัตถุดิบยังไม่มีราคา (ยังไม่เคยรับเข้าคลัง) ต้นทุนจึงต่ำกว่าความจริง
+            </p>
+          )}
+          {recipeEstimated && (
+            <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+              บางวัตถุดิบยังไม่เคยรับเข้าคลัง จึงใช้ราคาประเมินไปก่อน รับเข้าครั้งแรกแล้วระบบจะใช้ราคาจริง
             </p>
           )}
           <FlexibleChart

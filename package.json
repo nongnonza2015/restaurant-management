@@ -6,7 +6,7 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test:sql": "node scripts/test-migrations.mjs",
+    "test:sql": "node scripts/test-migrations.mjs && node --no-warnings scripts/test-costing.mjs",
     "test:unit": "node --test \"lib/**/*.test.mts\"",
     "test": "npm run test:unit && npm run test:sql"
   },

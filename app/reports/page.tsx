@@ -24,6 +24,7 @@ type RecipeProfit = {
   cost_per_serving: number | null;
   estimated_profit: number | null;
   margin_percentage: number | null;
+  has_estimated_cost?: boolean;
 };
 
 const bangkokDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Bangkok" });
@@ -132,6 +133,7 @@ function ProfitTable({ rows, order }: { rows: RecipeProfit[]; order: "high" | "l
               </td>
               <td className="px-3 py-3 text-right">
                 {row.cost_per_serving === null ? "ต้นทุนไม่ครบ" : baht.format(row.cost_per_serving)}
+                {row.has_estimated_cost && <span className="block text-xs text-amber-800">มีราคาประเมิน</span>}
               </td>
               <td className={`px-3 py-3 text-right font-semibold ${(row.estimated_profit ?? 0) < 0 ? "text-red-700" : ""}`}>
                 {row.estimated_profit === null ? "—" : baht.format(row.estimated_profit)}

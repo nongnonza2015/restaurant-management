@@ -36,7 +36,8 @@ expected_functions(name, migration) AS (
         ('delete_payout_batch', '202612090013_payout_reconciliation.sql'),
         ('set_accounting_lock', '202612090014_audit_log_and_period_close.sql'),
         ('get_sales_quantities', '202612090015_sales_quantities_for_prep.sql'),
-        ('delete_unused_item', '202612190001_delete_unused_items.sql')
+        ('delete_unused_item', '202612190001_delete_unused_items.sql'),
+        ('import_menu_set', '202612190002_true_cost_and_menu_set.sql')
 ),
 results AS (
 
@@ -160,12 +161,13 @@ results AS (
     SELECT 52, 'trigger ป้องกันข้อมูลที่ยังไม่ได้ติดตั้ง',
            CASE WHEN count(*) = 0 THEN 'OK' ELSE 'FAIL' END,
            COALESCE(string_agg(w.name, ', ' ORDER BY w.name), '-'),
-           'รัน migration 0011, 0013, 0014 ตามลำดับ (menu_price_promotions_audit: รัน 202612110003, ..._delete_audit: รัน 202612190001)'
+           'รัน migration 0011, 0013, 0014 ตามลำดับ (menu_price_promotions_audit: รัน 202612110003, ..._delete_audit: รัน 202612190001, true_cost_..._audit: รัน 202612190002)'
     FROM (VALUES
         ('ingredients_keep_base_unit'), ('daily_sales_summaries_payout_lock'),
         ('daily_sales_summaries_period_lock'), ('expenses_period_lock'), ('daily_sales_summaries_audit'),
         ('menu_price_promotions_audit'),
-        ('ingredients_delete_audit'), ('suppliers_delete_audit'), ('menu_recipes_delete_audit')
+        ('ingredients_delete_audit'), ('suppliers_delete_audit'), ('menu_recipes_delete_audit'),
+        ('true_cost_items_audit'), ('true_cost_settings_audit')
     ) AS w(name)
     WHERE NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgname = w.name AND NOT t.tgisinternal)
 
@@ -210,6 +212,26 @@ results AS (
             SELECT 1 FROM pg_constraint k
             WHERE k.conrelid = to_regclass('public.price_quotes')
               AND k.conname = 'price_quotes_min_order_qty_check'))
+    ) AS w(name, present)
+    WHERE NOT w.present
+
+    UNION ALL
+    SELECT 56, 'ราคาประเมิน ต้นทุนแท้จริง หรือหมวดรายจ่ายใหม่ ยังติดตั้งไม่ครบ',
+           CASE WHEN count(*) = 0 THEN 'OK' ELSE 'FAIL' END,
+           COALESCE(string_agg(w.name, ', ' ORDER BY w.name), '-'),
+           'รัน 202612190002_true_cost_and_menu_set.sql และ 202612190003_expense_categories.sql'
+    FROM (VALUES
+        ('คอลัมน์ ingredients.estimated_unit_cost_base', EXISTS (
+            SELECT 1 FROM pg_attribute a
+            WHERE a.attrelid = to_regclass('public.ingredients')
+              AND a.attname = 'estimated_unit_cost_base' AND NOT a.attisdropped)),
+        ('ตาราง true_cost_items', to_regclass('public.true_cost_items') IS NOT NULL),
+        ('ตาราง true_cost_settings', to_regclass('public.true_cost_settings') IS NOT NULL),
+        ('หมวดรายจ่ายใหม่ expenses_category_check', EXISTS (
+            SELECT 1 FROM pg_constraint k
+            WHERE k.conrelid = to_regclass('public.expenses')
+              AND k.conname = 'expenses_category_check'
+              AND pg_get_constraintdef(k.oid) LIKE '%supplies%'))
     ) AS w(name, present)
     WHERE NOT w.present
 )

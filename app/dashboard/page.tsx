@@ -322,7 +322,7 @@ async function MoneySummary({ result }: { result: Promise<Loaded<MoneyData>> }) 
         <MoneyTile
           label="กำไรเดือนนี้ตามที่บันทึก"
           value={baht.format(money.monthProfit)}
-          hint={`ยอดรับ − ต้นทุนอาหาร − รายจ่ายที่จดไว้ ${baht.format(money.monthExpenses)}${money.monthMissingCost ? " · ต้นทุนบางเมนูไม่ครบ กำไรอาจสูงกว่าจริง" : ""}`}
+          hint={`ยอดรับ − ต้นทุนอาหาร − รายจ่ายที่จดไว้ ${baht.format(money.monthExpenses)}${money.monthMissingCost ? " · บางเมนูไม่มีราคาหรือใช้ราคาประเมิน กำไรอาจไม่ตรง" : ""}`}
           tone={money.monthProfit >= 0 ? "good" : "bad"}
         />
       </div>

@@ -23,7 +23,7 @@ type RecipeCostLine = {
   base_unit_code: string;
   raw_quantity_to_deduct_base: number;
   unit_cost_base: number;
-  cost_source: "current_stock_avg" | "latest_receipt_fallback" | "no_cost_data";
+  cost_source: "current_stock_avg" | "latest_receipt_fallback" | "estimate" | "no_cost_data";
 };
 
 type PreviewData = {
@@ -569,6 +569,11 @@ export default function ProductionPage() {
                             {line.cost_source === "no_cost_data" && (
                               <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">
                                 ไม่มีราคา
+                              </span>
+                            )}
+                            {line.cost_source === "estimate" && (
+                              <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">
+                                ราคาประเมิน
                               </span>
                             )}
                           </td>

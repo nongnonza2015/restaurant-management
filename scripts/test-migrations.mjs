@@ -24,6 +24,11 @@ const fails = async (fn) => {
 };
 const near = (a, b) => Math.abs(Number(a) - b) < 0.005;
 
+// Every menu costs 10 baht: recipe costing itself is tested in test-costing.mjs.
+const fixedRecipeCost = `CREATE FUNCTION public.get_recipe_total_cost(p uuid, m text)
+    RETURNS TABLE (cost_per_serving numeric, has_missing_cost_data boolean) LANGUAGE sql
+    AS $$ SELECT 10::numeric, false $$;`;
+
 await db.exec(`
   CREATE ROLE anon; CREATE ROLE authenticated;
   CREATE SCHEMA auth;
@@ -38,9 +43,7 @@ await db.exec(`
   CREATE TABLE public.menu_recipes (
     organization_id uuid NOT NULL, id uuid NOT NULL, name text NOT NULL, is_active boolean NOT NULL DEFAULT true,
     PRIMARY KEY (organization_id, id));
-  CREATE FUNCTION public.get_recipe_total_cost(p uuid, m text)
-    RETURNS TABLE (cost_per_serving numeric, has_missing_cost_data boolean) LANGUAGE sql
-    AS $$ SELECT 10::numeric, false $$;
+  ${fixedRecipeCost}
   CREATE TABLE public.ingredients (
     organization_id uuid NOT NULL, id uuid NOT NULL, name text, base_unit_code text NOT NULL DEFAULT 'g',
     PRIMARY KEY (organization_id, id));
@@ -616,6 +619,15 @@ await db.exec(`
   DELETE FROM public.menu_recipes WHERE id::text LIKE 'd0000000%';
 `);
 
+console.log("== true cost, menu set and expense categories (202612190002, 202612190003)");
+// Installed here for the audit below. What they do is tested on a complete database in test-costing.mjs.
+await db.exec("DROP FUNCTION public.get_recipe_total_cost(uuid, text); SET check_function_bodies = off");
+for (const file of ["202612190002_true_cost_and_menu_set.sql", "202612190003_expense_categories.sql"]) {
+  await db.exec(read(file));
+  e = await fails(() => db.exec(read(file)));
+  check(`${file} can be run again`, e === null, e?.message);
+}
+
 console.log("== scripts/audit-security.sql");
 await db.exec(`
   CREATE TABLE public.organization_members (organization_id uuid, user_id uuid, role text);
@@ -641,8 +653,8 @@ check("the security audit script runs and ends with a summary row", !!byNo[99], 
 const failing = auditRows.filter((r) => r.status === "FAIL" && r.no !== 99);
 check("a database with every migration applied has no FAIL row", failing.length === 0,
   JSON.stringify(failing.map((r) => [r.no, r.detail])));
-const migrationChecks = [50, 51, 52, 53, 54, 55].map((n) => byNo[n]);
-check("every migration check passes (functions, triggers, sales, payout, promotion and bulk price versions)",
+const migrationChecks = [50, 51, 52, 53, 54, 55, 56].map((n) => byNo[n]);
+check("every migration check passes (functions, triggers, sales, payout, promotion, bulk price and true cost versions)",
   migrationChecks.every((row) => row?.status === "OK"), JSON.stringify(migrationChecks));
 
 await db.exec("BEGIN");
@@ -652,6 +664,15 @@ await db.exec("ROLLBACK");
 check("the audit flags a database without bulk prices (202612110002)",
   missingBulkCheck?.status === "FAIL" && /min_order_qty/.test(missingBulkCheck.detail)
     && /202612110002/.test(missingBulkCheck.fix), JSON.stringify(missingBulkCheck));
+
+await db.exec("BEGIN");
+await db.exec(`DROP TABLE public.true_cost_items; ALTER TABLE public.expenses DROP CONSTRAINT expenses_category_check,
+  ADD CONSTRAINT expenses_category_check CHECK (category IN ('rent', 'other'))`);
+const missingTrueCost = (await db.query(auditSql)).rows.find((row) => row.no === 56);
+await db.exec("ROLLBACK");
+check("the audit flags a database without true costs or the new expense categories",
+  missingTrueCost?.status === "FAIL" && /true_cost_items/.test(missingTrueCost.detail) && /expenses_category_check/.test(missingTrueCost.detail)
+    && !/true_cost_settings/.test(missingTrueCost.detail), JSON.stringify(missingTrueCost));
 
 await db.exec("BEGIN");
 await db.exec("ALTER TABLE public.menu_price_promotions DROP CONSTRAINT menu_price_promotions_no_overlap");
@@ -694,6 +715,7 @@ await db.exec(`
 `);
 
 console.log("== money math");
+await db.exec(`DROP FUNCTION public.get_recipe_total_cost(uuid, text); ${fixedRecipeCost}`);
 await db.exec(`INSERT INTO public.sales_channel_settings (organization_id, channel, gp_percent)
                VALUES ('${org}', 'grab', 32.1)`);
 r = (await save("grab", "2026-12-02", null, 2)).rows[0].r;

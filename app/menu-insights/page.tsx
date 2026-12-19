@@ -171,7 +171,7 @@ async function InsightsContent({ searchParams }: { searchParams: SearchParams })
             {r} วัน
           </Link>
         ))}
-        {totals.has_missing_cost && <span className="text-xs text-amber-800">* บางเมนูต้นทุนไม่ครบ กำไรอาจสูงกว่าจริง</span>}
+        {totals.has_missing_cost && <span className="text-xs text-amber-800">* บางเมนูยังไม่มีราคาวัตถุดิบหรือใช้ราคาประเมิน กำไรอาจไม่ตรง</span>}
       </nav>
 
       {/* 1. Menu engineering */}

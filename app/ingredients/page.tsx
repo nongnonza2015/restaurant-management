@@ -5,6 +5,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { confirmAndDelete } from "@/lib/delete-item";
+import { bangkokToday, TRUE_COST_MIGRATION_HINT } from "@/lib/finance";
+import { baht, formatThaiDate } from "@/lib/format";
 import { createClient } from "@/lib/supabase/client";
 
 // ==========================================
@@ -32,6 +34,9 @@ type Ingredient = {
   created_at: string;
   item_type: "food" | "packaging";
   prep_yield_percentage: number;
+  // Added by 202612190002. Undefined until that file has been run.
+  estimated_unit_cost_base?: number | null;
+  estimated_cost_note?: string | null;
 };
 
 // ==========================================
@@ -44,8 +49,17 @@ const UNIT_LABELS: Record<string, string> = {
   pcs: "ชิ้น (pcs)",
 };
 
-const INGREDIENT_COLUMNS =
-  "id, organization_id, category_id, name, sku, base_unit_code, min_stock_qty, shelf_life_days, is_active, notes, created_at, item_type, prep_yield_percentage";
+// Estimated prices are typed the way people buy: per kilogram, litre or piece. Stored per gram, millilitre or piece.
+const PRICE_UNIT: Record<Ingredient["base_unit_code"], { label: string; size: number }> = {
+  g: { label: "กก.", size: 1000 },
+  ml: { label: "ลิตร", size: 1000 },
+  pcs: { label: "ชิ้น", size: 1 },
+};
+
+function estimateText(item: Ingredient) {
+  if (item.estimated_unit_cost_base == null) return "";
+  return String(Number((Number(item.estimated_unit_cost_base) * PRICE_UNIT[item.base_unit_code].size).toFixed(4)));
+}
 
 // ==========================================
 // MAIN PAGE
@@ -87,6 +101,8 @@ export default function IngredientsPage() {
   const [notes, setNotes] = useState("");
   const [itemType, setItemType] = useState<"food" | "packaging">("food");
   const [prepYield, setPrepYield] = useState("100");
+  const [estimate, setEstimate] = useState("");
+  const [savedEstimate, setSavedEstimate] = useState<Ingredient | null>(null);
 
   const canManage =
     role === "owner" ||
@@ -159,7 +175,7 @@ export default function IngredientsPage() {
 
         supabase
           .from("ingredients")
-          .select(INGREDIENT_COLUMNS)
+          .select("*")
           .eq("organization_id", orgId)
           .order("created_at", { ascending: false }),
       ]);
@@ -212,7 +228,7 @@ export default function IngredientsPage() {
         async () => {
           const { data, error } = await supabase
             .from("ingredients")
-            .select(INGREDIENT_COLUMNS)
+            .select("*")
             .eq("organization_id", organizationId)
             .order("created_at", { ascending: false });
 
@@ -247,6 +263,8 @@ export default function IngredientsPage() {
     setNotes("");
     setItemType("food");
     setPrepYield("100");
+    setEstimate("");
+    setSavedEstimate(null);
   }
 
   // ========================================
@@ -297,9 +315,26 @@ export default function IngredientsPage() {
       return;
     }
 
+    // Sent only when it changed: the rest of the form keeps working before 202612190002 is run, and the note
+    // about where the price came from stays with the price it describes.
+    const estimateUnit = PRICE_UNIT[unitCode];
+    const estimateChanged = savedEstimate
+      ? estimate !== estimateText(savedEstimate) || unitCode !== savedEstimate.base_unit_code
+      : estimate !== "";
+    const unitCost = estimate === "" ? null : Number((Number(estimate) / estimateUnit.size).toFixed(6));
+
+    if (unitCost !== null && !(unitCost > 0 && unitCost < 1000000)) {
+      setPageError("ราคาประเมินต้องมากกว่า 0");
+      return;
+    }
+
     setSaving(true);
 
     const payload = {
+      ...(estimateChanged && {
+        estimated_unit_cost_base: unitCost,
+        estimated_cost_note: unitCost === null ? null : `กรอกเองเมื่อ ${formatThaiDate(bangkokToday())}`,
+      }),
       item_type: itemType,
       prep_yield_percentage: yieldPercent,
       name: name.trim(),
@@ -338,6 +373,8 @@ export default function IngredientsPage() {
         setPageError(
           "เปลี่ยนหน่วยหลักไม่ได้ เพราะวัตถุดิบนี้มีประวัติสต็อกแล้ว ถ้าหน่วยผิดให้สร้างวัตถุดิบใหม่ด้วยหน่วยที่ถูกต้อง"
         );
+      } else if (/estimated_(unit_)?cost/.test(result.error.message)) {
+        setPageError("ยังใช้ราคาประเมินไม่ได้ " + TRUE_COST_MIGRATION_HINT);
       } else {
         setPageError("บันทึกไม่สำเร็จ: " + result.error.message);
       }
@@ -399,6 +436,8 @@ export default function IngredientsPage() {
     setNotes(item.notes ?? "");
     setItemType(item.item_type ?? "food");
     setPrepYield(String(item.prep_yield_percentage ?? 100));
+    setEstimate(estimateText(item));
+    setSavedEstimate(item);
 
     setMessage("");
     setPageError("");
@@ -788,6 +827,30 @@ export default function IngredientsPage() {
                 </p>
               </div>
 
+              {/* ESTIMATED PRICE */}
+              <div>
+                <label htmlFor="estimated-price" className="mb-1 block text-sm font-medium">
+                  ราคาประเมิน (บาทต่อ{PRICE_UNIT[unitCode].label})
+                </label>
+
+                <input
+                  id="estimated-price"
+                  aria-describedby="estimated-price-help"
+                  type="number"
+                  min="0"
+                  step="any"
+                  inputMode="decimal"
+                  value={estimate}
+                  onChange={(e) => setEstimate(e.target.value)}
+                  placeholder="เว้นว่างได้"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5"
+                />
+                <p id="estimated-price-help" className="mt-1 text-xs text-slate-500">
+                  ใช้คิดต้นทุนเมนูเฉพาะช่วงที่ยังไม่เคยรับเข้าคลัง รับเข้าแล้วระบบใช้ราคาจริงเอง
+                  {savedEstimate?.estimated_cost_note && ` · ที่มา: ${savedEstimate.estimated_cost_note}`}
+                </p>
+              </div>
+
               {/* NOTES */}
               <div className="md:col-span-2">
                 <label className="mb-1 block text-sm font-medium">
@@ -905,6 +968,8 @@ export default function IngredientsPage() {
 
                           <div className="text-xs text-slate-500">
                             {item.sku || "ไม่มี SKU"}
+                            {item.estimated_unit_cost_base != null &&
+                              ` · ประเมิน ${baht.format(Number(estimateText(item)))}/${PRICE_UNIT[item.base_unit_code].label}`}
                           </div>
                         </td>
 

@@ -20,7 +20,7 @@ import {
   WALK_IN_MIGRATION_HINT,
 } from "@/lib/finance";
 
-type Menu = { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null; archived?: boolean };
+type Menu = { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null; has_estimated_cost?: boolean; archived?: boolean };
 type SavedItem = Pick<Menu, "recipe_id" | "recipe_name" | "cost_per_serving"> & { quantity: number; unit_price: number; has_missing_cost: boolean };
 
 type Summary = {
@@ -103,7 +103,7 @@ export default function SalesPage() {
   const dayKey = `${organizationId}:${channel}:${saleDate}:${saveVersion}`;
   const dayReady = setupReady && loadedDay === dayKey;
   const confirmedDay = dayReady && existing?.payout_batch_id ? existing : null;
-  const dayMenus = useMemo(() => [
+  const dayMenus = useMemo<Menu[]>(() => [
     ...menus,
     ...Object.values(savedItems).filter((item) => !menus.some((menu) => menu.recipe_id === item.recipe_id))
       .map((item) => ({ ...item, selling_price: null, archived: true })),
@@ -249,7 +249,7 @@ export default function SalesPage() {
       gross += qty * (Number(line.price) || 0);
       const saved = savedItems[menu.recipe_id];
       const cost = saved ? saved.cost_per_serving : menu.cost_per_serving;
-      if (cost === null || saved?.has_missing_cost) missing = true;
+      if (cost === null || (saved ? saved.has_missing_cost : menu.has_estimated_cost)) missing = true;
       food += qty * (Number(cost) || 0);
     }
     if (confirmedDay) {
@@ -473,7 +473,7 @@ export default function SalesPage() {
                     ? { label: totals.fees < 0 ? "ยอดปรับเพิ่ม" : payout !== "" ? "ค่าธรรมเนียม/ส่วนต่าง" : `ค่าธรรมเนียมรับชำระ ${existing?.gp_percent ?? gpByChannel[channel] ?? 0}%`, value: baht.format(-totals.fees) }
                     : { label: totals.fees < 0 ? "ยอดปรับเพิ่มจากแอป" : confirmedDay ? "ค่าธรรมเนียม/ส่วนต่าง" : payout !== "" ? "ค่าธรรมเนียมแอป" : `GP ${existing?.gp_percent ?? gpByChannel[channel] ?? 0}%`, value: baht.format(-totals.fees) },
                   { label: confirmedDay ? "ยอดรับจริง (จับคู่แล้ว)" : payout === "" ? (isWalkIn ? "ยอดรับ" : "ยอดรับประมาณการ") : (isWalkIn ? "ยอดเงินที่ได้รับ" : "ยอดที่แอปโอน"), value: baht.format(totals.net), strong: true },
-                  { label: "ต้นทุนอาหาร", value: `−${baht.format(totals.food)}`, sub: totals.missing ? "บางเมนูต้นทุนไม่ครบ" : undefined },
+                  { label: "ต้นทุนอาหาร", value: `−${baht.format(totals.food)}`, sub: totals.missing ? "บางเมนูไม่มีราคาหรือใช้ราคาประเมิน" : undefined },
                   { label: "กำไรขั้นต้น", value: baht.format(totals.profit), strong: true, bad: totals.profit < 0 },
                 ].map((t) => (
                   <div key={t.label}>

@@ -434,8 +434,7 @@ BEGIN
               AND schemaname = 'public'
               AND tablename = v_table
         ) THEN
-            ALTER PUBLICATION supabase_realtime
-            ADD TABLE public.stock_issue_requests;
+            EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', v_table);
         END IF;
     END LOOP;
 END $$;

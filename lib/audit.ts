@@ -10,6 +10,8 @@ export const AUDIT_TABLES: Record<string, string> = {
   accounting_locks: "ปิดงวดบัญชี",
   organization_members: "สมาชิกและบทบาท",
   menu_price_promotions: "ราคาโปรโมชันตามช่วงวันที่",
+  true_cost_items: "รายการต้นทุนแท้จริง",
+  true_cost_settings: "ตั้งค่าต้นทุนแท้จริง",
   ingredients: "ลบวัตถุดิบ",
   suppliers: "ลบผู้จำหน่าย",
   menu_recipes: "ลบสูตรอาหาร",
@@ -25,7 +27,9 @@ const COLUMN_LABELS: Record<string, string> = {
   user_id: "ผู้ใช้", expected_amount: "ยอดที่ระบบคาดไว้", received_on: "วันที่รับเงิน", period_start: "ช่วงเริ่ม",
   period_end: "ช่วงสิ้นสุด", day_count: "จำนวนวัน", payout_batch_id: "จับคู่ยอดโอน", min_stock_qty: "ขั้นต่ำ",
   name: "ชื่อ", sku: "SKU", base_unit_code: "หน่วยฐาน", recipe_code: "รหัสสูตร", contact_name: "ผู้ติดต่อ", phone: "โทรศัพท์",
-  start_date: "วันเริ่มโปร", end_date: "วันสิ้นสุดโปร",
+  start_date: "วันเริ่มโปร", end_date: "วันสิ้นสุดโปร", basis: "คิดแบบ", pack_qty: "ได้กี่ชิ้น", qty_used: "ใช้ครั้งละ",
+  skip_if_packaged: "ข้ามเมนูที่มีกล่องในสูตร", is_estimate: "ค่าประมาณ", is_active: "ใช้อยู่", boxes_per_month: "กล่องต่อเดือน",
+  boxes_per_order: "กล่องต่อออเดอร์", waste_percent: "เผื่อของเสีย %",
 };
 
 // Bookkeeping columns that say nothing a person cares about.
@@ -42,8 +46,13 @@ export type AuditRow = {
 const CHANNELS: Record<string, string> = { lineman: "LINE MAN", grab: "Grab Food", shopee: "ShopeeFood", walkin: "หน้าร้าน / ขายตรง" };
 const EXPENSES: Record<string, string> = {
   rent: "ค่าเช่าที่", utilities: "ค่าน้ำ-ค่าไฟ-อินเทอร์เน็ต", gas: "ค่าแก๊ส", labor: "ค่าแรง / เงินเดือน",
-  marketing: "ค่าโฆษณา / โปรโมชันในแอป", equipment: "อุปกรณ์ / ซ่อมบำรุง", transport: "ค่าเดินทาง / ขนส่ง",
-  fees: "ค่าธรรมเนียม / ภาษี / ใบอนุญาต", other: "อื่น ๆ",
+  supplies: "ของใช้สิ้นเปลืองในครัว", bags: "ถุงหิ้ว / ตรายาง / หมึก / ฉลาก", equipment: "อุปกรณ์ / ซ่อมบำรุง",
+  transport: "ค่าเดินทาง / ขนส่ง", marketing: "ค่าโฆษณา / โปรโมชันในแอป", software: "เว็บไซต์ / โปรแกรม / ระบบ",
+  testing: "ทดลองสูตร / ถ่ายรูปอาหาร", fees: "ค่าธรรมเนียม / ภาษี / ใบอนุญาต", refund: "คืนเงิน / ชดเชยลูกค้า",
+  other: "อื่น ๆ (ไม่เข้าหมวดไหนเลย)",
+};
+const COST_BASIS: Record<string, string> = {
+  box: "ทุกกล่อง", order: "ทุกออเดอร์", month: "ทุกเดือน", uses: "ซื้อครั้งเดียวใช้ได้หลายกล่อง",
 };
 const ROLES: Record<string, string> = { owner: "เจ้าของ", manager: "ผู้จัดการ", purchasing: "จัดซื้อ", kitchen: "ครัว" };
 
@@ -63,6 +72,7 @@ export function formatAuditValue(column: string, value: unknown): string | null 
   if (ISO_DATE.test(text)) return thaiDate.format(new Date(`${text}T00:00:00Z`));
   if (column === "channel") return CHANNELS[text] ?? text;
   if (column === "category") return EXPENSES[text] ?? text;
+  if (column === "basis") return COST_BASIS[text] ?? text;
   if (column === "role") return ROLES[text] ?? text;
   if (column === "user_id" || column === "payout_batch_id") return `····${text.slice(-4)}`;
   if (column === "gp_percent") return `${Number(text)}%`;

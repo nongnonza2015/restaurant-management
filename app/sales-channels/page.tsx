@@ -15,7 +15,7 @@ import {
 } from "@/lib/finance";
 import { PromotionPrices } from "./promotion-prices";
 
-type Menu = { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null };
+type Menu = { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null; has_estimated_cost?: boolean };
 
 const emptyGp = () => Object.fromEntries(SALES_CHANNELS.map((c) => [c, ""])) as Record<SalesChannel, string>;
 
@@ -239,6 +239,7 @@ export default function SalesChannelsPage() {
                           <th scope="row" className="px-3 py-3 text-left font-medium text-slate-900">{menu.recipe_name}</th>
                           <td className="px-3 py-3 text-right tabular-nums">
                             {menu.cost_per_serving === null ? <span className="text-amber-700">ต้นทุนไม่ครบ</span> : baht.format(menu.cost_per_serving)}
+                            {menu.has_estimated_cost && <span className="block text-xs text-amber-800">มีราคาประเมิน</span>}
                           </td>
                           {SALES_CHANNELS.map((channel) => {
                             const price = priceFor(channel, menu);

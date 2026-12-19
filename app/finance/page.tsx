@@ -295,7 +295,7 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
         ["จำนวนวันที่มียอดขาย", { value: n(t.sales_days), kind: "integer" }],
         ["ซื้อวัตถุดิบเข้าคลังในช่วงนี้", money(n(t.purchases))],
         ["หมายเหตุ", "ยอดรับใช้ยอดโอนจริงจากแอปถ้ามี ไม่เช่นนั้นประมาณจาก GP · ต้นทุนอาหารคิดตามสูตร ณ วันที่ขาย"],
-        ...(t.has_missing_cost ? [["คำเตือน", "บางเมนูยังคิดต้นทุนไม่ครบ ต้นทุนอาหารจึงต่ำกว่าความจริง"]] : []),
+        ...(t.has_missing_cost ? [["คำเตือน", "บางเมนูยังไม่มีราคาวัตถุดิบหรือใช้ราคาประเมิน ต้นทุนอาหารอาจไม่ตรงกับความจริง"]] : []),
       ],
     },
     {
@@ -408,7 +408,7 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
 
           {t.has_missing_cost && (
             <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
-              บางเมนูยังคิดต้นทุนไม่ครบ (วัตถุดิบบางตัวยังไม่มีราคา) ต้นทุนอาหารจึงต่ำกว่าความจริง — ดูที่{" "}
+              วัตถุดิบบางตัวยังไม่มีราคาหรือใช้ราคาประเมิน ต้นทุนอาหารอาจไม่ตรงกับความจริง — ดูที่{" "}
               <Link href="/sales-channels" className="underline">ตั้งค่าช่องทางขาย</Link>
             </p>
           )}

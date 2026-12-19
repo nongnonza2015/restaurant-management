@@ -48,7 +48,7 @@ type CostLine = {
   base_unit_code: string;
   raw_quantity_to_deduct_base: number;
   unit_cost_base: number;
-  cost_source: "current_stock_avg" | "latest_receipt_fallback" | "no_cost_data";
+  cost_source: "current_stock_avg" | "latest_receipt_fallback" | "estimate" | "no_cost_data";
   line_cost: number;
   item_type: "food" | "packaging";
 };
@@ -91,6 +91,7 @@ const NUTRIENTS = [
 const COST_SOURCE_LABEL: Record<CostLine["cost_source"], string> = {
   current_stock_avg: "ราคาเฉลี่ยสต็อก",
   latest_receipt_fallback: "ราคารับล่าสุด",
+  estimate: "ราคาประเมิน",
   no_cost_data: "ยังไม่มีราคา",
 };
 
@@ -386,11 +387,13 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
   let foodCost = 0;
   let packagingCost = 0;
   let missingCost = 0;
+  let estimatedCost = 0;
   for (const line of costLines) {
     const cost = Number(line.line_cost);
     if (line.item_type === "packaging") packagingCost += cost;
     else foodCost += cost;
     if (line.cost_source === "no_cost_data") missingCost += 1;
+    if (line.cost_source === "estimate") estimatedCost += 1;
   }
 
   const costPerServing = (foodCost + packagingCost) / servings;
@@ -571,6 +574,13 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
           </p>
         )}
 
+        {estimatedCost > 0 && (
+          <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+            มี {estimatedCost} รายการใช้ราคาประเมินเพราะยังไม่เคยรับเข้าคลัง รับเข้าครั้งแรกแล้วระบบจะใช้ราคาจริงแทน
+            แก้ราคาประเมินได้ที่หน้า <Link href="/ingredients" className="underline">วัตถุดิบ</Link>
+          </p>
+        )}
+
         {components.length > 0 && (
           <section className="rounded-xl border bg-white p-5">
             <h2 className="text-lg font-semibold text-slate-900">สูตรย่อยที่ใช้</h2>
@@ -693,7 +703,7 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
                           {line && line.cost_source !== "no_cost_data" ? (
                             <>
                               {num(Number(line.unit_cost_base), 4)}
-                              <div className="text-xs text-slate-400">{COST_SOURCE_LABEL[line.cost_source]}</div>
+                              <div className={`text-xs ${line.cost_source === "estimate" ? "text-amber-800" : "text-slate-500"}`}>{COST_SOURCE_LABEL[line.cost_source]}</div>
                             </>
                           ) : (
                             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800">ยังไม่มีราคา</span>
