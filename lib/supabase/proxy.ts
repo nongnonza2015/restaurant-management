@@ -7,9 +7,8 @@ export async function updateSession(request: NextRequest) {
     request,
   });
 
-  // If the env vars are not set, skip proxy check. You can remove this
-  // once you setup the project.
-  if (!hasEnvVars) {
+  // Only the standalone storefront is public. It never reads a staff session.
+  if (!hasEnvVars || request.nextUrl.pathname === "/shop") {
     return supabaseResponse;
   }
 

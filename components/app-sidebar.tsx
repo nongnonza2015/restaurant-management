@@ -133,6 +133,7 @@ const NO_SIDEBAR_PREFIXES = ["/auth", "/protected"];
 function hidesSidebar(pathname: string) {
   return (
     pathname === "/" ||
+    pathname === "/shop" ||
     NO_SIDEBAR_PREFIXES.some((prefix) => isActive(pathname, prefix))
   );
 }
