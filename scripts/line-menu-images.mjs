@@ -9,9 +9,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import sharp from "sharp";
-import { menu } from "../app/shop/catalog.ts";
+import { boxes } from "../app/shop/catalog.ts";
 import { RICH_MENU_SIZE, richMenuBounds, richMenuTiles, tabs } from "../lib/line-oa.ts";
 import { lineShop } from "../lib/line-shop-info.ts";
+import { FREE_DELIVERY_BOXES } from "../lib/shop-cart.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const out = join(root, "public/lablarr/line");
@@ -36,7 +37,7 @@ const box = ({ x, y, width, height }) => `left:${x}px;top:${y}px;width:${width}p
 async function page(id) {
   const bounds = richMenuBounds();
   const photo = readFileSync(join(root, "public/lablarr/clean-food-hero.webp")).toString("base64");
-  const tiles = await Promise.all(richMenuTiles({ shop: lineShop, siteUrl: "https://example.com" })[id]
+  const tiles = await Promise.all(richMenuTiles({ shop: lineShop, siteUrl: "https://example.com", freeDeliveryBoxes: FREE_DELIVERY_BOXES })[id]
     .map(async (tile, index) => `
       <div class="${index ? `small row${index > 2 ? 2 : 1}` : `big ${id}`}" style="${box(bounds.tiles[index])}">
         ${index === 0 && id === "order" ? "" : await icon(tile.icon)}
@@ -79,7 +80,8 @@ try {
     if (size > 1_000_000) throw new Error(`${file} ใหญ่เกิน 1 MB ที่ LINE รับได้`);
     console.log(`menu-${id}.jpg ${Math.round(size / 1000)} KB`);
   }
-  for (const { id } of menu) {
+  // LINE shows boxes only; extras are added on the website.
+  for (const { id } of boxes) {
     await sharp(join(root, `public/lablarr/shop/${id}.webp`)).resize(800, 600, { fit: "cover" })
       .jpeg({ quality: 80 }).toFile(join(out, `${id}.jpg`));
     console.log(`${id}.jpg`);

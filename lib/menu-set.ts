@@ -87,6 +87,37 @@ export function rawQuantities(set: MenuSet, recipe: SetRecipe) {
   return raw;
 }
 
+export type Nutrition = { calories_kcal: number; protein_g: number; carbohydrate_g: number; fat_g: number; sodium_mg: number };
+const NUTRIENTS: (keyof Nutrition)[] = ["calories_kcal", "protein_g", "carbohydrate_g", "fat_g", "sodium_mg"];
+
+/**
+ * What one serving holds (one box for a menu), on the same basis as calculate_recipe_nutrition() in SQL: the edible
+ * quantity in the recipe, pieces × grams_per_piece, ml counted as g, packaging left out. A subrecipe adds its share
+ * of the batch (grams used ÷ batch yield). Ingredients without nutrition data (most seasonings) count as nothing,
+ * so the figures are a little low: show them as approximate.
+ */
+export function recipeNutrition(set: MenuSet, recipe: SetRecipe): Nutrition {
+  const ingredients = new Map(set.ingredients.map((item) => [item.key, item]));
+  const recipes = new Map(set.recipes.map((item) => [item.code, item]));
+  const total: Nutrition = { calories_kcal: 0, protein_g: 0, carbohydrate_g: 0, fat_g: 0, sodium_mg: 0 };
+  const add = (current: SetRecipe, scale: number) => {
+    for (const [key, quantity] of current.items) {
+      const item = ingredients.get(key);
+      if (!item) throw new Error(`Unknown ingredient ${key} in ${current.code}`);
+      if (item.group === PACKAGING_GROUP || !item.nutrition) continue;
+      const grams = item.unit === "pcs" ? quantity * (item.nutrition.grams_per_piece ?? 0) : quantity;
+      for (const nutrient of NUTRIENTS) total[nutrient] += (grams * scale * (item.nutrition[nutrient] ?? 0)) / 100;
+    }
+    for (const [code, quantity] of current.components ?? []) {
+      const child = recipes.get(code);
+      if (!child) throw new Error(`Unknown recipe ${code} in ${current.code}`);
+      add(child, (scale * quantity) / (child.yield ?? 1));
+    }
+  };
+  add(recipe, 1 / (recipe.yield ?? 1));
+  return total;
+}
+
 /** Same arithmetic as calculate_recipe_cost() in SQL: one rounding per ingredient, then divided by the yield. */
 export function recipeCost(set: MenuSet, recipe: SetRecipe) {
   const lines = [...rawQuantities(set, recipe)].map(([ingredient, quantity]) => ({

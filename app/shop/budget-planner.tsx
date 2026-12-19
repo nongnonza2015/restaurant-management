@@ -1,8 +1,8 @@
 import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 import { Minus, Plus, ShoppingBag, X } from "lucide-react";
-import { type Cart, DELIVERY_FEE, MAX_QUANTITY, parsePlannerInput, planBoxes, summarize } from "@/lib/shop-cart";
-import { menu, menuConfirmed } from "./catalog";
+import { type Cart, FREE_DELIVERY_BOXES, MAX_QUANTITY, parsePlannerInput, planBoxes, summarize } from "@/lib/shop-cart";
+import { boxes, menu, menuConfirmed } from "./catalog";
 import s from "./shop.module.css";
 
 export function baht(amount: number) {
@@ -41,7 +41,7 @@ export default function BudgetPlanner({ cart, onApply, onClose }: {
           <p className={s.muted}>
             {current.count
               ? `มีอยู่แล้ว ${current.count} กล่อง เราจะเก็บเมนูเดิมไว้แล้วเติมให้ครบตามงบรวมทั้งตะกร้า`
-              : "บอกจำนวนกล่องกับงบของทีม เราจะเลือกเมนูให้หลากหลายในงบ รวมค่าส่งแล้ว"}
+              : `บอกจำนวนกล่องกับงบของทีม เราจะเลือกเมนูให้หลากหลายในงบ รวมค่าส่งแล้ว ครบ ${FREE_DELIVERY_BOXES} กล่องส่งฟรี`}
           </p>
           <div className="grid grid-cols-2 items-end gap-3">
             <div>
@@ -51,7 +51,7 @@ export default function BudgetPlanner({ cart, onApply, onClose }: {
                   onClick={() => setTarget(String(count - 1))}><Minus size={18} /></button>
                 <input id="target-count" inputMode="numeric" value={target}
                   onChange={e => setTarget(e.target.value)} />
-                <button aria-label="เพิ่มจำนวนกล่อง" disabled={count >= MAX_QUANTITY * menu.length}
+                <button aria-label="เพิ่มจำนวนกล่อง" disabled={count >= MAX_QUANTITY * boxes.length}
                   onClick={() => setTarget(String(Math.max(current.count, count || 0) + 1))}>
                   <Plus size={18} />
                 </button>
@@ -104,14 +104,14 @@ export default function BudgetPlanner({ cart, onApply, onClose }: {
               ))}
               <p className={s.muted}>กด × ที่เมนูที่ไม่อยากกิน เราจะจัดชุดให้ใหม่</p>
               <div className={s.breakdown}>
-                <span>ค่าอาหาร {baht(proposed.total)} + ค่าส่ง {baht(DELIVERY_FEE)}</span>
+                <span>ค่าอาหาร {baht(proposed.total)} + {proposed.deliveryFee ? `ค่าส่ง ${baht(proposed.deliveryFee)}` : "ส่งฟรี"}</span>
                 <strong>รวม {baht(proposed.grandTotal)}</strong>
                 <span>เฉลี่ย {baht(proposed.grandTotal / proposed.count)} ต่อกล่อง</span>
                 <span>เหลือ {baht(limit - proposed.grandTotal)}</span>
               </div>
-              {proposed.count > 1 && (
-                <p className={s.muted}>ส่งที่เดียวกัน ค่าส่งเฉลี่ย {baht(DELIVERY_FEE / proposed.count)} ต่อกล่อง เปิดตะกร้าแล้วกด “หารค่าส่งกับเพื่อน” เพื่อดูยอดแยกตามเมนู</p>
-              )}
+              {proposed.count > 1 && (proposed.deliveryFee
+                ? <p className={s.muted}>ส่งที่เดียวกัน ค่าส่งเฉลี่ย {baht(proposed.deliveryFee / proposed.count)} ต่อกล่อง เพิ่มอีก {proposed.toFreeDelivery} กล่องจะส่งฟรี เปิดตะกร้าแล้วกด “หารค่าส่งกับเพื่อน” เพื่อดูยอดแยกตามเมนู</p>
+                : <p className={s.muted}>ครบ {FREE_DELIVERY_BOXES} กล่องส่งฟรี เปิดตะกร้าแล้วกด “แยกยอดให้เพื่อน” เพื่อดูยอดของแต่ละคน</p>)}
             </>}
             {!menuConfirmed && <p className={s.notice}>คำนวณจากเมนูและราคาตัวอย่าง</p>}
           </div>

@@ -3,22 +3,30 @@
 import Image from "next/image";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
-  ArrowDown, ArrowRight, Beef, Bike, Bookmark, Check, Copy, Drumstick, Fish,
-  Leaf, LayoutGrid, MapPin, MessageCircle, Minus, Plus, Salad, Search,
-  ShoppingBag, ShoppingBasket, Sparkles, Star, Trash2, UsersRound, X,
+  ArrowDown, ArrowRight, Beef, Bike, Bookmark, Carrot, Check, CirclePlus, Copy, Drumstick, Dumbbell, Fish, Flame,
+  HandHeart, Heart, LayoutGrid, MapPin, MessageCircle, Minus, Plus, Salad, Search, ShoppingBag, ShoppingBasket,
+  Sparkles, Star, Trash2, Truck, UsersRound, X,
 } from "lucide-react";
 import { SHOP_NAME } from "@/lib/brand";
 import {
-  type Cart, changeQuantity, DELIVERY_FEE, formatOrder, lineOrderUrl, matchesDish, MAX_QUANTITY, readCart, splitDelivery, summarize,
+  addToCart, type Cart, changeQuantity, DELIVERY_FEE, DELIVERY_TERMS, deliveryDays, dropLonelyExtras, FREE_DELIVERY_BOXES,
+  formatOrder, hasBox, lineOrderUrl, matchesDish, MAX_QUANTITY, parseCartParam, readCart, splitDelivery, summarize,
 } from "@/lib/shop-cart";
-import { type Dish, logo, menu, menuConfirmed, zones } from "./catalog";
+import { useBangkokToday } from "@/lib/use-today";
+import {
+  boxes, categoryBySlug, deliverySlots, type Dish, EXTRAS, extras, logo, menu, menuConfirmed, zones,
+} from "./catalog";
+import { CONCEPT, findSet, type MealSet, OCCASIONS, SETS, setSummary } from "./sets";
 import BudgetPlanner, { baht } from "./budget-planner";
 import s from "./shop.module.css";
 
+const ALL = "ทั้งหมด";
 const categories = [
-  ["ทั้งหมด", LayoutGrid], ["ไก่", Drumstick], ["หมู", Beef],
-  ["ทะเล", Fish], ["สลัด", Salad],
+  [ALL, LayoutGrid], ["ไก่", Drumstick], ["หมู", Beef], ["ทะเล", Fish], ["สลัด", Salad], ["ผัก / ไข่", Carrot],
+  [EXTRAS, CirclePlus],
 ] as const;
+const occasionIcons = { self: Heart, team: UsersRound, elders: HandHeart } as const;
+const noteIdeas = ["ไม่เผ็ด", "ขอรสไม่เผ็ด ลดเค็ม", "แยกน้ำจิ้ม", "ไม่รับช้อนส้อม"];
 
 const storageKey = menuConfirmed ? "lablarr-cart" : "lablarr-preview-cart";
 function subscribeToCart(refresh: () => void) {
@@ -44,17 +52,43 @@ function useStoredBoxes(key: string) {
   const cart = inMemory ?? readCart(saved, menu);
 
   function update(next: Cart) {
+    // Extras go into a box: removing the last box takes them out too.
+    const kept = dropLonelyExtras(next, menu);
     try {
       // Store only menu IDs and quantities, never addresses or notes.
-      localStorage.setItem(key, JSON.stringify(next));
+      localStorage.setItem(key, JSON.stringify(kept));
       setInMemory(null);
       window.dispatchEvent(new Event("lablarr-cart-change"));
     } catch {
-      setInMemory(next);
+      setInMemory(kept);
     }
   }
   return { cart, update, temporary: inMemory !== null };
 }
+
+// Links from the LINE OA open this page with ?category=, ?set= or ?cart=. The page is prerendered, so read the
+// address after hydration (like useBangkokToday) instead of useSearchParams, which would need a Suspense boundary.
+const URL_CHANGE = "lablarr-url-change";
+function subscribeToUrl(refresh: () => void) {
+  window.addEventListener("popstate", refresh);
+  window.addEventListener(URL_CHANGE, refresh);
+  return () => {
+    window.removeEventListener("popstate", refresh);
+    window.removeEventListener(URL_CHANGE, refresh);
+  };
+}
+function useSearch() {
+  return useSyncExternalStore(subscribeToUrl, () => window.location.search, () => "");
+}
+function forgetParam(name: string) {
+  const url = new URL(window.location.href);
+  url.searchParams.delete(name);
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  window.dispatchEvent(new Event(URL_CHANGE));
+}
+
+const addFriendUrl = (lineId: string) => `https://line.me/R/ti/p/${encodeURIComponent(lineId)}`;
+const picture = (item: { id: string }) => `/lablarr/shop/${item.id}.webp`;
 
 function Brand() {
   return (
@@ -67,8 +101,8 @@ function Brand() {
   );
 }
 
-function Quantity({ item, quantity, adjust }: {
-  item: Dish; quantity: number; adjust: (id: string, delta: number) => void;
+function Quantity({ item, quantity, adjust, locked = false }: {
+  item: Dish; quantity: number; adjust: (id: string, delta: number) => void; locked?: boolean;
 }) {
   return (
     <div className={s.quantity}>
@@ -80,10 +114,39 @@ function Quantity({ item, quantity, adjust }: {
           <span>{quantity}</span>
         </>
       )}
-      <button aria-label={`เพิ่ม ${item.name}`} disabled={quantity >= MAX_QUANTITY}
+      <button aria-label={`เพิ่ม ${item.name}`} disabled={quantity >= MAX_QUANTITY || locked}
+        title={locked ? "เลือกข้าวกล่องก่อน แล้วค่อยเพิ่มของใส่ในกล่อง" : undefined}
         onClick={() => adjust(item.id, 1)}>
         <Plus size={21} />
       </button>
+    </div>
+  );
+}
+
+function Facts({ kcal, protein, prefix = "" }: { kcal: number; protein: number; prefix?: string }) {
+  return (
+    <p className={s.facts}>
+      {prefix && <span>{prefix}</span>}
+      <span><Flame size={14} aria-hidden="true" /> ~{kcal} kcal</span>
+      <span><Dumbbell size={14} aria-hidden="true" /> โปรตีน ~{protein} ก.</span>
+    </p>
+  );
+}
+
+function FreeDelivery({ summary }: { summary: ReturnType<typeof summarize> }) {
+  if (!summary.count) return null;
+  const done = !summary.toFreeDelivery;
+  return (
+    <div className="grid gap-2" aria-live="polite">
+      <p className={s.freeHint} data-done={done || undefined}>
+        <Truck size={18} aria-hidden="true" />
+        {done
+          ? `ครบ ${FREE_DELIVERY_BOXES} กล่องแล้ว ส่งฟรี`
+          : `สั่งอีก ${summary.toFreeDelivery} กล่อง ส่งฟรี (ประหยัด ${baht(DELIVERY_FEE)})`}
+      </p>
+      <span className={s.freeBar} data-done={done || undefined}>
+        <i style={{ width: `${Math.min(100, (summary.count / FREE_DELIVERY_BOXES) * 100)}%` }} />
+      </span>
     </div>
   );
 }
@@ -123,19 +186,31 @@ function CopyMessage({ message, label, success, status, onCopy }: CopyProps & {
 
 type OrderProps = { summary: ReturnType<typeof summarize>; shopUrl: string | null };
 
-// Keep the address and note only for the lifetime of a non-empty cart. Removing
-// the last box (also from another tab) unmounts this form and clears both.
+// Keep the address, time and note only for the lifetime of a non-empty cart. Removing
+// the last box (also from another tab) unmounts this form and clears them.
 function Checkout({ summary, lineId, shopUrl }: OrderProps & { lineId: string | null }) {
+  const today = useBangkokToday();
+  const days = deliveryDays(today);
   const [area, setArea] = useState("");
   const [note, setNote] = useState("");
+  const [day, setDay] = useState("");
+  const [slot, setSlot] = useState("");
   const [status, onCopy] = useState<CopyStatus>(null);
-  const order = formatOrder(summary, area, note);
+  const when = [days.find(option => option.value === day)?.label, slot && `ช่วง ${slot}`].filter(Boolean).join(" ");
+  const order = formatOrder(summary, area, note, when);
   const message = menuConfirmed ? order : `[สอบถามจากเมนูและราคาตัวอย่าง]\n${order}`;
+  const picked = note.split(" · ").map(part => part.trim()).filter(Boolean);
   useEffect(() => {
     if (!status || status.manual) return;
     const timer = window.setTimeout(() => onCopy(null), 3000);
     return () => window.clearTimeout(timer);
   }, [status]);
+
+  function toggleIdea(idea: string) {
+    const next = picked.includes(idea) ? picked.filter(part => part !== idea) : [...picked, idea];
+    const text = next.join(" · ");
+    if (text.length <= 150) setNote(text);
+  }
 
   return (
     <>
@@ -144,13 +219,38 @@ function Checkout({ summary, lineId, shopUrl }: OrderProps & { lineId: string | 
           onChange={e => setArea(e.target.value)} placeholder="เช่น อาคาร A ประตูหน้าล็อบบี้ ฝั่งพหลโยธิน" />
         <span className={s.muted}>ส่งโซน{zones.join(" • ")}</span>
       </label>
+      <div className={s.when}>
+        <label>วันที่อยากรับ
+          <select className={s.field} value={day} onChange={e => setDay(e.target.value)} disabled={!days.length}>
+            <option value="">ยังไม่ระบุ</option>
+            {days.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+        </label>
+        <label>ช่วงเวลา
+          <select className={s.field} value={slot} onChange={e => setSlot(e.target.value)}>
+            <option value="">ยังไม่ระบุ</option>
+            {deliverySlots.map(option => <option key={option} value={option}>{option}</option>)}
+          </select>
+        </label>
+      </div>
       <label>ฝากบอกครัว (ถ้ามี)
         <input className={s.field} value={note} maxLength={150} autoComplete="off"
           onChange={e => setNote(e.target.value)} placeholder="เช่น แยกน้ำจิ้ม" />
       </label>
+      <div className={s.noteIdeas} role="group" aria-label="ข้อความที่ใช้บ่อย">
+        {noteIdeas.map(idea => (
+          <button key={idea} type="button" aria-pressed={picked.includes(idea)} onClick={() => toggleIdea(idea)}>{idea}</button>
+        ))}
+      </div>
       <div aria-live="polite" className="grid gap-2">
-        <div className="flex justify-between"><span>ค่าอาหาร {summary.count} กล่อง</span> {baht(summary.total)}</div>
-        <div className="flex justify-between"><span>ค่าจัดส่ง</span> {baht(summary.deliveryFee)}</div>
+        <div className="flex justify-between gap-3">
+          <span>ค่าอาหาร {summary.count} กล่อง{summary.extraCount ? ` + ของเพิ่ม ${summary.extraCount} ที่` : ""}</span>
+          {baht(summary.total)}
+        </div>
+        <div className="flex justify-between">
+          <span>ค่าจัดส่ง</span>
+          {summary.deliveryFee ? baht(summary.deliveryFee) : <strong className={s.free}>ส่งฟรี</strong>}
+        </div>
         <div className="flex items-center justify-between text-lg font-bold">
           <span>{menuConfirmed ? "ยอดรวม" : "ยอดรวมโดยประมาณ"}</span> {baht(summary.grandTotal)}
         </div>
@@ -158,8 +258,8 @@ function Checkout({ summary, lineId, shopUrl }: OrderProps & { lineId: string | 
         {!menuConfirmed && <p className={s.notice}>เมนูและราคาตัวอย่าง โปรดรอร้านแจ้งราคาจริง</p>}
       </div>
       <p className={s.muted}>{lineId
-        ? `กดส่งข้อความถึง ${lineId} ใน LINE แล้วรอร้านยืนยันเมนู ราคา และจุดจัดส่ง`
-        : "LINE จะเปิดให้เลือกผู้รับเอง กรุณาเลือกแชตร้านลับแลแล้วกดส่ง ร้านจะยืนยันเมนู ราคา และจุดจัดส่งอีกครั้ง"}</p>
+        ? `กดส่งข้อความถึง ${lineId} ใน LINE แล้วรอร้านยืนยันเมนู ราคา เวลา และจุดจัดส่ง`
+        : "LINE จะเปิดให้เลือกผู้รับเอง กรุณาเลือกแชตร้านลับแลแล้วกดส่ง ร้านจะยืนยันเมนู ราคา เวลา และจุดจัดส่งอีกครั้ง"}</p>
       <a className={s.primary} href={lineOrderUrl(lineId, message)}
         target="_blank" rel="noreferrer">
         <MessageCircle size={20} /> {lineId ? "สั่งผ่าน LINE ร้าน" : "แชร์รายการผ่าน LINE"}
@@ -171,20 +271,26 @@ function Checkout({ summary, lineId, shopUrl }: OrderProps & { lineId: string | 
 }
 
 function GroupBill({ summary, shopUrl, status, onCopy }: OrderProps & CopyProps) {
-  const lines = splitDelivery(summary).map(({ name, quantity, satang }) =>
-    `${name} × ${quantity} กล่อง · กล่องละ ${baht(satang / 100)}`
-  );
+  const shared = summary.deliveryFee > 0;
+  const lines = splitDelivery(summary).map(({ name, quantity, satang, extra }) => {
+    const unit = extra ? "ที่" : "กล่อง";
+    return `${name} × ${quantity} ${unit} · ${unit}ละ ${baht(satang / 100)}`;
+  });
   const message = [
-    `${SHOP_NAME} · ${menuConfirmed ? "" : "ราคาตัวอย่าง · "}หารค่าส่ง ${baht(summary.deliveryFee)} ตามจำนวนกล่องแล้ว`,
+    `${SHOP_NAME} · ${menuConfirmed ? "" : "ราคาตัวอย่าง · "}${shared
+      ? `หารค่าส่ง ${baht(summary.deliveryFee)} ตามจำนวนกล่องแล้ว`
+      : `ส่งฟรี (ครบ ${FREE_DELIVERY_BOXES} กล่อง) ราคาตามเมนู`}`,
     ...lines,
-    `รวม ${summary.count} กล่อง ${baht(summary.grandTotal)}`,
+    `รวม ${summary.count} กล่อง${summary.extraCount ? ` และของเพิ่ม ${summary.extraCount} ที่` : ""} ${baht(summary.grandTotal)}`,
     ...(shopUrl && menuConfirmed ? [`ดูเมนู ${shopUrl}#menu`] : []),
   ].join("\n");
   return (
     <details className={s.bill}>
-      <summary>หารค่าส่งกับเพื่อน</summary>
+      <summary>{shared ? "หารค่าส่งกับเพื่อน" : "แยกยอดให้เพื่อน"}</summary>
       <div className="grid gap-2 pt-2">
-        <p className={s.muted}>ราคาต่อกล่องรวมส่วนแบ่งค่าส่งแล้ว เศษสตางค์จะบวกให้กล่องแรก ๆ กล่องละ 1 สตางค์</p>
+        <p className={s.muted}>{shared
+          ? "ราคาต่อกล่องรวมส่วนแบ่งค่าส่งแล้ว เศษสตางค์จะบวกให้กล่องแรก ๆ กล่องละ 1 สตางค์ ของเพิ่มคิดราคาเต็มให้คนที่สั่ง"
+          : "ส่งฟรีแล้ว แต่ละคนจ่ายตามราคาเมนู ของเพิ่มคิดให้คนที่สั่ง"}</p>
         {lines.map(line => <p key={line}>{line}</p>)}
         <CopyMessage message={message} label="คัดลอกยอดให้เพื่อน" success="คัดลอกยอดให้เพื่อนแล้ว" status={status} onCopy={onCopy} />
       </div>
@@ -192,15 +298,57 @@ function GroupBill({ summary, shopUrl, status, onCopy }: OrderProps & CopyProps)
   );
 }
 
+function SetCard({ set, highlighted, onAdd }: { set: MealSet; highlighted: boolean; onAdd: (set: MealSet) => void }) {
+  const summary = setSummary(set, menu);
+  return (
+    <article id={`set-${set.id}`} className={s.setCard} aria-current={highlighted || undefined}>
+      <span className={s.goal}>{set.goal}</span>
+      <h3>{set.name}</h3>
+      <p>{set.pitch}</p>
+      <ul className={s.setDishes} aria-label={`เมนูใน${set.name}`}>
+        {summary.lines.map(({ dish, quantity }) => (
+          <li key={dish.id}>
+            <Image src={picture(dish)} alt="" width={40} height={40} />
+            {dish.name}{quantity > 1 && ` × ${quantity}`}
+          </li>
+        ))}
+      </ul>
+      <dl className={s.benefits}>
+        {set.ingredients.map(ingredient => (
+          <div key={ingredient.name}>
+            <dt>{ingredient.name} <span>({ingredient.found})</span></dt>
+            <dd>{ingredient.why}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className={s.disclaimer}>({set.disclaimer})</p>
+      <Facts kcal={summary.kcal} protein={summary.protein} prefix="เฉลี่ยกล่องละ" />
+      <div className={s.setFoot}>
+        <div>
+          <strong>{baht(summary.total)}</strong>{" "}
+          <span>{summary.boxes} กล่อง · {summary.boxes >= FREE_DELIVERY_BOXES ? "ส่งฟรี" : `+ ค่าส่ง ${DELIVERY_FEE} บาท`}</span>
+        </div>
+        <button className={s.primary} onClick={() => onAdd(set)}><ShoppingBag size={18} /> ใส่ตะกร้าทั้งเซต</button>
+      </div>
+    </article>
+  );
+}
+
 export default function Storefront({ lineId, shopUrl }: { lineId: string | null; shopUrl: string | null }) {
-  const [category, setCategory] = useState("ทั้งหมด");
+  const params = new URLSearchParams(useSearch());
+  const [picked, setPicked] = useState<string | null>(null);
+  const linkCategory = categoryBySlug(params.get("category"));
+  const category = picked ?? linkCategory ?? ALL;
+  const highlighted = findSet(params.get("set"))?.id ?? null;
   const [query, setQuery] = useState("");
   const { cart, update, temporary } = useStoredBoxes(storageKey);
   const saved = useStoredBoxes(`${storageKey}-favorite`);
   const [planning, setPlanning] = useState(false);
+  // LINE's "จัดชุดให้ทีม" opens /shop?plan=team#for with the planner already open.
+  const planFromLink = params.get("plan") === "team";
   const dialog = useRef<HTMLDialogElement>(null);
 
-  // On Back/Forward between #menu and #how the page stays mounted.
+  // On Back/Forward between sections the page stays mounted.
   // Close overlays so they don't cover the section the browser navigated to.
   useEffect(() => {
     function closePanels() {
@@ -211,10 +359,18 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
     return () => window.removeEventListener("popstate", closePanels);
   }, []);
 
+  // A LINE link to one set (?set=protein#sets): bring its card into view.
+  useEffect(() => {
+    if (highlighted) document.getElementById(`set-${highlighted}`)?.scrollIntoView({ block: "center" });
+  }, [highlighted]);
+
   const summary = summarize(menu, cart);
   const favorite = summarize(menu, saved.cart);
   const isFavorite = favorite.count > 0 && menu.every(({ id }) => cart[id] === saved.cart[id]);
   const canRepeat = favorite.lines.every(({ item, quantity }) => (cart[item.id] ?? 0) + quantity <= MAX_QUANTITY);
+  const boxInCart = hasBox(cart, menu);
+  const fromLine = summarize(menu, parseCartParam(params.get("cart"), menu));
+
   function adjust(id: string, delta: number) {
     update(changeQuantity(cart, id, delta));
   }
@@ -224,17 +380,28 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
   }
   function repeatFavorite() {
     if (!canRepeat) return;
-    const next = { ...cart };
-    for (const { item, quantity } of favorite.lines) {
-      next[item.id] = (cart[item.id] ?? 0) + quantity;
-    }
-    update(next);
+    update(addToCart(cart, favorite.lines.map(({ item, quantity }) => [item.id, quantity] as const)));
     openCart();
   }
-  const visible = menu.filter(item =>
-    (category === "ทั้งหมด" || item.category === category) &&
-    matchesDish(item, query),
-  );
+  function addSet(set: MealSet | undefined) {
+    if (!set) return;
+    update(addToCart(cart, set.dishes));
+    openCart();
+  }
+  function takeLineCart() {
+    update(addToCart(cart, fromLine.lines.map(({ item, quantity }) => [item.id, quantity] as const)));
+    forgetParam("cart");
+    openCart();
+  }
+  function chooseCategory(name: string) {
+    setPicked(name);
+    if (linkCategory) forgetParam("category");
+  }
+
+  const visible = boxes.filter(item =>
+    (category === ALL || item.category === category) && matchesDish(item, query));
+  const visibleExtras = extras.filter(item =>
+    (category === ALL || category === EXTRAS) && matchesDish(item, query));
 
   return (
     <div id="home" className={s.shop}>
@@ -243,6 +410,7 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
           <Brand />
           <nav aria-label="หน้าร้าน">
             <a href="#home">หน้าแรก</a>
+            <a href="#sets">เซตใส่ใจ</a>
             <a href="#menu">เมนูอาหาร</a>
             <a href="#how">วิธีสั่งซื้อ</a>
           </nav>
@@ -256,19 +424,69 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
       </header>
 
       <main>
+        {fromLine.count > 0 && (
+          <div className={`${s.wrap} ${s.linkCart}`} role="status">
+            <MessageCircle size={22} aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <strong>รายการจาก LINE · {fromLine.count} กล่อง{fromLine.extraCount ? ` + ของเพิ่ม ${fromLine.extraCount} ที่` : ""}</strong>
+              <p className={s.muted}>{fromLine.lines.map(({ item, quantity }) => `${item.name} × ${quantity}`).join(" · ")}</p>
+            </div>
+            <button className={s.primary} onClick={takeLineCart}><ShoppingBag size={18} /> ใส่ตะกร้า</button>
+            <button className="p-2" aria-label="ไม่ใช้รายการจาก LINE" onClick={() => forgetParam("cart")}><X size={18} /></button>
+          </div>
+        )}
+
         <section className={s.hero}>
           <Image src="/lablarr/shop/hero.webp" alt="" fill preload sizes="(max-width: 600px) 137vw, 100vw" />
           <div className={s.wrap}>
-            <div className={s.eyebrow}><Leaf size={19} /> อาหารคลีนส่งถึงออฟฟิศ</div>
-            <h1>กินดี กินอร่อย<br /><span>ไม่ต้องเข้าครัว</span></h1>
-            <p>งานแน่นแค่ไหน มื้อนี้ลับแลทำให้<br />สั่งได้ตั้งแต่ 1 กล่อง ค่าส่ง {DELIVERY_FEE} บาทต่อออเดอร์</p>
+            <div className={s.eyebrow}><Heart size={19} /> {CONCEPT.name}</div>
+            <h1>คิดเรื่องกินมันเหนื่อย<br /><span>ให้เราเต็มใจคิดแทนคุณ</span></h1>
+            <p>ข้าวกล่องรสไทยที่อยากกินทุกวัน ไม่ต้องคลีนจัด<br />บอกแคลอรีและโปรตีนทุกเมนู สั่งได้ตั้งแต่ 1 กล่อง</p>
+            <span className={s.freePill}><Truck size={18} aria-hidden="true" /> สั่งครบ {FREE_DELIVERY_BOXES} กล่อง ส่งฟรี</span>
             <div className={s.actions}>
               <a href="#menu" className={s.primary}>เลือกมื้อนี้ <ArrowDown size={20} /></a>
+              <a href="#sets" className={s.team}><Sparkles size={20} /> ให้เราคิดแทน</a>
               <button className={s.team} aria-haspopup="dialog" onClick={() => setPlanning(true)}>
-                <UsersRound size={20} /> สั่งกับเพื่อน
+                <UsersRound size={20} /> สั่งให้ทีม
               </button>
             </div>
             <a className={s.zoneLink} href="#how"><MapPin size={16} /> {zones.join(" • ")}</a>
+          </div>
+        </section>
+
+        <section id="for" className={s.occasions} aria-labelledby="for-title">
+          <div className={s.wrap}>
+            <h2 id="for-title">วันนี้สั่งให้ใคร</h2>
+            <div className={s.occasionGrid}>
+              {OCCASIONS.map(occasion => {
+                const Icon = occasionIcons[occasion.id];
+                const { action } = occasion;
+                return (
+                  <article key={occasion.id}>
+                    <Icon aria-hidden="true" />
+                    <h3>{occasion.who}</h3>
+                    <span className={s.care}>{occasion.care}</span>
+                    <p>{occasion.text}</p>
+                    {action.kind === "sets"
+                      ? <a className={s.secondary} href="#sets">{occasion.button} <ArrowRight size={17} /></a>
+                      : action.kind === "planner"
+                        ? <button className={s.secondary} aria-haspopup="dialog" onClick={() => setPlanning(true)}>{occasion.button}</button>
+                        : <button className={s.secondary} onClick={() => addSet(findSet(action.id))}>{occasion.button}</button>}
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        <section id="sets" className={`${s.wrap} ${s.sets}`} aria-labelledby="sets-title">
+          <h2 id="sets-title">เซตใส่ใจ ให้เราคิดแทน</h2>
+          <p className={s.setsIntro}>
+            เลือกตามที่อยากดูแล แล้วกดใส่ตะกร้าทีเดียวทั้งเซต แต่ละเซตบอกว่ามีส่วนผสมอะไรและช่วยเรื่องอะไรโดยทั่วไป
+            ราคาเท่ากับรวมราคาแต่ละกล่อง เซต {FREE_DELIVERY_BOXES} กล่องส่งฟรี
+          </p>
+          <div className={s.setGrid}>
+            {SETS.map(set => <SetCard key={set.id} set={set} highlighted={set.id === highlighted} onAdd={addSet} />)}
           </div>
         </section>
 
@@ -308,37 +526,66 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
           )}
           <div role="group" aria-label="หมวดอาหาร" className={s.filters}>
             {categories.map(([name, Icon]) => (
-              <button key={name} aria-pressed={category === name} onClick={() => setCategory(name)}>
+              <button key={name} aria-pressed={category === name} onClick={() => chooseCategory(name)}>
                 <Icon size={18} /> {name}
               </button>
             ))}
           </div>
-          <div className={s.grid}>
-            {visible.map(item => (
-              <article key={item.id} className={s.card}>
-                <div className={s.photo}>
-                  <Image src={`/lablarr/shop/${item.id}.webp`} alt={item.name} fill
-                    sizes="(max-width: 600px) 90vw, (max-width: 900px) 45vw, 380px" />
-                  {item.featured && <span><Star size={14} fill="currentColor" /> แนะนำ</span>}
-                </div>
-                <div className={s.cardBody}>
-                  <h3>{item.name}</h3>
-                  <p className={s.muted}>{item.description}</p>
-                  <div className="mt-auto flex items-center justify-between pt-4">
-                    <span><strong>฿{item.price}</strong> / กล่อง</span>
-                    <Quantity item={item} quantity={cart[item.id] ?? 0} adjust={adjust} />
+          {visible.length > 0 && (
+            <div className={s.grid}>
+              {visible.map(item => (
+                <article key={item.id} className={s.card}>
+                  <div className={s.photo}>
+                    <Image src={picture(item)} alt={item.illustration ? `ภาพวาด ${item.name}` : item.name} fill
+                      sizes="(max-width: 600px) 90vw, (max-width: 900px) 45vw, 380px" />
+                    {item.featured && <span><Star size={14} fill="currentColor" /> แนะนำ</span>}
+                    {item.illustration && <em>ภาพประกอบ</em>}
                   </div>
-                </div>
-              </article>
-            ))}
-          </div>
-          {!visible.length && (
+                  <div className={s.cardBody}>
+                    <h3>{item.name}</h3>
+                    <p className={s.muted}>{item.description}</p>
+                    <Facts kcal={item.kcal} protein={item.protein} />
+                    <div className="mt-auto flex items-center justify-between pt-4">
+                      <span><strong>฿{item.price}</strong> / กล่อง</span>
+                      <Quantity item={item} quantity={cart[item.id] ?? 0} adjust={adjust} />
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+          {visibleExtras.length > 0 && (
+            <div className={s.extras} aria-labelledby="extras-title">
+              <h3 id="extras-title">ของเพิ่มใส่ในกล่อง</h3>
+              <p className={s.muted}>{boxInCart
+                ? "ใส่ในกล่องเดียวกับข้าวที่สั่งไว้ ไม่นับเป็นกล่องและไม่เพิ่มค่าส่ง"
+                : "เลือกข้าวกล่องก่อน แล้วค่อยเพิ่มไข่ ข้าว หรืออกไก่ใส่ในกล่องเดียวกัน"}</p>
+              <ul>
+                {visibleExtras.map(item => (
+                  <li key={item.id} className={s.extraRow}>
+                    <Image src={picture(item)} alt="" width={56} height={56} />
+                    <div>
+                      <strong>{item.name}</strong>
+                      <span className={s.muted}>฿{item.price} / ที่ · ~{item.kcal} kcal · โปรตีน ~{item.protein} ก.</span>
+                    </div>
+                    <Quantity item={item} quantity={cart[item.id] ?? 0} adjust={adjust} locked={!boxInCart} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {!visible.length && !visibleExtras.length ? (
             <div className={s.empty} role="status">
               <Search size={32} /> ไม่พบเมนูที่ตรงกัน
-              <button className={s.secondary} onClick={() => { setQuery(""); setCategory("ทั้งหมด"); }}>
+              <button className={s.secondary} onClick={() => { setQuery(""); chooseCategory(ALL); }}>
                 ดูเมนูทั้งหมด
               </button>
             </div>
+          ) : (
+            <p className={s.nutritionNote}>
+              แคลอรีและโปรตีนเป็นค่าประมาณที่คำนวณจากสูตรของร้าน ไม่ใช่ผลวิเคราะห์จากห้องแล็บ
+              ภาพที่มีป้าย “ภาพประกอบ” เป็นภาพวาดจากส่วนผสมในสูตร ยังไม่ใช่รูปถ่ายอาหารจริง
+            </p>
           )}
         </section>
 
@@ -346,15 +593,23 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
           <div className={s.wrap}>
             <h2>สั่งมื้ออร่อยไปออฟฟิศ</h2>
             <div className={s.grid}>
-              <div><ShoppingBasket /><h3>1. เลือกมื้อที่ชอบ</h3><p>กด + เพื่อใส่ตะกร้า ถ้ามีเมนูโปรด กดบันทึกเป็นชุดประจำไว้สั่งซ้ำในวันงานยุ่งได้เลย</p></div>
-              <div><MapPin /><h3>2. นัดรับที่อาคาร</h3><p>ระบุชื่ออาคารและจุดรับ เช่น ล็อบบี้ชั้น 1 เราส่งย่าน{zones.join(" • ")}</p></div>
-              <div><Bike /><h3>3. ยืนยันกับร้านทาง LINE</h3><p>สั่งตรงไม่บวกค่า GP ค่าส่ง {DELIVERY_FEE} บาทต่อออเดอร์ ส่งรายการแล้วรอร้านยืนยันราคาและเวลาส่งก่อนชำระเงิน</p></div>
+              <div><ShoppingBasket /><h3>1. เลือกมื้อหรือเซต</h3><p>กด + เพื่อใส่ตะกร้า หรือเลือกเซตที่เราจัดไว้ให้ ถ้ามีเมนูโปรด กดบันทึกเป็นชุดประจำไว้สั่งซ้ำได้เลย</p></div>
+              <div><MapPin /><h3>2. บอกจุดรับและเวลา</h3><p>ระบุชื่ออาคาร จุดรับ วันและช่วงเวลาที่อยากรับ เราส่งย่าน{zones.join(" • ")}</p></div>
+              <div><Bike /><h3>3. ยืนยันกับร้านทาง LINE</h3><p>สั่งตรงไม่บวกค่า GP {DELIVERY_TERMS} ส่งรายการแล้วรอร้านยืนยันราคาและเวลาส่งก่อนชำระเงิน</p></div>
             </div>
+            {lineId && (
+              <a className={`${s.primary} ${s.lineButton}`} href={addFriendUrl(lineId)} target="_blank" rel="noreferrer">
+                <MessageCircle size={20} /> เพิ่มเพื่อน LINE ร้าน {lineId}
+              </a>
+            )}
           </div>
         </section>
       </main>
       <footer className={s.wrap}>
-        <strong>{SHOP_NAME}</strong>
+        <div>
+          <strong>{SHOP_NAME}</strong>
+          <p className={s.muted}>{CONCEPT.name} · {CONCEPT.promise}</p>
+        </div>
         <a href="#home" className="flex items-center gap-2">กลับด้านบน <ArrowDown size={16} className="rotate-180" /></a>
       </footer>
 
@@ -363,13 +618,13 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
           <button onClick={openCart} aria-haspopup="dialog">
             <ShoppingBag size={21} />
             <strong>ดูตะกร้า · {summary.count} กล่อง</strong>
-            <span>รวมส่ง {baht(summary.grandTotal)}</span>
+            <span>{summary.toFreeDelivery ? `อีก ${summary.toFreeDelivery} กล่องส่งฟรี · ` : "ส่งฟรี · "}{baht(summary.grandTotal)}</span>
           </button>
         </div>
       )}
 
-      {planning && (
-        <BudgetPlanner cart={cart} onClose={() => setPlanning(false)}
+      {(planning || planFromLink) && (
+        <BudgetPlanner cart={cart} onClose={() => { setPlanning(false); if (planFromLink) forgetParam("plan"); }}
           onApply={next => { update(next); openCart(); }} />
       )}
 
@@ -388,15 +643,18 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
                   <Bookmark size={18} /> ใช้ชุดประจำ {favorite.count} กล่อง
                 </button>
               )}
+              <a href="#sets" className={s.secondary} onClick={() => dialog.current?.close()}><Sparkles size={18} /> ดูเซตใส่ใจ</a>
               <a href="#menu" className={s.primary} onClick={() => dialog.current?.close()}>เลือกเมนู <ArrowRight size={18} /></a>
             </div>
           ) : (
             <div className="grid gap-5 px-5 pb-8 pt-3">
+              <FreeDelivery summary={summary} />
               {summary.lines.map(({ item, quantity, subtotal }) => (
                 <div className={s.line} key={item.id}>
-                  <Image src={`/lablarr/shop/${item.id}.webp`} width={72} height={72} alt="" />
+                  <Image src={picture(item)} width={72} height={72} alt="" />
                   <div className="min-w-0 flex-1">
                     <strong>{item.name}</strong>
+                    {item.extra && <p className={s.muted}>ใส่ในกล่องเดียวกับข้าว</p>}
                     <div className="mt-2 flex items-center justify-between">
                       <Quantity item={item} quantity={quantity} adjust={adjust} />
                       ฿{subtotal}
@@ -404,6 +662,18 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
                   </div>
                 </div>
               ))}
+              {extras.some(item => !cart[item.id]) && (
+                <div className="grid gap-2">
+                  <strong>เพิ่มในกล่อง</strong>
+                  <div className={s.addExtras}>
+                    {extras.filter(item => !cart[item.id]).map(item => (
+                      <button key={item.id} onClick={() => adjust(item.id, 1)}>
+                        <Plus size={15} /> {item.name} ฿{item.price}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button className={s.save} onClick={() => saved.update(isFavorite ? {} : cart)}
                   aria-pressed={isFavorite}>

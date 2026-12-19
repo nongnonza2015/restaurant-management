@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import test from "node:test";
+import { boxes, EXTRAS, menu } from "../app/shop/catalog.ts";
+import { OCCASIONS, SETS, setSummary } from "../app/shop/sets.ts";
+import { isMenu, rawQuantities, recipeNutrition } from "./menu-set.ts";
+import { addToCart, cartParam, parseCartParam, summarize } from "./shop-cart.ts";
+import { STARTER_MENU } from "./starter-menu.ts";
+
+const recipes = STARTER_MENU.recipes.filter(isMenu);
+const byCode = new Map(recipes.map((recipe) => [recipe.code, recipe]));
+
+test("the storefront sells every menu and extra of the menu set, with the same names and direct-sale prices", () => {
+  assert.deepEqual(menu.map((dish) => dish.code).sort(), recipes.map((recipe) => recipe.code).sort());
+  for (const dish of menu) {
+    const recipe = byCode.get(dish.code)!;
+    assert.equal(dish.name, recipe.name, dish.code);
+    assert.equal(dish.price, recipe.price, dish.code);
+    assert.equal(dish.category, recipe.category, dish.code);
+    assert.equal(Boolean(dish.extra), recipe.category === EXTRAS, dish.code);
+  }
+  assert.equal(boxes.length, 14);
+});
+
+test("calories and protein shown are the recipe's, rounded to 10 kcal and 1 g", () => {
+  for (const dish of menu) {
+    const nutrition = recipeNutrition(STARTER_MENU, byCode.get(dish.code)!);
+    assert.equal(dish.kcal, Math.round(nutrition.calories_kcal / 10) * 10, `${dish.code} kcal`);
+    assert.equal(dish.protein, Math.round(nutrition.protein_g), `${dish.code} protein`);
+  }
+});
+
+test("every dish has a link-safe id and a picture for the website, and every box one for LINE", () => {
+  const ids = menu.map((dish) => dish.id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const id of ids) {
+    assert.match(id, /^[a-z0-9-]{1,40}$/);
+    assert.ok(existsSync(new URL(`../public/lablarr/shop/${id}.webp`, import.meta.url)), `${id}.webp: npm run shop:art`);
+  }
+  for (const { id } of boxes) {
+    assert.ok(existsSync(new URL(`../public/lablarr/line/${id}.jpg`, import.meta.url)), `${id}.jpg: npm run line:images`);
+  }
+});
+
+test("nothing is promised before the shop really buys it", () => {
+  // The owner's rule: no Royal Project, keto or no-sugar claims on the website until bought (HANDOVER section 0).
+  const published = JSON.stringify({ menu, SETS, OCCASIONS });
+  for (const word of ["โครงการหลวง", "คีโต", "ไม่เติมน้ำตาล", "รักษา", "ป้องกันโรค", "ลดน้ำหนักได้"]) {
+    assert.ok(!published.includes(word), word);
+  }
+});
+
+test("sets hold boxes from the menu, name only ingredients their dishes really have, and say results are not guaranteed", () => {
+  const ids = SETS.map((set) => set.id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const set of SETS) {
+    assert.match(set.id, /^[a-z0-9-]{1,40}$/);
+    assert.ok(set.dishes.length > 0 && set.ingredients.length > 0, set.id);
+    assert.match(set.disclaimer, /^ไม่การันตี/, set.id);
+    const keys = new Set<string>();
+    for (const [id, quantity] of set.dishes) {
+      const dish = boxes.find((item) => item.id === id);
+      assert.ok(dish, `${set.id}: ${id} is not a box on the menu`);
+      assert.ok(Number.isInteger(quantity) && quantity >= 1, `${set.id}: ${id}`);
+      for (const ingredient of rawQuantities(STARTER_MENU, byCode.get(dish.code)!).keys()) keys.add(ingredient.key);
+    }
+    for (const ingredient of set.ingredients) {
+      assert.ok(ingredient.keys.length > 0, `${set.id}: ${ingredient.name}`);
+      for (const key of ingredient.keys) assert.ok(keys.has(key), `${set.id}: ${ingredient.name} → ${key} is not in its dishes`);
+    }
+    const summary = setSummary(set, menu);
+    assert.equal(summary.lines.length, set.dishes.length);
+    assert.equal(summary.total, set.dishes.reduce((sum, [id, quantity]) => sum + menu.find((dish) => dish.id === id)!.price * quantity, 0));
+  }
+  for (const occasion of OCCASIONS) {
+    if (occasion.action.kind === "set") assert.ok(SETS.some((set) => set.id === (occasion.action as { id: string }).id), occasion.id);
+  }
+});
+
+test("the numbers a set claims match its dishes", () => {
+  const protein = setSummary(SETS.find((set) => set.id === "protein")!, menu);
+  const grams = protein.lines.map(({ dish }) => dish.protein);
+  assert.match(SETS.find((set) => set.id === "protein")!.pitch, new RegExp(`${Math.min(...grams)}–${Math.max(...grams)} กรัม`));
+  const light = setSummary(SETS.find((set) => set.id === "light")!, menu);
+  const kcal = light.lines.map(({ dish }) => dish.kcal);
+  assert.match(SETS.find((set) => set.id === "light")!.pitch, new RegExp(`${Math.min(...kcal)}–${Math.max(...kcal)} กิโลแคลอรี`));
+});
+
+test("a set goes into the cart in one tap, and a cart survives a link from LINE", () => {
+  const week = SETS.find((set) => set.id === "week")!;
+  const cart = addToCart({ "kaprao-chicken": 1 }, week.dishes);
+  assert.equal(cart["kaprao-chicken"], 2);
+  assert.equal(summarize(menu, cart).count, 6);
+  const withEgg = { ...cart, "add-egg": 2 };
+  assert.deepEqual(parseCartParam(cartParam(withEgg), menu), withEgg);
+  assert.deepEqual(parseCartParam("add-egg:2", menu), {}, "an extra alone is dropped");
+  assert.deepEqual(parseCartParam("kaprao-pork:2, kaprao-pork:1,unknown:3,larb-pork:0,curry-pork:100,<b>:1", menu), { "kaprao-pork": 3 });
+  assert.deepEqual(parseCartParam(null, menu), {});
+});
+
+test("the public storefront and the LINE bot never load the staff recipe file", () => {
+  const files = [
+    ...readdirSync(new URL("../app/shop/", import.meta.url)).map((name) => `app/shop/${name}`),
+    "lib/line-oa.ts", "lib/line-shop-info.ts", "app/api/line/webhook/route.ts", "lib/shop-cart.ts",
+  ].filter((file) => /\.(ts|tsx)$/.test(file));
+  for (const file of files) {
+    assert.doesNotMatch(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"), /(?:from|import)\s*\(?\s*["'][^"']*starter-menu/, file);
+  }
+});

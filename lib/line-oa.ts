@@ -10,6 +10,31 @@ export type LineDish = {
   price: number;
   category: string;
   description: string;
+  /** Approximate kcal and grams of protein in one box, when known. */
+  kcal?: number;
+  protein?: number;
+  /** The picture is a drawing, not a photo of the dish. */
+  illustration?: boolean;
+};
+
+/** A set from app/shop/sets.ts: several boxes chosen for one goal. */
+export type LineSet = {
+  id: string;
+  name: string;
+  goal: string;
+  pitch: string;
+  dishes: readonly (readonly [id: string, quantity: number])[];
+  ingredients: readonly { name: string; found: string; why: string }[];
+  disclaimer: string;
+};
+
+/** "Who is it for" from app/shop/sets.ts. */
+export type LineOccasion = {
+  id: string;
+  who: string;
+  care: string;
+  text: string;
+  action: { kind: "sets" } | { kind: "planner" } | { kind: "set"; id: string };
 };
 
 export type LineShop = {
@@ -31,6 +56,13 @@ export type LineContext = {
   deliveryFee: number;
   /** Public address of the website, without a trailing slash. */
   siteUrl: string;
+  /** Orders of this many boxes or more are delivered free. Leave out when delivery is never free. */
+  freeDeliveryBoxes?: number;
+  /** Link name of each category, for /shop?category=<name>#menu. */
+  categorySlugs?: Readonly<Record<string, string>>;
+  sets?: readonly LineSet[];
+  occasions?: readonly LineOccasion[];
+  concept?: { name: string; promise: string };
 };
 
 type Json = Record<string, unknown>;
@@ -39,6 +71,8 @@ export type LineMessage = Json & { type: string };
 
 const GREEN = "#174b35";
 const MAX_BUBBLES = 12;
+/** A reply holds at most 5 messages: a notice and up to 4 carousels. */
+const MAX_CAROUSELS = 4;
 
 // ---------------------------------------------------------------- settings
 
@@ -86,15 +120,20 @@ const postback = (label: string, data: string, extra: Json = {}): LineAction => 
 });
 
 /** One big tile on the left, then four small ones, for each tab. */
-export function richMenuTiles({ shop, siteUrl }: Pick<LineContext, "shop" | "siteUrl">): Record<TabId, Tile[]> {
+export function richMenuTiles(
+  { shop, siteUrl, freeDeliveryBoxes }: Pick<LineContext, "shop" | "siteUrl" | "freeDeliveryBoxes">,
+): Record<TabId, Tile[]> {
   const phone = shop.phone?.replace(/[^\d+]/g, "");
   return {
     order: [
       { title: "เลือกเมนู", subtitle: "สั่งได้ตั้งแต่ 1 กล่อง", icon: "shopping-bag", action: uri("เลือกเมนู", `${siteUrl}/shop#menu`) },
-      { title: "ไก่", icon: "drumstick", action: postback("เมนูไก่", "menu=ไก่") },
-      { title: "หมู", icon: "ham", action: postback("เมนูหมู", "menu=หมู") },
-      { title: "ทะเล", icon: "fish", action: postback("เมนูทะเล", "menu=ทะเล") },
-      { title: "สลัด", icon: "salad", action: postback("เมนูสลัด", "menu=สลัด") },
+      { title: "เซตใส่ใจ", icon: "sparkles", action: postback("เซตใส่ใจ", "sets=all") },
+      { title: "สั่งให้ใคร", icon: "hand-heart", action: postback("สั่งให้ใคร", "for=all") },
+      { title: "เมนูในแชท", icon: "utensils", action: postback("ดูเมนูทั้งหมด", "menu=all") },
+      {
+        title: freeDeliveryBoxes ? `ส่งฟรี ${freeDeliveryBoxes} กล่อง` : "ค่าส่ง", icon: "truck",
+        action: postback("ค่าส่ง", "info=fee"),
+      },
     ],
     delivery: [
       { title: "เช็กพื้นที่ส่ง", subtitle: "ส่งตำแหน่งให้ร้านดู", icon: "bike", action: postback("เช็กพื้นที่ส่ง", "info=area") },
@@ -158,6 +197,8 @@ export function richMenu(id: TabId, context: Pick<LineContext, "shop" | "siteUrl
 const quick = (...actions: LineAction[]) => ({ items: actions.map((action) => ({ type: "action", action })) });
 const sendLocation: LineAction = { type: "location", label: "ส่งตำแหน่งของฉัน" };
 const seeMenu = postback("ดูเมนูทั้งหมด", "menu=all");
+const seeSets = postback("เซตใส่ใจ", "sets=all");
+const forWhom = postback("สั่งให้ใคร", "for=all");
 const askShop = postback("คุยกับร้าน", "info=admin", { inputOption: "openKeyboard" });
 
 const text = (value: string, ...actions: LineAction[]): LineMessage => ({
@@ -166,15 +207,40 @@ const text = (value: string, ...actions: LineAction[]): LineMessage => ({
 
 const notSet = (what: string) => text(`ร้านยังไม่ได้ลงข้อมูล${what}ไว้ พิมพ์ถามในแชทนี้ได้เลย ร้านจะตอบให้`, seeMenu);
 const closed = () => text("ร้านยังไม่เปิดรับคำสั่งซื้อทางนี้ พิมพ์ถามในแชทได้เลย", askShop);
+const sampleNotice = () => text("เมนูและราคาด้านล่างเป็นตัวอย่าง ร้านยังไม่เปิดรับคำสั่งซื้อจากเมนูนี้");
 const waitForShop = "รอร้านยืนยันเมนู พื้นที่ และเวลาส่งก่อนชำระเงิน";
 const areas = ({ zones }: LineContext) => zones.join(", ");
 const baht = (value: number) => `${value.toLocaleString("th-TH")} บาท`;
+
+/** "ค่าส่ง 40 บาทต่อออเดอร์ สั่งครบ 5 กล่องส่งฟรี", the same words as the website. */
+const feeTerms = ({ deliveryFee, freeDeliveryBoxes }: LineContext) =>
+  `ค่าส่ง ${baht(deliveryFee)}ต่อออเดอร์${freeDeliveryBoxes ? ` สั่งครบ ${freeDeliveryBoxes} กล่องส่งฟรี` : ""}`;
+const feeFor = (boxes: number, { deliveryFee, freeDeliveryBoxes }: LineContext) =>
+  freeDeliveryBoxes && boxes >= freeDeliveryBoxes ? 0 : deliveryFee;
+const feeLine = (boxes: number, context: LineContext) =>
+  feeFor(boxes, context) ? feeTerms(context) : `ส่งฟรี (ครบ ${context.freeDeliveryBoxes} กล่อง)`;
+
+// Links that open the website where the customer was: a category, a set, the team planner or a cart.
+const shopLink = ({ siteUrl }: LineContext, query = "", section = "menu") =>
+  `${siteUrl}/shop${query ? `?${query}` : ""}#${section}`;
+const cartQuery = (items: readonly (readonly [id: string, quantity: number])[]) =>
+  `cart=${items.map(([id, quantity]) => `${id}:${quantity}`).join(",")}`;
+function categoryLink(category: string, context: LineContext) {
+  const slug = context.categorySlugs?.[category];
+  return shopLink(context, slug ? `category=${slug}` : "");
+}
+
+const button = (action: LineAction, primary = true) => ({
+  type: "button", style: primary ? "primary" : "secondary", height: "sm", action, ...(primary ? { color: GREEN } : {}),
+});
+const small = (value: string, color = "#57635c", size = "xs") => ({ type: "text", text: value, size, color, wrap: true });
 
 export function formatOrderRequest(dish: LineDish, quantity: number) {
   return `ขอสั่ง ${dish.name} ${quantity} กล่อง`;
 }
 
-function bubble(dish: LineDish, { siteUrl, menuConfirmed }: LineContext) {
+function bubble(dish: LineDish, context: LineContext) {
+  const { siteUrl, menuConfirmed } = context;
   return {
     type: "bubble", size: "kilo",
     hero: {
@@ -184,8 +250,10 @@ function bubble(dish: LineDish, { siteUrl, menuConfirmed }: LineContext) {
     body: {
       type: "box", layout: "vertical", spacing: "sm",
       contents: [
+        ...(dish.illustration ? [small("ภาพประกอบ ยังไม่ใช่รูปจริง", "#8a948d", "xxs")] : []),
         { type: "text", text: dish.name, weight: "bold", size: "md", wrap: true, color: GREEN },
         { type: "text", text: dish.description, size: "sm", color: "#57635c", wrap: true },
+        ...(dish.kcal && dish.protein ? [small(`~${dish.kcal} kcal · โปรตีน ~${dish.protein} ก. (ค่าประมาณ)`)] : []),
         {
           type: "text", weight: "bold", size: "lg", color: GREEN, wrap: true,
           text: `${baht(dish.price)}${menuConfirmed ? "" : " (ราคาตัวอย่าง)"}`,
@@ -193,44 +261,47 @@ function bubble(dish: LineDish, { siteUrl, menuConfirmed }: LineContext) {
       ],
     },
     footer: {
-      type: "box", layout: "vertical",
-      contents: [{
-        type: "button", style: "primary", color: GREEN, height: "sm",
-        action: menuConfirmed
-          ? postback("สั่งเมนูนี้", `order=${dish.id}`, { displayText: `สนใจ ${dish.name}` })
-          : uri("ดูบนเว็บไซต์", `${siteUrl}/shop#menu`),
-      }],
+      type: "box", layout: "vertical", spacing: "sm",
+      contents: [
+        ...(menuConfirmed ? [button(postback("สั่งเมนูนี้", `order=${dish.id}`, { displayText: `สนใจ ${dish.name}` }))] : []),
+        button(uri("ดูบนเว็บไซต์", categoryLink(dish.category, context)), !menuConfirmed),
+      ],
     },
   };
 }
 
 function menuReply(category: string, context: LineContext): LineMessage[] {
-  const { menu, menuConfirmed, siteUrl } = context;
+  const { menu, menuConfirmed } = context;
   const matches = menu.filter((dish) => dish.category === category);
   const dishes = matches.length ? matches : menu;
   if (!dishes.length) return [text("ร้านกำลังเตรียมเมนู พิมพ์ถามเมนูวันนี้ในแชทได้เลย")];
-  const categories = [...new Set(menu.map((dish) => dish.category))].slice(0, 10);
-  return [
-    ...(menuConfirmed ? [] : [text("เมนูและราคาด้านล่างเป็นตัวอย่าง ร้านยังไม่เปิดรับคำสั่งซื้อจากเมนูนี้")]),
-    {
-      type: "flex",
-      altText: matches.length ? `เมนู${category}ของร้าน` : "เมนูของร้าน",
-      contents: { type: "carousel", contents: dishes.slice(0, MAX_BUBBLES).map((dish) => bubble(dish, context)) },
-      quickReply: quick(
-        ...categories.map((name) => postback(`เมนู${name}`.slice(0, 20), `menu=${name}`)),
-        uri("ดูทั้งหมดบนเว็บ", `${siteUrl}/shop#menu`),
-        askShop,
-      ),
-    },
-  ];
+  const categories = [...new Set(menu.map((dish) => dish.category))].slice(0, 9);
+  // Up to 12 cards a carousel, shared out evenly (14 dishes = 7 + 7) instead of cutting the menu short.
+  const pages = Math.min(MAX_CAROUSELS, Math.ceil(dishes.length / MAX_BUBBLES));
+  const size = Math.min(MAX_BUBBLES, Math.ceil(dishes.length / pages));
+  const title = matches.length ? `เมนู${category}ของร้าน` : "เมนูของร้าน";
+  const carousels: LineMessage[] = Array.from({ length: pages }, (_, page) => ({
+    type: "flex",
+    altText: pages > 1 ? `${title} (${page + 1}/${pages})` : title,
+    contents: { type: "carousel", contents: dishes.slice(page * size, (page + 1) * size).map((dish) => bubble(dish, context)) },
+  }));
+  carousels[carousels.length - 1].quickReply = quick(
+    ...categories.map((name) => postback(`เมนู${name}`.slice(0, 20), `menu=${name}`)),
+    ...(context.sets?.length ? [seeSets] : []),
+    uri("ดูบนเว็บ", matches.length ? categoryLink(category, context) : shopLink(context)),
+    askShop,
+  );
+  return [...(menuConfirmed ? [] : [sampleNotice()]), ...carousels];
 }
 
-function quantityReply(id: string, { menu, menuConfirmed }: LineContext): LineMessage {
+function quantityReply(id: string, context: LineContext): LineMessage {
+  const { menu, menuConfirmed, freeDeliveryBoxes } = context;
   if (!menuConfirmed) return closed();
   const dish = menu.find((item) => item.id === id);
   if (!dish) return text("เมนูนี้ไม่มีขายแล้ว ลองเลือกเมนูอื่นได้เลย", seeMenu);
   return text(
-    `${dish.name} กล่องละ ${baht(dish.price)}\nรับกี่กล่อง แตะเลือกด้านล่างได้เลย`,
+    `${dish.name} กล่องละ ${baht(dish.price)}\nรับกี่กล่อง แตะเลือกด้านล่างได้เลย` +
+      (freeDeliveryBoxes ? `\nสั่งครบ ${freeDeliveryBoxes} กล่องส่งฟรี` : ""),
     ...[1, 2, 3, 4, 5, 10].map((quantity): LineAction => ({
       type: "message", label: `${quantity} กล่อง`, text: formatOrderRequest(dish, quantity),
     })),
@@ -238,13 +309,142 @@ function quantityReply(id: string, { menu, menuConfirmed }: LineContext): LineMe
 }
 
 // The chat is the order record, so a person at the shop always confirms it.
-function orderReply(dish: LineDish, quantity: number, { menuConfirmed, deliveryFee }: LineContext): LineMessage {
-  if (!menuConfirmed) return closed();
+function orderReply(dish: LineDish, quantity: number, context: LineContext): LineMessage {
+  if (!context.menuConfirmed) return closed();
   return text(
-    `ได้รับรายการ ${dish.name} ${quantity} กล่อง รวม ${baht(dish.price * quantity)}\nค่าส่ง ${baht(deliveryFee)}ต่อออเดอร์\n\n` +
+    `ได้รับรายการ ${dish.name} ${quantity} กล่อง รวม ${baht(dish.price * quantity)}\n${feeLine(quantity, context)}\n\n` +
       `ส่งตำแหน่งจัดส่งมาได้เลย แล้ว${waitForShop}`,
-    sendLocation, postback("สั่งเมนูอื่นเพิ่ม", "menu=all"), askShop,
+    sendLocation, uri("สั่งหลายเมนูบนเว็บ", shopLink(context, cartQuery([[dish.id, quantity]]))),
+    postback("สั่งเมนูอื่นเพิ่ม", "menu=all"), askShop,
   );
+}
+
+function setLines(set: LineSet, { menu }: LineContext) {
+  const lines = set.dishes.flatMap(([id, quantity]) => {
+    const dish = menu.find((item) => item.id === id);
+    return dish ? [{ dish, quantity }] : [];
+  });
+  return {
+    lines,
+    items: lines.map(({ dish, quantity }) => [dish.id, quantity] as const),
+    boxes: lines.reduce((sum, { quantity }) => sum + quantity, 0),
+    total: lines.reduce((sum, { dish, quantity }) => sum + dish.price * quantity, 0),
+  };
+}
+
+function setBubble(set: LineSet, context: LineContext) {
+  const { lines, items, boxes, total } = setLines(set, context);
+  const fee = feeFor(boxes, context);
+  return {
+    type: "bubble", size: "kilo",
+    ...(lines[0] && {
+      hero: {
+        type: "image", url: `${context.siteUrl}/lablarr/line/${lines[0].dish.id}.jpg`,
+        size: "full", aspectRatio: "20:13", aspectMode: "cover",
+      },
+    }),
+    body: {
+      type: "box", layout: "vertical", spacing: "sm",
+      contents: [
+        { type: "text", text: set.goal, size: "xs", weight: "bold", color: "#2f7a4f", wrap: true },
+        { type: "text", text: set.name, size: "lg", weight: "bold", color: GREEN, wrap: true },
+        small(set.pitch, "#57635c", "sm"),
+        small(lines.map(({ dish, quantity }) => `• ${dish.name}${quantity > 1 ? ` × ${quantity}` : ""}`).join("\n"), "#33443a"),
+        ...set.ingredients.map((ingredient) => small(`${ingredient.name}: ${ingredient.why}`)),
+        small(`(${set.disclaimer})`, "#8a948d", "xxs"),
+        {
+          type: "text", size: "sm", weight: "bold", color: GREEN, wrap: true,
+          text: `${boxes} กล่อง ${baht(total)}${context.menuConfirmed ? "" : " (ราคาตัวอย่าง)"} · ${fee ? `ค่าส่ง ${baht(fee)}` : "ส่งฟรี"}`,
+        },
+      ],
+    },
+    footer: {
+      type: "box", layout: "vertical", spacing: "sm",
+      contents: [
+        ...(context.menuConfirmed ? [button(postback("สั่งเซตนี้", `orderset=${set.id}`, { displayText: `สนใจ${set.name}` }))] : []),
+        button(uri("ใส่ตะกร้าบนเว็บ", shopLink(context, cartQuery(items))), !context.menuConfirmed),
+        button(uri("ดูรายละเอียดเซต", shopLink(context, `set=${set.id}`, "sets")), false),
+      ],
+    },
+  };
+}
+
+function setsReply(id: string, context: LineContext): LineMessage[] {
+  const sets = (context.sets ?? []).filter((set) => setLines(set, context).boxes > 0);
+  const chosen = sets.filter((set) => set.id === id);
+  const shown = (chosen.length ? chosen : sets).slice(0, MAX_BUBBLES);
+  if (!shown.length) return [text("ร้านกำลังจัดเซต ดูเมนูทีละกล่องได้เลย", seeMenu)];
+  return [
+    ...(context.menuConfirmed ? [] : [sampleNotice()]),
+    {
+      type: "flex",
+      altText: shown.length === 1 ? shown[0].name : "เซตใส่ใจ ให้เราคิดแทน",
+      contents: { type: "carousel", contents: shown.map((set) => setBubble(set, context)) },
+      quickReply: quick(
+        ...(chosen.length ? [seeSets] : []),
+        ...(context.occasions?.length ? [forWhom] : []),
+        seeMenu, uri("ดูเซตบนเว็บ", shopLink(context, "", "sets")), askShop,
+      ),
+    },
+  ];
+}
+
+function setOrderReply(id: string, context: LineContext): LineMessage {
+  if (!context.menuConfirmed) return closed();
+  const set = context.sets?.find((item) => item.id === id);
+  const order = set && setLines(set, context);
+  if (!set || !order?.boxes) return text("เซตนี้ไม่มีแล้ว ลองดูเซตอื่นได้เลย", seeSets);
+  return text(
+    [
+      `ได้รับรายการ ${set.name}`,
+      // The same lines as the website's order message, so /sales can read either.
+      ...order.lines.map(({ dish, quantity }) => `• ${dish.name} × ${quantity} กล่อง รวม ${dish.price * quantity} บาท`),
+      `รวม ${order.boxes} กล่อง ${baht(order.total)}`,
+      feeLine(order.boxes, context),
+      "",
+      `ส่งตำแหน่งจัดส่งมาได้เลย แล้ว${waitForShop}`,
+    ].join("\n"),
+    sendLocation, uri("แก้รายการบนเว็บ", shopLink(context, cartQuery(order.items))), askShop,
+  );
+}
+
+function occasionAction(occasion: LineOccasion, context: LineContext): LineAction {
+  const { action } = occasion;
+  if (action.kind === "planner") return uri("จัดชุดให้ทีมบนเว็บ", shopLink(context, "plan=team", "for"));
+  if (action.kind === "set") {
+    const set = context.sets?.find((item) => item.id === action.id);
+    if (set) return postback(`ดู${set.name}`.slice(0, 20), `sets=${set.id}`);
+  }
+  return postback("ดูเซตใส่ใจ", "sets=all");
+}
+
+function occasionsReply(context: LineContext): LineMessage[] {
+  const occasions = context.occasions ?? [];
+  if (!occasions.length) return setsReply("all", context);
+  const { concept } = context;
+  return [
+    text(`${concept ? `${concept.name}\n${concept.promise}\n\n` : ""}วันนี้สั่งให้ใคร แตะเลือกด้านล่างได้เลย`),
+    {
+      type: "flex",
+      altText: "วันนี้สั่งให้ใคร",
+      contents: {
+        type: "carousel",
+        contents: occasions.map((occasion) => ({
+          type: "bubble", size: "kilo",
+          body: {
+            type: "box", layout: "vertical", spacing: "sm",
+            contents: [
+              { type: "text", text: occasion.care, size: "xs", weight: "bold", color: "#8a4b12", wrap: true },
+              { type: "text", text: occasion.who, size: "lg", weight: "bold", color: GREEN, wrap: true },
+              small(occasion.text, "#57635c", "sm"),
+            ],
+          },
+          footer: { type: "box", layout: "vertical", contents: [button(occasionAction(occasion, context))] },
+        })),
+      },
+      quickReply: quick(seeSets, seeMenu, askShop),
+    },
+  ];
 }
 
 function appsReply({ shop }: LineContext): LineMessage {
@@ -255,16 +455,21 @@ function appsReply({ shop }: LineContext): LineMessage {
 }
 
 function infoReply(topic: string, context: LineContext): LineMessage | null {
-  const { shop, siteUrl } = context;
+  const { shop } = context;
   switch (topic) {
     case "area":
       return text(`ร้านส่งแถว ${areas(context)}\nแตะปุ่มด้านล่างเพื่อส่งตำแหน่งให้ร้านยืนยัน`, sendLocation, askShop);
     case "fee":
-      return text(`ค่าส่ง ${baht(context.deliveryFee)}ต่อออเดอร์ แถว ${areas(context)}`, sendLocation, seeMenu);
+      return text(`${feeTerms(context)} แถว ${areas(context)}`, sendLocation, seeMenu, ...(context.sets?.length ? [seeSets] : []));
     case "promo":
       return shop.promotion
         ? text(shop.promotion, seeMenu, askShop)
-        : text("ตอนนี้ยังไม่มีโปรโมชันทาง LINE ดูเมนูปกติได้เลย", seeMenu);
+        : text(
+          context.freeDeliveryBoxes
+            ? `ตอนนี้สั่งครบ ${context.freeDeliveryBoxes} กล่องส่งฟรี ส่วนโปรอื่นทาง LINE ยังไม่มี`
+            : "ตอนนี้ยังไม่มีโปรโมชันทาง LINE ดูเมนูปกติได้เลย",
+          seeMenu, ...(context.sets?.length ? [seeSets] : []),
+        );
     case "apps":
       return appsReply(context);
     case "admin":
@@ -277,8 +482,9 @@ function infoReply(topic: string, context: LineContext): LineMessage | null {
       return shop.hours ? text(shop.hours, seeMenu) : notSet("เวลาเปิด");
     case "how":
       return text(
-        "วิธีสั่ง\n1. เลือกเมนูและจำนวนกล่อง\n2. ส่งตำแหน่งจัดส่ง\n3. รอร้านยืนยันเมนู พื้นที่ และเวลาส่ง แล้วค่อยชำระเงิน",
-        seeMenu, uri("สั่งบนเว็บไซต์", `${siteUrl}/shop#menu`),
+        "วิธีสั่ง\n1. เลือกเมนูหรือเซตและจำนวนกล่อง\n2. ส่งตำแหน่ง วัน และเวลาที่อยากรับ\n" +
+          `3. รอร้านยืนยันเมนู พื้นที่ และเวลาส่ง แล้วค่อยชำระเงิน\n${feeTerms(context)}`,
+        seeMenu, uri("สั่งบนเว็บไซต์", shopLink(context)),
       );
     default:
       return null;
@@ -289,9 +495,11 @@ function infoReply(topic: string, context: LineContext): LineMessage | null {
 // talking to a person.
 const keywords = new Map([
   ["เมนู", "menu=all"], ["ดูเมนู", "menu=all"], ["สั่งอาหาร", "menu=all"], ["menu", "menu=all"],
+  ["เซต", "sets=all"], ["เซ็ต", "sets=all"], ["เซตใส่ใจ", "sets=all"], ["เซตอาหาร", "sets=all"],
+  ["สั่งให้ใคร", "for=all"], ["สั่งให้ทีม", "for=all"],
   ["วิธีสั่ง", "info=how"], ["วิธีสั่งซื้อ", "info=how"],
   ["โปร", "info=promo"], ["โปรโมชั่น", "info=promo"], ["โปรโมชัน", "info=promo"],
-  ["ค่าส่ง", "info=fee"], ["พื้นที่ส่ง", "info=area"], ["เช็กพื้นที่ส่ง", "info=area"],
+  ["ค่าส่ง", "info=fee"], ["ส่งฟรี", "info=fee"], ["พื้นที่ส่ง", "info=area"], ["เช็กพื้นที่ส่ง", "info=area"],
   ["เวลาเปิด", "info=hours"], ["เปิดกี่โมง", "info=hours"],
   ["เบอร์โทร", "info=phone"], ["แผนที่", "info=map"], ["ที่อยู่ร้าน", "info=map"],
 ]);
@@ -319,8 +527,13 @@ function dataReply(data: string, context: LineContext): LineMessage[] {
   const params = new URLSearchParams(data);
   const category = params.get("menu");
   if (category !== null) return menuReply(category, context);
+  const sets = params.get("sets");
+  if (sets !== null) return setsReply(sets, context);
+  if (params.has("for")) return occasionsReply(context);
   const id = params.get("order");
   if (id !== null) return [quantityReply(id, context)];
+  const set = params.get("orderset");
+  if (set !== null) return [setOrderReply(set, context)];
   const info = infoReply(params.get("info") ?? "", context);
   return info ? [info] : [];
 }
@@ -335,9 +548,12 @@ export function replyFor(event: unknown, context: LineContext): { replyToken: st
 
   let messages: LineMessage[] = [];
   if (event.type === "follow") {
+    const { concept } = context;
     messages = [text(
-      `สวัสดี ยินดีต้อนรับสู่ร้าน${context.shop.name} อาหารคลีนขายเป็นกล่อง สั่งได้ตั้งแต่ 1 กล่อง\nแตะเมนูด้านล่างเพื่อเริ่มเลือกอาหาร`,
-      seeMenu, postback("วิธีสั่งซื้อ", "info=how"), postback("เช็กพื้นที่ส่ง", "info=area"),
+      `สวัสดี ยินดีต้อนรับสู่ร้าน${context.shop.name}${concept ? ` ${concept.name}\n${concept.promise}` : ""}\n` +
+        `สั่งได้ตั้งแต่ 1 กล่อง ${feeTerms(context)}\nแตะเมนูด้านล่างเพื่อเริ่มเลือกอาหาร`,
+      seeMenu, ...(context.sets?.length ? [seeSets] : []), ...(context.occasions?.length ? [forWhom] : []),
+      postback("วิธีสั่งซื้อ", "info=how"), postback("เช็กพื้นที่ส่ง", "info=area"),
     )];
   } else if (event.type === "postback" && isObject(event.postback) && typeof event.postback.data === "string") {
     messages = dataReply(event.postback.data, context);

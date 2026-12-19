@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { Noto_Sans_Thai } from "next/font/google";
 import { SHOP_NAME } from "@/lib/brand";
-import { DELIVERY_FEE } from "@/lib/shop-cart";
+import { DELIVERY_TERMS } from "@/lib/shop-cart";
 import { menuConfirmed, zones } from "./catalog";
+import { CONCEPT } from "./sets";
 import Storefront from "./storefront";
 
 const thai = Noto_Sans_Thai({ subsets: ["thai", "latin"], display: "swap" });
@@ -11,9 +12,10 @@ const lineId = /^@[\w.-]+$/.test(account) ? account : null;
 const origin = process.env.SHOP_SITE_URL?.trim() ?? "";
 const site = URL.canParse(origin) && new URL(origin).protocol === "https:" ? new URL(origin).origin : null;
 const shopUrl = site && `${site}/shop`;
-const title = `${SHOP_NAME} | อาหารคลีนส่งถึงออฟฟิศ ย่านเกษตร`;
-const description = `วันงานยุ่งก็กินดีได้ อาหารคลีนรสไทยจากครัวลับแล สั่งกล่องเดียวหรือสั่งกับเพื่อนร่วมงาน ส่งย่าน${zones.join(" ")} ค่าส่ง ${DELIVERY_FEE} บาทต่อออเดอร์`;
-const images = [{ url: "/lablarr/shop/hero.webp", alt: "ข้าวไรซ์เบอร์รีอกไก่ย่างและผัก" }];
+const title = `${SHOP_NAME} | ${CONCEPT.name} ข้าวกล่องส่งถึงออฟฟิศ ย่านเกษตร`;
+const description = `${CONCEPT.promise} ข้าวกล่องรสไทยที่อยากกินทุกวัน บอกแคลอรีและโปรตีนทุกเมนู มีเซตตามเป้าหมาย `
+  + `สั่งให้ตัวเอง ทีม หรือผู้ใหญ่ที่บ้าน ส่งย่าน${zones.join(" ")} ${DELIVERY_TERMS}`;
+const images = [{ url: "/lablarr/shop/hero.webp", alt: "ข้าวไรซ์เบอร์รี่อกไก่ย่างและผัก" }];
 
 export const metadata: Metadata = {
   ...(site && { metadataBase: new URL(site), alternates: { canonical: "/shop" } }),
