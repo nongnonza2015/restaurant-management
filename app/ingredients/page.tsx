@@ -767,19 +767,25 @@ export default function IngredientsPage() {
 
               {/* SHELF LIFE */}
               <div>
-                <label className="mb-1 block text-sm font-medium">
-                  อายุสินค้าโดยประมาณ (วัน)
+                <label htmlFor="shelf-life-days" className="mb-1 block text-sm font-medium">
+                  อายุสินค้าเริ่มต้น (วัน)
                 </label>
 
                 <input
+                  id="shelf-life-days"
+                  aria-describedby="shelf-life-help"
                   type="number"
                   min="1"
                   step="1"
                   value={shelfLife}
                   onChange={(e) => setShelfLife(e.target.value)}
-                  placeholder="เช่น 3"
+                  placeholder="เช่น 7"
                   className="w-full rounded-lg border border-slate-300 px-3 py-2.5"
                 />
+                <p id="shelf-life-help" className="mt-1 text-xs text-slate-500">
+                  ตอนรับเข้า ระบบบวกจำนวนวันนี้จากวันผลิตเพื่อเติมวันหมดอายุ แก้แยกแต่ละล็อตได้
+                  {itemType === "packaging" ? " ถ้าเว้นว่างจะใช้ 5 ปีจากวันรับเข้า" : " ถ้าเว้นว่างให้กรอกตามฉลากตอนรับเข้า"}
+                </p>
               </div>
 
               {/* NOTES */}

@@ -14,6 +14,10 @@ import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
 import { comparisonPerPurchaseUnit, PER_UNIT, purchaseUnitPrice, roundQty, supplierTiers } from "@/lib/bulk-price";
 import { readFolderPrices, type FolderPriceQuote } from "@/lib/price-quotes";
+import { bangkokToday } from "@/lib/finance";
+import { useBangkokToday } from "@/lib/use-today";
+import { autoLotDates, lotDates, type LotDateDraft } from "@/lib/receipt-dates";
+import { formatThaiDate } from "@/lib/format";
 
 // ==================================================
 // TYPES
@@ -37,15 +41,6 @@ const RPC_ERROR_HINTS: Array<[RegExp, string]> = [
   [/function .* does not exist|Could not find the function/i, "ไม่พบคำสั่งรับสินค้าในฐานข้อมูล (migration อาจยังไม่ได้รัน)"],
   [/row-level security|permission denied/i, "ฐานข้อมูลไม่อนุญาตให้บันทึก (ปัญหาเรื่องสิทธิ์)"],
 ];
-
-// "2026-12-08" → "8 ธ.ค. 2569"
-function formatThaiDate(iso: string): string {
-  return new Date(iso + "T00:00:00").toLocaleDateString("th-TH", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-}
 
 function describeRpcError(error: {
   message: string;
@@ -71,14 +66,59 @@ type Ingredient = {
   name: string;
   base_unit_code: string;
   item_type?: "food" | "packaging";
+  shelf_life_days: number | null;
 };
 
-// Packaging has no real expiry, but receive_stock requires one.
-function packagingExpiryDate(): string {
-  const today = new Date();
-  return new Date(Date.UTC(today.getFullYear() + 5, today.getMonth(), today.getDate()))
-    .toISOString()
-    .slice(0, 10);
+function LotDateFields({ receivedOn, ingredient, draft, required, onChange }: {
+  receivedOn: string;
+  ingredient?: Ingredient;
+  draft: LotDateDraft;
+  required: boolean;
+  onChange: (patch: Partial<LotDateDraft>) => void;
+}) {
+  const dates = lotDates(receivedOn, ingredient, draft);
+  const days = ingredient?.shelf_life_days;
+  const automatic = draft.expiry_date === null;
+  const canCalculate = !!days || ingredient?.item_type === "packaging";
+
+  return (
+    <>
+      <div>
+        <label className="mb-1.5 block text-sm font-medium">วันผลิต</label>
+        <ThaiDateInput
+          label="วันผลิต" value={dates.manufacture_date} yearsForward={0} showToday
+          onChange={(date) => onChange({ manufacture_date: date })}
+        />
+        <p className="mt-1 text-xs text-slate-600">
+          เริ่มจากวันรับเข้า แก้ตามฉลากหรือล้างหากไม่ทราบวันผลิต
+        </p>
+      </div>
+      <div>
+        <label className="mb-1.5 block text-sm font-medium">วันหมดอายุ{required && " *"}</label>
+        <ThaiDateInput
+          label="วันหมดอายุ" value={dates.expiry_date} required={required} yearsBack={0} yearsForward={10}
+          onChange={(date) => onChange({ expiry_date: date })}
+        />
+        <div className="mt-1.5 text-xs text-slate-600">
+          {!automatic && canCalculate ? (
+            <>
+              แก้เฉพาะล็อตนี้แล้ว{" "}
+              <button type="button" className="font-medium text-emerald-800 underline"
+                onClick={() => onChange({ expiry_date: null })}>
+                กลับไปคำนวณอัตโนมัติ
+              </button>
+            </>
+          ) : automatic && dates.expiry_date ? (
+            <span className="text-emerald-800">
+              {days ? `วันผลิต + ${days} วัน` : "บรรจุภัณฑ์ · วันรับเข้า + 5 ปี"} · แก้ตามฉลากได้
+            </span>
+          ) : (
+            "กรอกตามฉลาก หรือตั้งอายุสินค้าเริ่มต้นในหน้าวัตถุดิบ"
+          )}
+        </div>
+      </div>
+    </>
+  );
 }
 
 type Supplier = {
@@ -124,7 +164,7 @@ type Lot = {
   received_at: string;
 };
 
-type ReceiptLine = {
+type ReceiptLine = LotDateDraft & {
   rowKey: string;
   ingredient_id: string;
   purchase_unit_code: string;
@@ -133,8 +173,6 @@ type ReceiptLine = {
   // auto = follow the supplier's price in the price folders (bulk price once the amount reaches it); manual = typed.
   cost_mode: "auto" | "manual";
   lot_code: string;
-  manufacture_date: string;
-  expiry_date: string;
 };
 
 type SaveResult = {
@@ -171,11 +209,9 @@ type PurchaseOrderItem = {
   unit_price: number;
 };
 
-type PurchaseOrderReceiptInput = {
+type PurchaseOrderReceiptInput = LotDateDraft & {
   purchase_qty: string;
   lot_code: string;
-  manufacture_date: string;
-  expiry_date: string;
 };
 
 
@@ -203,8 +239,7 @@ function makeEmptyLine(
     total_cost: "",
     cost_mode: "auto",
     lot_code: "",
-    manufacture_date: "",
-    expiry_date: "",
+    ...autoLotDates,
   };
 }
 
@@ -248,6 +283,7 @@ function getExpiryStatus(date: string) {
 export default function StockReceivingPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  const today = useBangkokToday();
 
   // User / Restaurant
   const [organizationId, setOrganizationId] = useState("");
@@ -448,7 +484,7 @@ useEffect(() => {
       ] = await Promise.all([
         supabase
           .from("ingredients")
-          .select("id, name, base_unit_code, item_type")
+          .select("id, name, base_unit_code, item_type, shelf_life_days")
           .eq("organization_id", orgId)
           .eq("is_active", true)
           .order("name"),
@@ -645,8 +681,7 @@ useEffect(() => {
       {
         purchase_qty: "",
         lot_code: "",
-        manufacture_date: "",
-        expiry_date: "",
+        ...autoLotDates,
       },
     ])
   )
@@ -925,6 +960,23 @@ useEffect(() => {
       return;
     }
 
+    if (today !== bangkokToday()) {
+      setError("วันรับเข้าเปลี่ยนแล้ว กรุณาตรวจวันผลิตและวันหมดอายุอีกครั้งก่อนบันทึก");
+      return;
+    }
+
+    // Resolve the same defaults shown by LotDateFields, without changing the drafts.
+    const receiptLines = lines.map(line => ({
+      ...line,
+      ...lotDates(today, ingredients.find(i => i.id === line.ingredient_id), line),
+    }));
+    const poLines = purchaseOrderItems.flatMap(item => {
+      const draft = poReceiptInputs[item.id];
+      if (!draft || Number(draft.purchase_qty) === 0) return [];
+      const dates = lotDates(today, ingredients.find(i => i.id === item.ingredient_id), draft);
+      return [{ item, input: { ...draft, ...dates } }];
+    });
+
     // ================================================
     // VALIDATE NORMAL RECEIVING
     // ================================================
@@ -935,8 +987,8 @@ useEffect(() => {
         return;
       }
 
-      for (let index = 0; index < lines.length; index++) {
-        const line = lines[index];
+      for (let index = 0; index < receiptLines.length; index++) {
+        const line = receiptLines[index];
 
         if (
           !line.ingredient_id ||
@@ -968,8 +1020,6 @@ useEffect(() => {
           );
           return;
         }
-
-        const today = new Date().toLocaleDateString("en-CA");
 
         if (line.expiry_date < today) {
           setError(
@@ -1015,11 +1065,7 @@ useEffect(() => {
         return;
       }
 
-      for (const item of purchaseOrderItems) {
-        const input = poReceiptInputs[item.id];
-
-        if (!input || Number(input.purchase_qty) === 0) continue;
-
+      for (const { item, input } of poLines) {
         const purchaseQty = Number(input.purchase_qty);
         const conversionFactor = Number(item.conversion_factor);
 
@@ -1053,10 +1099,13 @@ useEffect(() => {
           return;
         }
 
-        const today = new Date().toLocaleDateString("en-CA");
-
         if (input.expiry_date < today) {
           setError("วันหมดอายุของสินค้าอยู่ในอดีต");
+          return;
+        }
+
+        if (input.manufacture_date > today) {
+          setError(`วันผลิตของ ${getIngredientName(item.ingredient_id)} ต้องไม่เกินวันนี้`);
           return;
         }
 
@@ -1078,22 +1127,13 @@ useEffect(() => {
       // ================================================
 
       if (receivingMode === "purchase_order") {
-        const poPayload = purchaseOrderItems
-          .filter((item) => {
-            const input = poReceiptInputs[item.id];
-            return input && Number(input.purchase_qty) > 0;
-          })
-          .map((item) => {
-            const input = poReceiptInputs[item.id];
-
-            return {
-              purchase_order_item_id: item.id,
-              purchase_qty: Number(input.purchase_qty),
-              lot_code: input.lot_code.trim(),
-              manufacture_date: input.manufacture_date || null,
-              expiry_date: input.expiry_date,
-            };
-          });
+        const poPayload = poLines.map(({ item, input }) => ({
+          purchase_order_item_id: item.id,
+          purchase_qty: Number(input.purchase_qty),
+          lot_code: input.lot_code.trim(),
+          manufacture_date: input.manufacture_date || null,
+          expiry_date: input.expiry_date,
+        }));
 
         if (poPayload.length === 0) {
           throw new Error("กรุณาระบุจำนวนสินค้าที่ต้องการรับ");
@@ -1134,7 +1174,7 @@ useEffect(() => {
         // NORMAL RECEIVING RPC (KEEP EXISTING FLOW)
         // ================================================
 
-        const payload = lines.map((line) => ({
+        const payload = receiptLines.map((line) => ({
           ingredient_id: line.ingredient_id,
           purchase_unit_code: line.purchase_unit_code,
           purchase_qty: Number(line.purchase_qty),
@@ -1331,7 +1371,7 @@ useEffect(() => {
               </h2>
 
               <p className="mt-1 text-sm text-slate-500">
-                เลือกคลังและระบุข้อมูลเอกสารการซื้อ
+                วันที่รับเข้า {formatThaiDate(today)} · ตรวจวันผลิตและวันหมดอายุตามฉลากก่อนยืนยัน
               </p>
             </div>
 
@@ -1542,8 +1582,7 @@ useEffect(() => {
         const input = poReceiptInputs[item.id] ?? {
           purchase_qty: "",
           lot_code: "",
-          manufacture_date: "",
-          expiry_date: "",
+          ...autoLotDates,
         };
 
         return (
@@ -1625,47 +1664,16 @@ useEffect(() => {
                 />
               </div>
 
-              <div>
-                <label className="mb-1 block text-sm font-medium">
-                  วันผลิต
-                </label>
-                <ThaiDateInput
-                  label="วันผลิต"
-                  value={input.manufacture_date}
-                  yearsForward={0}
-                  showToday
-                  onChange={(date) =>
-                    setPoReceiptInputs((prev) => ({
-                      ...prev,
-                      [item.id]: {
-                        ...(prev[item.id] ?? input),
-                        manufacture_date: date,
-                      },
-                    }))
-                  }
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-sm font-medium">
-                  วันหมดอายุ
-                </label>
-                <ThaiDateInput
-                  label="วันหมดอายุ"
-                  value={input.expiry_date}
-                  yearsBack={0}
-                  yearsForward={10}
-                  onChange={(date) =>
-                    setPoReceiptInputs((prev) => ({
-                      ...prev,
-                      [item.id]: {
-                        ...(prev[item.id] ?? input),
-                        expiry_date: date,
-                      },
-                    }))
-                  }
-                />
-              </div>
+              <LotDateFields
+                receivedOn={today}
+                ingredient={ingredient}
+                draft={input}
+                required={Number(input.purchase_qty) > 0}
+                onChange={patch => setPoReceiptInputs(prev => ({
+                  ...prev,
+                  [item.id]: { ...(prev[item.id] ?? input), ...patch },
+                }))}
+              />
             </div>
           </div>
         );
@@ -1760,10 +1768,7 @@ useEffect(() => {
                                 item?.base_unit_code ?? "",
                               // A new ingredient follows the price folders again.
                               cost_mode: "auto",
-                              ...(item?.item_type === "packaging" &&
-                              !line.expiry_date
-                                ? { expiry_date: packagingExpiryDate() }
-                                : {}),
+                              ...autoLotDates,
                             });
                           }}
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
@@ -1912,44 +1917,14 @@ useEffect(() => {
                         />
                       </div>
 
-                      {/* MANUFACTURE DATE */}
-                      <div>
-                        <label className="mb-1.5 block text-sm font-medium">
-                          วันผลิต
-                        </label>
-
-                        <ThaiDateInput
-                          label="วันผลิต"
-                          value={line.manufacture_date}
-                          yearsForward={0}
-                          showToday
-                          onChange={(date) =>
-                            updateLine(line.rowKey, {
-                              manufacture_date: date,
-                            })
-                          }
-                        />
-                      </div>
-
-                      {/* EXPIRY DATE */}
-                      <div>
-                        <label className="mb-1.5 block text-sm font-medium">
-                          วันหมดอายุ *
-                        </label>
-
-                        <ThaiDateInput
-                          label="วันหมดอายุ"
-                          required
-                          value={line.expiry_date}
-                          yearsBack={0}
-                          yearsForward={10}
-                          onChange={(date) =>
-                            updateLine(line.rowKey, {
-                              expiry_date: date,
-                            })
-                          }
-                        />
-                      </div>
+                      <LotDateFields
+                        key={line.ingredient_id}
+                        receivedOn={today}
+                        ingredient={ingredient}
+                        draft={line}
+                        required
+                        onChange={patch => updateLine(line.rowKey, patch)}
+                      />
                     </div>
 
                     {/* CALCULATION PREVIEW */}
