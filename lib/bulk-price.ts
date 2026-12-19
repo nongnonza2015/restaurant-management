@@ -1,6 +1,6 @@
 // Prices recorded in the price-compare folders (/price-compare) and what they mean for a purchase.
 // A quote may hold only when the shop buys at least a minimum amount in one go, e.g. "chicken breast 89 ฿/kg,
-// 79 ฿/kg from 5 kg". Used by /price-compare and by the new purchase order page. Plain logic without imports, so
+// 79 ฿/kg from 5 kg". Used by /price-compare, the new purchase order page and /stock-receiving. Plain logic without imports, so
 // node --test can load it: unit tested in bulk-price.test.mts. Quantities in tiers are in the comparison unit of
 // the dimension (kg, litre or piece).
 
@@ -103,20 +103,62 @@ export function nextCheaperTier<Q>(tiers: Tier<Q>[], quantity: number): Tier<Q> 
   return next;
 }
 
+/** A recorded price with what links it to an ingredient (its folder) and to a supplier (its source name). */
+export type FolderQuote = QuoteAmounts & { folder_id: string; source_name: string; unit_code: string };
+
 /**
- * The price per purchase unit for a purchase order line, from one supplier's tiers.
- * `comparisonPerPurchaseUnit` is how many kg / litres / pieces one purchase unit holds (0.001 for g when compared
- * per kg). The price is rounded to 4 decimals, like purchase_order_items.unit_price. `unitPrice` is null when the
- * ordered amount reaches no tier (the supplier only sells from a bigger amount): `next` then says how much.
+ * One supplier's current price list per ingredient id, from the folders linked to an ingredient.
+ * `quotes` must be newest first. Quotes in another dimension than the ingredient's stock unit are left out.
  */
-export function purchaseUnitPrice<Q>(tiers: Tier<Q>[], orderedQty: number, comparisonPerPurchaseUnit: number) {
-  const valid = Number.isFinite(comparisonPerPurchaseUnit) && comparisonPerPurchaseUnit > 0;
-  const comparisonQty = valid && Number.isFinite(orderedQty) && orderedQty > 0 ? roundQty(orderedQty * comparisonPerPurchaseUnit) : 0;
+export function supplierTiers<Q extends FolderQuote>(
+  supplierName: string,
+  quotes: Q[],
+  folderIngredient: Record<string, string>,
+  baseUnitOf: (ingredientId: string) => QuoteUnit | undefined,
+  unitOf: (unitCode: string) => QuoteUnit | undefined,
+) {
+  const source = sourceKey(supplierName);
+  const rows = new Map<string, TierInput<Q>[]>();
+  for (const quote of quotes) {
+    const ingredientId = folderIngredient[quote.folder_id];
+    if (!ingredientId || sourceKey(quote.source_name) !== source) continue;
+    const unit = unitOf(quote.unit_code);
+    const perUnit = quotePerUnit(quote, unit);
+    if (!perUnit || perUnit.dimension !== baseUnitOf(ingredientId)?.dimension) continue;
+    const list = rows.get(ingredientId) ?? [];
+    list.push({ quote, source, perUnit: perUnit.value, minQty: quoteMinQty(quote, unit) });
+    rows.set(ingredientId, list);
+  }
+  return new Map([...rows].map(([ingredientId, list]) => [ingredientId, currentTiers(list)[0] ?? []]));
+}
+
+/** How many kg / litres / pieces one purchase unit holds. `factor` converts it to the ingredient's stock unit. */
+export function comparisonPerPurchaseUnit(baseUnit: QuoteUnit | undefined, factor: number | undefined) {
+  const per = baseUnit && PER_UNIT[baseUnit.dimension];
+  if (!per || factor === undefined) return null;
+  const value = (Number(factor) * Number(baseUnit.factor_to_base)) / per.factor;
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * What one line of a purchase costs, from one supplier's tiers.
+ * `comparisonPerUnit` is how many kg / litres / pieces one purchase unit holds (0.001 for g when compared per kg).
+ * `purchaseQty` is the amount of the same ingredient in the whole purchase, in kg / litres / pieces: one delivery
+ * split into two lots of 3 kg still reaches a 5 kg minimum. Without it the line counts alone.
+ * `unitPrice` is per purchase unit with 4 decimals, like purchase_order_items.unit_price; `total` is the line's
+ * cost in baht with 2 decimals, like stock_receipt_items.total_cost. Both are null when the amount reaches no tier
+ * (the supplier only sells from a bigger amount): `next` then says how much.
+ */
+export function purchaseUnitPrice<Q>(tiers: Tier<Q>[], lineQty: number, comparisonPerUnit: number, purchaseQty?: number) {
+  const valid = Number.isFinite(comparisonPerUnit) && comparisonPerUnit > 0;
+  const qty = Number.isFinite(lineQty) && lineQty > 0 ? lineQty : 0;
+  const comparisonQty = valid ? roundQty(Math.max(purchaseQty ?? 0, qty * comparisonPerUnit)) : 0;
   const tier = valid ? priceForQuantity(tiers, comparisonQty) : null;
   return {
     tier,
     next: valid ? nextCheaperTier(tiers, comparisonQty) : null,
     comparisonQty,
-    unitPrice: tier ? Math.round(tier.perUnit * comparisonPerPurchaseUnit * 10000) / 10000 : null,
+    unitPrice: tier ? Math.round(tier.perUnit * comparisonPerUnit * 10000) / 10000 : null,
+    total: tier && qty > 0 ? Math.round(tier.perUnit * comparisonPerUnit * qty * 100 + EPSILON) / 100 : null,
   };
 }

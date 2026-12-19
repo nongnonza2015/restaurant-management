@@ -5,11 +5,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
-import {
-  currentTiers, PER_UNIT, purchaseUnitPrice, quoteMinQty, quotePerUnit, roundQty, sourceKey, type Tier, type TierInput,
-} from "@/lib/bulk-price";
-import { readPriceQuotes } from "@/lib/price-quotes";
-import { readAll } from "@/lib/read-all";
+import { comparisonPerPurchaseUnit, PER_UNIT, purchaseUnitPrice, roundQty, supplierTiers } from "@/lib/bulk-price";
+import { readFolderPrices, type FolderPriceQuote } from "@/lib/price-quotes";
 
 type Ingredient = {
   id: string;
@@ -39,20 +36,6 @@ type Conversion = {
   ingredient_id: string;
   unit_code: string;
   factor_to_base: number;
-};
-
-// A price recorded in /price-compare. Its folder links it to an ingredient; its source name links it to a supplier.
-type PriceQuote = {
-  id: string;
-  folder_id: string;
-  source_name: string;
-  price: number;
-  pack_qty: number;
-  unit_code: string;
-  observed_on: string;
-  discount_amount?: number;
-  shipping_amount?: number;
-  min_order_qty?: number | null;
 };
 
 type POItemForm = {
@@ -116,7 +99,7 @@ export default function NewPurchaseOrderPage() {
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
   const [conversions, setConversions] = useState<Conversion[]>([]);
-  const [priceQuotes, setPriceQuotes] = useState<PriceQuote[]>([]);
+  const [priceQuotes, setPriceQuotes] = useState<FolderPriceQuote[]>([]);
   const [folderIngredient, setFolderIngredient] = useState<Record<string, string>>({});
 
   const [supplierId, setSupplierId] = useState("");
@@ -160,19 +143,6 @@ export default function NewPurchaseOrderPage() {
 
       const orgId = member.organization_id;
 
-      // Prices from the price-compare folders that are linked to an ingredient. Optional: without them (no folders,
-      // or 202612090001 not run) every price is typed by hand as before.
-      const readFolderPrices = async () => {
-        const [folders, quotes] = await Promise.all([
-          readAll<{ id: string; ingredient_id: string }>((from, to) => supabase.from("price_compare_folders")
-            .select("id, ingredient_id", { count: "exact" }).eq("organization_id", orgId)
-            .not("ingredient_id", "is", null).order("id").range(from, to)),
-          readPriceQuotes<PriceQuote>(supabase, orgId,
-            "id, folder_id, source_name, price, pack_qty, unit_code, observed_on, created_at"),
-        ]);
-        return { folders, quotes: quotes.rows };
-      };
-
       const [
         supplierResult,
         warehouseResult,
@@ -212,7 +182,8 @@ export default function NewPurchaseOrderPage() {
           .select("ingredient_id, unit_code, factor_to_base")
           .eq("organization_id", orgId),
 
-        readFolderPrices().catch(() => null),
+        // Optional: without folder prices every price is typed by hand.
+        readFolderPrices(supabase, orgId),
       ]);
 
       if (cancelled) return;
@@ -242,7 +213,7 @@ export default function NewPurchaseOrderPage() {
       setUnits(unitData);
       setConversions(conversionData);
       if (folderPrices) {
-        setFolderIngredient(Object.fromEntries(folderPrices.folders.map((folder) => [folder.id, folder.ingredient_id])));
+        setFolderIngredient(folderPrices.folderIngredient);
         setPriceQuotes(folderPrices.quotes);
       }
 
@@ -266,48 +237,35 @@ export default function NewPurchaseOrderPage() {
 
   // The selected supplier's current prices per ingredient (normal price and bulk prices), from the price folders
   // linked to that ingredient whose source name is the supplier's name.
-  const supplierTiers = useMemo(() => {
-    const tiersByIngredient = new Map<string, Tier<PriceQuote>[]>();
-    const supplier = suppliers.find((entry) => entry.id === supplierId);
-    if (!supplier) return tiersByIngredient;
+  const tiersByIngredient = useMemo(() => supplierTiers(
+    suppliers.find((entry) => entry.id === supplierId)?.name ?? "",
+    priceQuotes,
+    folderIngredient,
+    (ingredientId) => unitByCode[ingredients.find((entry) => entry.id === ingredientId)?.base_unit_code ?? ""],
+    (code) => unitByCode[code],
+  ), [suppliers, supplierId, priceQuotes, folderIngredient, ingredients, unitByCode]);
 
-    const supplierKey = sourceKey(supplier.name);
-    const rows = new Map<string, TierInput<PriceQuote>[]>();
-    for (const quote of priceQuotes) {
-      const ingredientId = folderIngredient[quote.folder_id];
-      if (!ingredientId || sourceKey(quote.source_name) !== supplierKey) continue;
-      const baseUnit = unitByCode[ingredients.find((entry) => entry.id === ingredientId)?.base_unit_code ?? ""];
-      const quoteUnit = unitByCode[quote.unit_code];
-      const perUnit = quotePerUnit(quote, quoteUnit);
-      if (!baseUnit || !perUnit || perUnit.dimension !== baseUnit.dimension) continue;
-      const list = rows.get(ingredientId) ?? [];
-      list.push({ quote, source: supplierKey, perUnit: perUnit.value, minQty: quoteMinQty(quote, quoteUnit) });
-      rows.set(ingredientId, list);
-    }
-    for (const [ingredientId, list] of rows) {
-      const [tiers] = currentTiers(list);
-      if (tiers?.length) tiersByIngredient.set(ingredientId, tiers);
-    }
-    return tiersByIngredient;
-  }, [suppliers, supplierId, priceQuotes, folderIngredient, ingredients, unitByCode]);
-
-  /** What the price folders say this line costs from the selected supplier, or null when they say nothing. */
-  function priceHint(item: POItemForm) {
-    const tiers = supplierTiers.get(item.ingredient_id);
+  /** How many kg / litres / pieces one purchase unit of the line holds, with the factor create_purchase_order uses. */
+  function perPurchaseUnit(item: POItemForm) {
     const ingredient = ingredients.find((entry) => entry.id === item.ingredient_id);
-    if (!tiers || !ingredient || !item.purchase_unit_code) return null;
-
-    const baseUnit = unitByCode[ingredient.base_unit_code];
-    const per = baseUnit && PER_UNIT[baseUnit.dimension];
-    // Same factor as create_purchase_order: 1 for the base unit, otherwise the ingredient's own conversion.
+    if (!ingredient || !item.purchase_unit_code) return null;
     const factor = item.purchase_unit_code === ingredient.base_unit_code
       ? 1
       : conversions.find((entry) => entry.ingredient_id === ingredient.id && entry.unit_code === item.purchase_unit_code)
         ?.factor_to_base;
-    if (!per || factor === undefined) return null;
+    return comparisonPerPurchaseUnit(unitByCode[ingredient.base_unit_code], factor);
+  }
 
-    const perPurchaseUnit = (Number(factor) * Number(baseUnit.factor_to_base)) / per.factor;
-    return { ...purchaseUnitPrice(tiers, Number(item.ordered_qty), perPurchaseUnit), label: per.label };
+  /** What the price folders say this line costs from the selected supplier, or null when they say nothing. */
+  function priceHint(item: POItemForm) {
+    const tiers = tiersByIngredient.get(item.ingredient_id);
+    const per = perPurchaseUnit(item);
+    const baseUnit = unitByCode[ingredients.find((entry) => entry.id === item.ingredient_id)?.base_unit_code ?? ""];
+    if (!tiers || !per || !baseUnit) return null;
+    // Lines of the same ingredient are one purchase, so they reach a bulk minimum together.
+    const purchaseQty = items.filter((entry) => entry.ingredient_id === item.ingredient_id)
+      .reduce((sum, entry) => sum + Math.max(0, Number(entry.ordered_qty) || 0) * (perPurchaseUnit(entry) ?? 0), 0);
+    return { ...purchaseUnitPrice(tiers, Number(item.ordered_qty), per, purchaseQty), label: PER_UNIT[baseUnit.dimension].label };
   }
 
   const hints = new Map(items.map((item) => [item.key, priceHint(item)]));

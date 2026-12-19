@@ -12,6 +12,8 @@ import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
+import { comparisonPerPurchaseUnit, PER_UNIT, purchaseUnitPrice, roundQty, supplierTiers } from "@/lib/bulk-price";
+import { readFolderPrices, type FolderPriceQuote } from "@/lib/price-quotes";
 
 // ==================================================
 // TYPES
@@ -128,6 +130,8 @@ type ReceiptLine = {
   purchase_unit_code: string;
   purchase_qty: string;
   total_cost: string;
+  // auto = follow the supplier's price in the price folders (bulk price once the amount reaches it); manual = typed.
+  cost_mode: "auto" | "manual";
   lot_code: string;
   manufacture_date: string;
   expiry_date: string;
@@ -197,6 +201,7 @@ function makeEmptyLine(
     purchase_unit_code: unitCode,
     purchase_qty: "",
     total_cost: "",
+    cost_mode: "auto",
     lot_code: "",
     manufacture_date: "",
     expiry_date: "",
@@ -254,6 +259,11 @@ export default function StockReceivingPage() {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
   const [conversions, setConversions] = useState<Conversion[]>([]);
+  // Prices recorded in /price-compare, newest first; null when they could not be read.
+  const [folderPrices, setFolderPrices] = useState<{
+    folderIngredient: Record<string, string>;
+    quotes: FolderPriceQuote[];
+  } | null>(null);
 
   // Inventory
   const [balances, setBalances] = useState<Balance[]>([]);
@@ -434,6 +444,7 @@ useEffect(() => {
         warehouseResult,
         unitResult,
         conversionResult,
+        folderPriceResult,
       ] = await Promise.all([
         supabase
           .from("ingredients")
@@ -467,9 +478,14 @@ useEffect(() => {
           .from("ingredient_unit_conversions")
           .select("ingredient_id, unit_code, factor_to_base")
           .eq("organization_id", orgId),
+
+        // Optional: without folder prices every cost is typed by hand.
+        readFolderPrices(supabase, orgId),
       ]);
 
       if (cancelled) return;
+
+      setFolderPrices(folderPriceResult);
 
       if (ingredientResult.error) {
         setError(ingredientResult.error.message);
@@ -719,6 +735,70 @@ useEffect(() => {
     return [base, ...allowedConversions];
   }
 
+  // Must match receive_stock(): base unit = 1, otherwise the
+  // ingredient-specific factor from ingredient_unit_conversions.
+  function getLineFactor(line: ReceiptLine) {
+    const ingredient = ingredients.find((item) => item.id === line.ingredient_id);
+    if (!ingredient || !line.purchase_unit_code) return undefined;
+    if (line.purchase_unit_code === ingredient.base_unit_code) return 1;
+    return conversions.find(
+      (item) => item.ingredient_id === ingredient.id && item.unit_code === line.purchase_unit_code
+    )?.factor_to_base;
+  }
+
+  // ==================================================
+  // PRICES FROM THE PRICE FOLDERS (/price-compare)
+  // ==================================================
+
+  const unitByCode = useMemo(
+    () => Object.fromEntries(units.map((unit) => [unit.code, unit])) as Record<string, Unit | undefined>,
+    [units]
+  );
+
+  const tiersByIngredient = useMemo(() => supplierTiers(
+    suppliers.find((item) => item.id === supplierId)?.name ?? "",
+    folderPrices?.quotes ?? [],
+    folderPrices?.folderIngredient ?? {},
+    (ingredientId) => unitByCode[ingredients.find((item) => item.id === ingredientId)?.base_unit_code ?? ""],
+    (code) => unitByCode[code],
+  ), [suppliers, supplierId, folderPrices, ingredients, unitByCode]);
+
+  const ingredientsWithPrices = useMemo(
+    () => new Set((folderPrices?.quotes ?? []).map((quote) => folderPrices?.folderIngredient[quote.folder_id])),
+    [folderPrices]
+  );
+
+  function getLineBaseUnit(line: ReceiptLine) {
+    return unitByCode[ingredients.find((item) => item.id === line.ingredient_id)?.base_unit_code ?? ""];
+  }
+
+  /** What the folders say this line costs from the selected supplier, or null when they say nothing. */
+  function getPriceHint(line: ReceiptLine) {
+    const tiers = tiersByIngredient.get(line.ingredient_id);
+    const baseUnit = getLineBaseUnit(line);
+    const per = comparisonPerPurchaseUnit(baseUnit, getLineFactor(line));
+    if (!tiers || !baseUnit || !per) return null;
+
+    // Two lots of the same ingredient are one purchase, so they reach a bulk minimum together.
+    const purchaseQty = lines
+      .filter((item) => item.ingredient_id === line.ingredient_id)
+      .reduce((sum, item) => sum + Math.max(0, Number(item.purchase_qty) || 0)
+        * (comparisonPerPurchaseUnit(baseUnit, getLineFactor(item)) ?? 0), 0);
+
+    return {
+      ...purchaseUnitPrice(tiers, Number(line.purchase_qty), per, purchaseQty),
+      label: PER_UNIT[baseUnit.dimension].label,
+    };
+  }
+
+  const priceHints = new Map(lines.map((line) => [line.rowKey, getPriceHint(line)]));
+
+  /** The cost the line is saved with: the folder price while in auto mode and one exists, else the typed cost. */
+  function getLineCost(line: ReceiptLine) {
+    const suggested = priceHints.get(line.rowKey)?.total ?? null;
+    return line.cost_mode === "auto" && suggested !== null ? String(suggested) : line.total_cost;
+  }
+
   function getLineEstimate(line: ReceiptLine) {
     const ingredient = ingredients.find(
       (item) => item.id === line.ingredient_id
@@ -735,7 +815,7 @@ useEffect(() => {
     }
 
     const purchaseQty = Number(line.purchase_qty);
-    const totalCost = Number(line.total_cost);
+    const totalCost = Number(getLineCost(line));
 
     if (
       !Number.isFinite(purchaseQty) ||
@@ -746,18 +826,7 @@ useEffect(() => {
       return null;
     }
 
-    // Must match receive_stock(): base unit = 1, otherwise the
-    // ingredient-specific factor from ingredient_unit_conversions.
-    const factor =
-      unit.code === ingredient.base_unit_code
-        ? 1
-        : Number(
-            conversions.find(
-              (item) =>
-                item.ingredient_id === ingredient.id &&
-                item.unit_code === unit.code
-            )?.factor_to_base ?? 0
-          );
+    const factor = Number(getLineFactor(line) ?? 0);
 
     const baseQty = purchaseQty * factor;
 
@@ -873,7 +942,7 @@ useEffect(() => {
           !line.ingredient_id ||
           !line.purchase_unit_code ||
           !line.purchase_qty ||
-          !line.total_cost ||
+          !getLineCost(line) ||
           !line.lot_code.trim() ||
           !line.expiry_date
         ) {
@@ -884,7 +953,7 @@ useEffect(() => {
         }
 
         const qty = Number(line.purchase_qty);
-        const cost = Number(line.total_cost);
+        const cost = Number(getLineCost(line));
         const estimate = getLineEstimate(line);
 
         if (
@@ -1069,7 +1138,7 @@ useEffect(() => {
           ingredient_id: line.ingredient_id,
           purchase_unit_code: line.purchase_unit_code,
           purchase_qty: Number(line.purchase_qty),
-          total_cost: Number(line.total_cost),
+          total_cost: Number(getLineCost(line)),
           lot_code: line.lot_code.trim(),
           manufacture_date: line.manufacture_date || null,
           expiry_date: line.expiry_date,
@@ -1153,7 +1222,7 @@ useEffect(() => {
   };
 
   const estimatedTotalCost = lines.reduce(
-    (sum, line) => sum + (Number(line.total_cost) || 0),
+    (sum, line) => sum + (Number(getLineCost(line)) || 0),
     0
   );
 
@@ -1499,6 +1568,16 @@ useEffect(() => {
                 ค้างรับ: {remainingPurchase.toFixed(3)}{" "}
                 {item.purchase_unit_code}
               </p>
+
+              <p className="mt-1 text-sm text-slate-600">
+                ราคาตามใบสั่งซื้อ: {Number(item.unit_price).toLocaleString("th-TH", { maximumFractionDigits: 4 })}{" "}
+                บาท/{item.purchase_unit_code}
+                {Number(input.purchase_qty) > 0 && (
+                  <strong className="text-slate-900">
+                    {" · รับครั้งนี้ "}{formatCurrency(Number(input.purchase_qty) * Number(item.unit_price))}
+                  </strong>
+                )}
+              </p>
             </div>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -1635,6 +1714,9 @@ useEffect(() => {
 
                 const estimate = getLineEstimate(line);
 
+                const hint = priceHints.get(line.rowKey) ?? null;
+                const usesFolderPrice = line.cost_mode === "auto" && hint !== null && hint.total !== null;
+
                 return (
                   <div
                     key={line.rowKey}
@@ -1676,6 +1758,8 @@ useEffect(() => {
                               ingredient_id: e.target.value,
                               purchase_unit_code:
                                 item?.base_unit_code ?? "",
+                              // A new ingredient follows the price folders again.
+                              cost_mode: "auto",
                               ...(item?.item_type === "packaging" &&
                               !line.expiry_date
                                 ? { expiry_date: packagingExpiryDate() }
@@ -1754,15 +1838,59 @@ useEffect(() => {
                           min="0"
                           step="0.01"
                           required
-                          value={line.total_cost}
+                          value={getLineCost(line)}
                           onChange={(e) =>
+                            // A typed cost stays as typed, whatever the folders say.
                             updateLine(line.rowKey, {
                               total_cost: e.target.value,
+                              cost_mode: "manual",
                             })
                           }
                           placeholder="เช่น 1200"
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                          aria-label="ราคาซื้อรวม (บาท)"
+                          aria-describedby={`cost-hint-${line.rowKey}`}
+                          className={`w-full rounded-lg border px-3 py-2.5 text-sm ${
+                            usesFolderPrice ? "border-emerald-400 bg-emerald-50" : "border-slate-300 bg-white"
+                          }`}
                         />
+
+                        <div id={`cost-hint-${line.rowKey}`} className="mt-1 space-y-0.5 text-xs">
+                          {hint?.tier && (
+                            <p className={usesFolderPrice ? "text-emerald-800" : "text-slate-600"}>
+                              {usesFolderPrice ? "เติมจากแฟ้มเปรียบเทียบราคา" : "แฟ้มเปรียบเทียบราคา"}:{" "}
+                              {formatCurrency(hint.tier.perUnit)}/{hint.label}
+                              {hint.tier.minQty > 0 && ` (ราคาซื้อตั้งแต่ ${formatNumber(hint.tier.minQty)} ${hint.label})`}
+                              {" · จด "}{formatThaiDate(hint.tier.quote.observed_on)}
+                              {usesFolderPrice && " · ถ้าบิลจริงไม่ตรง พิมพ์ทับได้"}
+                            </p>
+                          )}
+
+                          {hint && !usesFolderPrice && hint.total !== null && (
+                            <button
+                              type="button"
+                              onClick={() => updateLine(line.rowKey, { cost_mode: "auto" })}
+                              className="min-h-8 font-medium text-emerald-800 underline underline-offset-2"
+                            >
+                              ใช้ราคาจากแฟ้ม {formatCurrency(hint.total)}
+                            </button>
+                          )}
+
+                          {hint?.next && (
+                            <p className="font-medium text-amber-800">
+                              {hint.tier
+                                ? `ซื้อรวมตั้งแต่ ${formatNumber(hint.next.minQty)} ${hint.label} (เพิ่มอีก ${formatNumber(roundQty(hint.next.minQty - hint.comparisonQty))} ${hint.label}) จะได้ ${formatCurrency(hint.next.perUnit)}/${hint.label}`
+                                : `ผู้จำหน่ายนี้ขาย ${formatCurrency(hint.next.perUnit)}/${hint.label} เมื่อซื้อตั้งแต่ ${formatNumber(hint.next.minQty)} ${hint.label} กรอกราคาเองถ้าซื้อน้อยกว่านี้`}
+                            </p>
+                          )}
+
+                          {!hint && ingredientsWithPrices.has(line.ingredient_id) && (
+                            <p className="text-slate-600">
+                              {supplierId
+                                ? "แฟ้มราคายังไม่มีราคาของผู้จำหน่ายนี้ (ชื่อแหล่งในแฟ้มต้องตรงกับชื่อผู้จำหน่าย)"
+                                : "มีราคาในแฟ้มแล้ว เลือกผู้จำหน่ายด้านบนเพื่อเติมราคาให้"}
+                            </p>
+                          )}
+                        </div>
                       </div>
 
                       {/* LOT CODE */}
@@ -1859,7 +1987,7 @@ useEffect(() => {
 
                           <p className="mt-1 text-lg font-bold text-emerald-950">
                             {formatCurrency(
-                              Number(line.total_cost)
+                              Number(getLineCost(line))
                             )}
                           </p>
                         </div>

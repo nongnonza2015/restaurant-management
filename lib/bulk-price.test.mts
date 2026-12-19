@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  currentTiers, nextCheaperTier, priceForQuantity, purchaseUnitPrice, quoteMinQty, quotePerUnit, roundQty, sourceKey, type TierInput,
+  comparisonPerPurchaseUnit, currentTiers, nextCheaperTier, priceForQuantity, purchaseUnitPrice, quoteMinQty, quotePerUnit, roundQty, sourceKey, supplierTiers, type TierInput,
 } from "./bulk-price.ts";
 
 // Rows are newest first, as the page reads them.
@@ -93,7 +93,7 @@ test("a purchase order line gets the bulk price once it reaches the minimum", ()
   // Bought in kg (1 kg = 1 comparison unit).
   assert.deepEqual(
     { ...purchaseUnitPrice(tiers, 3, 1), tier: purchaseUnitPrice(tiers, 3, 1).tier?.quote, next: purchaseUnitPrice(tiers, 3, 1).next?.quote },
-    { tier: "normal", next: "bulk5", comparisonQty: 3, unitPrice: 89 },
+    { tier: "normal", next: "bulk5", comparisonQty: 3, unitPrice: 89, total: 267 },
   );
   assert.equal(purchaseUnitPrice(tiers, 5, 1).unitPrice, 79);
   assert.equal(purchaseUnitPrice(tiers, 5, 1).next, null);
@@ -111,4 +111,51 @@ test("a purchase order line below a bulk-only minimum gets no price, only the mi
   assert.equal(result.next?.minQty, 10);
   assert.equal(purchaseUnitPrice(tiers, 4, Number.NaN).unitPrice, null);
   assert.equal(purchaseUnitPrice(tiers, Number.NaN, 1).unitPrice, null);
+});
+
+test("a received line costs the bulk price times its quantity, rounded to satang", () => {
+  const [tiers] = currentTiers([row("normal", "s", 89), row("bulk5", "s", 79, 5)]);
+  assert.equal(purchaseUnitPrice(tiers, 4.999, 1).total, 444.91);
+  assert.equal(purchaseUnitPrice(tiers, 5, 1).total, 395);
+  // Received in grams: the total must not carry the rounding of the 4-decimal price per gram.
+  const [odd] = currentTiers([row("odd", "s", 79.55)]);
+  assert.equal(purchaseUnitPrice(odd, 5000, 0.001).total, 397.75);
+  // Nothing typed yet: the normal price is known, the cost is not.
+  assert.equal(purchaseUnitPrice(tiers, 0, 1).total, null);
+  assert.equal(purchaseUnitPrice(tiers, 0, 1).tier?.quote, "normal");
+});
+
+test("two lots of one ingredient reach the bulk minimum together", () => {
+  const [tiers] = currentTiers([row("normal", "s", 89), row("bulk5", "s", 79, 5)]);
+  assert.equal(purchaseUnitPrice(tiers, 3, 1).total, 267);
+  assert.equal(purchaseUnitPrice(tiers, 3, 1, 6).total, 237);
+  assert.equal(purchaseUnitPrice(tiers, 3, 1, 4).next?.quote, "bulk5");
+  assert.equal(purchaseUnitPrice(tiers, 3, 1, 4).comparisonQty, 4);
+});
+
+test("a supplier's price list comes from linked folders with the same source name and kind of unit", () => {
+  const units: Record<string, { dimension: string; factor_to_base: number }> = {
+    g: { dimension: "mass", factor_to_base: 1 }, kg: { dimension: "mass", factor_to_base: 1000 },
+    pcs: { dimension: "count", factor_to_base: 1 },
+  };
+  const quote = (id: string, folder_id: string, source_name: string, price: number, unit_code = "kg", min_order_qty: number | null = null) =>
+    ({ id, folder_id, source_name, price, pack_qty: 1, unit_code, min_order_qty });
+  const lists = supplierTiers("Makro", [
+    quote("bulk", "f1", " makro ", 79, "kg", 5),
+    quote("normal", "f1", "Makro", 89),
+    quote("other-shop", "f1", "ตลาด", 60),
+    quote("pieces", "f1", "Makro", 10, "pcs"),
+    quote("unlinked", "f2", "Makro", 50),
+  ], { f1: "chicken" }, () => units.g, (code) => units[code]);
+  assert.deepEqual([...lists.keys()], ["chicken"]);
+  assert.deepEqual(lists.get("chicken")?.map((tier) => tier.quote.id), ["normal", "bulk"]);
+  assert.equal(supplierTiers("", [quote("a", "f1", "Makro", 1)], { f1: "x" }, () => units.g, (code) => units[code]).size, 0);
+});
+
+test("a purchase unit is converted through the ingredient's stock unit", () => {
+  const g = { dimension: "mass", factor_to_base: 1 };
+  assert.equal(comparisonPerPurchaseUnit(g, 1), 0.001);
+  assert.equal(comparisonPerPurchaseUnit(g, 2000), 2);
+  assert.equal(comparisonPerPurchaseUnit(g, undefined), null);
+  assert.equal(comparisonPerPurchaseUnit(undefined, 1), null);
 });

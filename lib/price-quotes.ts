@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { FolderQuote } from "@/lib/bulk-price";
 import { readAll } from "@/lib/read-all";
 
 /** Columns every price_quotes table has, from 202612090001. */
@@ -29,4 +30,28 @@ export async function readPriceQuotes<T>(supabase: SupabaseClient, organizationI
     }
   }
   throw new Error("unreachable");
+}
+
+export type FolderPriceQuote = FolderQuote & { id: string; observed_on: string };
+
+/**
+ * Prices from the folders linked to an ingredient, to fill in a purchase (see supplierTiers in lib/bulk-price.ts).
+ * Null when they cannot be read (no folders table yet, no connection): every price is then typed by hand.
+ */
+export async function readFolderPrices(supabase: SupabaseClient, organizationId: string) {
+  try {
+    const [folders, quotes] = await Promise.all([
+      readAll<{ id: string; ingredient_id: string }>((from, to) => supabase.from("price_compare_folders")
+        .select("id, ingredient_id", { count: "exact" }).eq("organization_id", organizationId)
+        .not("ingredient_id", "is", null).order("id").range(from, to)),
+      readPriceQuotes<FolderPriceQuote>(supabase, organizationId,
+        "id, folder_id, source_name, price, pack_qty, unit_code, observed_on, created_at"),
+    ]);
+    return {
+      folderIngredient: Object.fromEntries(folders.map((folder) => [folder.id, folder.ingredient_id])) as Record<string, string>,
+      quotes: quotes.rows,
+    };
+  } catch {
+    return null;
+  }
 }
