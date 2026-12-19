@@ -10,6 +10,9 @@ export const AUDIT_TABLES: Record<string, string> = {
   accounting_locks: "ปิดงวดบัญชี",
   organization_members: "สมาชิกและบทบาท",
   menu_price_promotions: "ราคาโปรโมชันตามช่วงวันที่",
+  ingredients: "ลบวัตถุดิบ",
+  suppliers: "ลบผู้จำหน่าย",
+  menu_recipes: "ลบสูตรอาหาร",
 };
 
 export const AUDIT_ACTIONS: Record<string, string> = { INSERT: "เพิ่ม", UPDATE: "แก้ไข", DELETE: "ลบ" };
@@ -21,6 +24,7 @@ const COLUMN_LABELS: Record<string, string> = {
   order_count: "ออเดอร์", has_missing_cost: "ต้นทุนไม่ครบ", closed_through: "ปิดงวดถึง", role: "บทบาท",
   user_id: "ผู้ใช้", expected_amount: "ยอดที่ระบบคาดไว้", received_on: "วันที่รับเงิน", period_start: "ช่วงเริ่ม",
   period_end: "ช่วงสิ้นสุด", day_count: "จำนวนวัน", payout_batch_id: "จับคู่ยอดโอน", min_stock_qty: "ขั้นต่ำ",
+  name: "ชื่อ", sku: "SKU", base_unit_code: "หน่วยฐาน", recipe_code: "รหัสสูตร", contact_name: "ผู้ติดต่อ", phone: "โทรศัพท์",
   start_date: "วันเริ่มโปร", end_date: "วันสิ้นสุดโปร",
 };
 

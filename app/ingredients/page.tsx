@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { confirmAndDelete } from "@/lib/delete-item";
 import { createClient } from "@/lib/supabase/client";
 
 // ==========================================
@@ -91,6 +92,8 @@ export default function IngredientsPage() {
     role === "owner" ||
     role === "manager" ||
     role === "purchasing";
+  const canDelete = role === "owner" || role === "manager";
+  const [deletingId, setDeletingId] = useState("");
 
   // ========================================
   // 1. LOAD LOGGED-IN USER AND RESTAURANT
@@ -437,6 +440,26 @@ export default function IngredientsPage() {
         ? "ปิดใช้งานวัตถุดิบแล้ว"
         : "เปิดใช้งานวัตถุดิบแล้ว"
     );
+  }
+
+  async function handleDelete(item: Ingredient) {
+    if (!canDelete || !organizationId || deletingId) return;
+
+    setMessage("");
+    setPageError("");
+    setDeletingId(item.id);
+    const result = await confirmAndDelete(supabase, organizationId, "ingredient", item);
+    setDeletingId("");
+    if (!result) return;
+
+    if (result.error) {
+      setPageError(result.error);
+    } else {
+      setIngredients((previous) => previous.filter((ingredient) => ingredient.id !== item.id));
+      if (editingId === item.id) resetForm();
+      setMessage(`ลบวัตถุดิบ "${item.name}" แล้ว`);
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" }); // the message is at the top of a long list
   }
 
   // ========================================
@@ -946,6 +969,18 @@ export default function IngredientsPage() {
                                     ? "ปิดใช้งาน"
                                     : "เปิดใช้งาน"}
                                 </button>
+
+                                {canDelete && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(item)}
+                                    disabled={deletingId !== ""}
+                                    aria-label={`ลบ ${item.name}`}
+                                    className="rounded-md bg-red-700 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-red-800 disabled:opacity-50"
+                                  >
+                                    ลบ
+                                  </button>
+                                )}
                               </>
                             )}
                           </div>

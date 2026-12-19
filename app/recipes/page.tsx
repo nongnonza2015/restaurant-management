@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { RECIPE_UNIT_LABELS, type RecipeUnit } from "@/lib/recipe-units";
+import { confirmAndDelete } from "@/lib/delete-item";
 import { createClient } from "@/lib/supabase/client";
 
 type Recipe = {
@@ -27,6 +28,9 @@ export default function RecipesPage() {
   const [search, setSearch] = useState("");
   const [organizationId, setOrganizationId] = useState("");
   const [canEdit, setCanEdit] = useState(false);
+  const [deletingId, setDeletingId] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const [message, setMessage] = useState("");
 
   const loadRecipes = useCallback(async (orgId: string) => {
     setLoading(true);
@@ -142,6 +146,25 @@ export default function RecipesPage() {
     };
   }, [supabase, loadRecipes]);
 
+  async function handleDelete(recipe: Recipe) {
+    if (!canEdit || !organizationId || deletingId) return;
+
+    setDeleteError("");
+    setMessage("");
+    setDeletingId(recipe.id);
+    const result = await confirmAndDelete(supabase, organizationId, "recipe", recipe);
+    setDeletingId("");
+    if (!result) return;
+
+    if (result.error) {
+      setDeleteError(result.error);
+    } else {
+      setRecipes((previous) => previous.filter((item) => item.id !== recipe.id));
+      setMessage(`ลบสูตร "${recipe.name}" แล้ว`);
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" }); // the message is at the top of a long list
+  }
+
   const filteredRecipes = recipes.filter((recipe) => {
     const keyword = search.trim().toLowerCase();
 
@@ -190,6 +213,18 @@ export default function RecipesPage() {
                 ลองอีกครั้ง
               </button>
             )}
+          </div>
+        )}
+
+        {deleteError && (
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            {deleteError} (ปิดใช้งานได้ที่ &quot;แก้ไขสูตร&quot;)
+          </div>
+        )}
+
+        {message && (
+          <div role="status" className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-800">
+            {message}
           </div>
         )}
 
@@ -287,13 +322,24 @@ export default function RecipesPage() {
                           {recipe.name}
                         </Link>
                         {canEdit && (
-                          <Link
-                            href={`/recipes/${recipe.id}/edit`}
-                            aria-label={`แก้ไขสูตร ${recipe.name}`}
-                            className="mt-1 block w-fit text-xs font-medium text-emerald-800 underline hover:text-emerald-950"
-                          >
-                            แก้ไขสูตร
-                          </Link>
+                          <div className="mt-1 flex items-center gap-4 text-xs font-medium">
+                            <Link
+                              href={`/recipes/${recipe.id}/edit`}
+                              aria-label={`แก้ไขสูตร ${recipe.name}`}
+                              className="py-1 text-emerald-800 underline hover:text-emerald-950"
+                            >
+                              แก้ไขสูตร
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(recipe)}
+                              disabled={deletingId !== ""}
+                              aria-label={`ลบสูตร ${recipe.name}`}
+                              className="py-1 text-red-700 underline hover:text-red-900 disabled:opacity-50"
+                            >
+                              ลบสูตร
+                            </button>
+                          </div>
                         )}
                         {recipe.description && (
                           <p className="mt-1 max-w-xs truncate text-xs text-slate-500">

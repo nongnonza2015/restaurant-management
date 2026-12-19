@@ -35,7 +35,8 @@ expected_functions(name, migration) AS (
         ('reconcile_payout', '202612090013_payout_reconciliation.sql'),
         ('delete_payout_batch', '202612090013_payout_reconciliation.sql'),
         ('set_accounting_lock', '202612090014_audit_log_and_period_close.sql'),
-        ('get_sales_quantities', '202612090015_sales_quantities_for_prep.sql')
+        ('get_sales_quantities', '202612090015_sales_quantities_for_prep.sql'),
+        ('delete_unused_item', '202612190001_delete_unused_items.sql')
 ),
 results AS (
 
@@ -159,11 +160,12 @@ results AS (
     SELECT 52, 'trigger ป้องกันข้อมูลที่ยังไม่ได้ติดตั้ง',
            CASE WHEN count(*) = 0 THEN 'OK' ELSE 'FAIL' END,
            COALESCE(string_agg(w.name, ', ' ORDER BY w.name), '-'),
-           'รัน migration 0011, 0013, 0014 ตามลำดับ (menu_price_promotions_audit: รัน 202612110003)'
+           'รัน migration 0011, 0013, 0014 ตามลำดับ (menu_price_promotions_audit: รัน 202612110003, ..._delete_audit: รัน 202612190001)'
     FROM (VALUES
         ('ingredients_keep_base_unit'), ('daily_sales_summaries_payout_lock'),
         ('daily_sales_summaries_period_lock'), ('expenses_period_lock'), ('daily_sales_summaries_audit'),
-        ('menu_price_promotions_audit')
+        ('menu_price_promotions_audit'),
+        ('ingredients_delete_audit'), ('suppliers_delete_audit'), ('menu_recipes_delete_audit')
     ) AS w(name)
     WHERE NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgname = w.name AND NOT t.tgisinternal)
 

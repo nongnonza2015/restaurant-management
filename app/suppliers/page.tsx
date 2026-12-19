@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { confirmAndDelete } from "@/lib/delete-item";
 import { createClient } from "@/lib/supabase/client";
 
 // ==========================================
@@ -68,6 +69,8 @@ export default function SuppliersPage() {
     role === "owner" ||
     role === "manager" ||
     role === "purchasing";
+  const canDelete = role === "owner" || role === "manager";
+  const [deletingId, setDeletingId] = useState("");
 
   // ========================================
   // LOAD SUPPLIERS
@@ -347,6 +350,26 @@ export default function SuppliersPage() {
         ? "เปิดใช้งานผู้จำหน่ายแล้ว"
         : "ปิดใช้งานผู้จำหน่ายแล้ว"
     );
+  }
+
+  async function handleDelete(item: Supplier) {
+    if (!canDelete || !organizationId || deletingId) return;
+
+    setError("");
+    setMessage("");
+    setDeletingId(item.id);
+    const result = await confirmAndDelete(supabase, organizationId, "supplier", item);
+    setDeletingId("");
+    if (!result) return;
+
+    if (result.error) {
+      setError(result.error);
+    } else {
+      setSuppliers((previous) => previous.filter((supplier) => supplier.id !== item.id));
+      if (editingId === item.id) resetForm();
+      setMessage(`ลบผู้จำหน่าย "${item.name}" แล้ว`);
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" }); // the message is at the top of a long list
   }
 
   // ========================================
@@ -736,6 +759,18 @@ export default function SuppliersPage() {
                             >
                               {item.is_active ? "ปิดใช้งาน" : "เปิดใช้งาน"}
                             </button>
+
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(item)}
+                                disabled={deletingId !== ""}
+                                aria-label={`ลบ ${item.name}`}
+                                className="rounded-md bg-red-700 px-3 py-2 text-xs font-medium text-white hover:bg-red-800 disabled:opacity-50"
+                              >
+                                ลบ
+                              </button>
+                            )}
                           </div>
                         )}
                       </td>

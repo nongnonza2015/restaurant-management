@@ -46,7 +46,7 @@ await db.exec(`
     PRIMARY KEY (organization_id, id));
   CREATE TABLE public.inventory_lots (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(), organization_id uuid NOT NULL, ingredient_id uuid NOT NULL);
-  CREATE TABLE public.stock_receipts (organization_id uuid, id uuid, received_at timestamptz);
+  CREATE TABLE public.stock_receipts (organization_id uuid, id uuid, received_at timestamptz, supplier_id uuid);
   CREATE TABLE public.stock_receipt_items (organization_id uuid, receipt_id uuid, total_cost numeric);
 `);
 
@@ -501,6 +501,121 @@ e = await fails(() => addQuote("5"));
 check("anon cannot record prices", e?.code === "42501", e?.message);
 await db.exec("RESET ROLE; RESET app.organization_id; SET app.role = 'owner'");
 
+console.log("== delete unused ingredients, suppliers and recipes (202612190001)");
+await db.exec("CREATE TABLE public.suppliers (organization_id uuid NOT NULL, id uuid NOT NULL, name text, PRIMARY KEY (organization_id, id))");
+await db.exec(read("202612190001_delete_unused_items.sql"));
+check("202612190001 installs before every referencing table exists", true);
+// Stand-ins for the tables that refer to these items, with the same foreign keys as the real ones.
+const refTables = ["menu_recipe_items", "stock_movements", "purchase_order_items", "purchase_orders", "menu_recipe_components", "ingredient_unit_conversions", "ingredient_nutrition", "mystery"];
+await db.exec(`
+  CREATE TABLE public.menu_recipe_items (organization_id uuid, recipe_id uuid, ingredient_id uuid,
+    FOREIGN KEY (organization_id, recipe_id) REFERENCES public.menu_recipes ON DELETE CASCADE,
+    FOREIGN KEY (organization_id, ingredient_id) REFERENCES public.ingredients ON DELETE RESTRICT);
+  CREATE TABLE public.menu_recipe_components (organization_id uuid, recipe_id uuid, child_recipe_id uuid,
+    FOREIGN KEY (organization_id, recipe_id) REFERENCES public.menu_recipes ON DELETE CASCADE,
+    FOREIGN KEY (organization_id, child_recipe_id) REFERENCES public.menu_recipes ON DELETE RESTRICT);
+  CREATE TABLE public.stock_movements (organization_id uuid, ingredient_id uuid);
+  CREATE TABLE public.purchase_order_items (organization_id uuid, ingredient_id uuid);
+  CREATE TABLE public.purchase_orders (organization_id uuid, supplier_id uuid);
+  CREATE TABLE public.ingredient_unit_conversions (organization_id uuid, ingredient_id uuid, unit_code text,
+    FOREIGN KEY (organization_id, ingredient_id) REFERENCES public.ingredients);
+  CREATE TABLE public.ingredient_nutrition (organization_id uuid, ingredient_id uuid);
+  CREATE TABLE public.mystery (organization_id uuid, ingredient_id uuid,
+    FOREIGN KEY (organization_id, ingredient_id) REFERENCES public.ingredients ON DELETE RESTRICT);
+`);
+await db.exec(read("202612190001_delete_unused_items.sql"));
+const del = { // ids
+  unused: "d0000000-0000-0000-0000-000000000001", stocked: "d0000000-0000-0000-0000-000000000002",
+  inRecipe: "d0000000-0000-0000-0000-000000000003", odd: "d0000000-0000-0000-0000-000000000004",
+  foreign: "d0000000-0000-0000-0000-000000000005",
+  supplier: "d0000000-0000-0000-0000-000000000011", orderedFrom: "d0000000-0000-0000-0000-000000000012",
+  dish: "d0000000-0000-0000-0000-000000000021", sauce: "d0000000-0000-0000-0000-000000000022", sold: "d0000000-0000-0000-0000-000000000023",
+};
+await db.exec(`
+  INSERT INTO public.ingredients (organization_id, id, name) VALUES
+    ('${org}', '${del.unused}', 'unused'), ('${org}', '${del.stocked}', 'stocked'), ('${org}', '${del.inRecipe}', 'in recipe'),
+    ('${org}', '${del.odd}', 'odd'), ('${otherOrg}', '${del.foreign}', 'other shop');
+  INSERT INTO public.suppliers VALUES ('${org}', '${del.supplier}', 'typo'), ('${org}', '${del.orderedFrom}', 'Makro');
+  INSERT INTO public.menu_recipes (organization_id, id, name) VALUES
+    ('${org}', '${del.dish}', 'dish'), ('${org}', '${del.sauce}', 'sauce'), ('${org}', '${del.sold}', 'sold');
+  INSERT INTO public.ingredient_unit_conversions VALUES ('${org}', '${del.unused}', 'kg'), ('${org}', '${del.odd}', 'kg');
+  INSERT INTO public.ingredient_nutrition VALUES ('${org}', '${del.unused}');
+  INSERT INTO public.inventory_lots (organization_id, ingredient_id) VALUES ('${org}', '${del.stocked}');
+  INSERT INTO public.stock_movements VALUES ('${org}', '${del.stocked}');
+  INSERT INTO public.purchase_order_items VALUES ('${org}', '${del.stocked}');
+  INSERT INTO public.purchase_orders VALUES ('${org}', '${del.orderedFrom}');
+  INSERT INTO public.menu_recipe_items VALUES ('${org}', '${del.dish}', '${del.inRecipe}');
+  INSERT INTO public.menu_recipe_components VALUES ('${org}', '${del.dish}', '${del.sauce}');
+  INSERT INTO public.mystery VALUES ('${org}', '${del.odd}');
+  INSERT INTO public.menu_price_promotions (organization_id, recipe_id, channel, start_date, end_date, price)
+    VALUES ('${org}', '${del.dish}', 'grab', '2025-03-01', '2025-03-30', 50);
+  DELETE FROM public.audit_log;
+`);
+const soldDay = (await db.query(
+  `INSERT INTO public.daily_sales_summaries (organization_id, channel, sale_date, created_by)
+   VALUES ($1, 'walkin', '2025-03-01', $2) RETURNING id`, [org, user])).rows[0].id;
+await db.query(`INSERT INTO public.daily_sales_items (organization_id, summary_id, recipe_id, recipe_name, quantity, unit_price)
+                VALUES ($1, $2, $3, 'sold', 1, 10)`, [org, soldDay, del.sold]);
+const remove = async (kind, id, orgId = org) =>
+  (await db.query("SELECT public.delete_unused_item($1, $2, $3) AS r", [orgId, kind, id])).rows[0].r;
+const rowsOf = async (table, column, id) =>
+  Number((await db.query(`SELECT count(*) AS n FROM public.${table} WHERE ${column} = $1`, [id])).rows[0].n);
+
+await db.exec(`SET app.organization_id = '${org}'; SET app.role = 'purchasing'; SET ROLE authenticated`);
+e = await fails(() => remove("ingredient", del.unused));
+check("purchasing cannot delete", e?.code === "42501", e?.message);
+await db.exec("SET app.role = 'owner'");
+e = await fails(() => remove("ingredient", del.foreign, otherOrg));
+check("an owner cannot delete another shop's item", e?.code === "42501", e?.message);
+e = await fails(() => remove("ingredient", del.foreign));
+check("another shop's id under the own shop is not found", e?.code === "P0002", e?.message);
+e = await fails(() => remove("organizations", del.unused));
+check("only the three kinds can be deleted", e?.code === "22023", e?.message);
+await db.exec("SET app.role = 'manager'");
+let gone = await remove("ingredient", del.unused);
+const kept = await remove("ingredient", del.stocked);
+const inRecipe = await remove("ingredient", del.inRecipe);
+const odd = await remove("ingredient", del.odd);
+const supplierGone = await remove("supplier", del.supplier);
+const supplierKept = await remove("supplier", del.orderedFrom);
+const sauceKept = await remove("recipe", del.sauce);
+const soldKept = await remove("recipe", del.sold);
+const dishGone = await remove("recipe", del.dish);
+await db.exec("RESET ROLE; RESET app.organization_id; SET app.role = 'owner'");
+check("a manager deletes an unused ingredient with its unit conversions and nutrition",
+  gone.deleted && await rowsOf("ingredients", "id", del.unused) === 0
+    && await rowsOf("ingredient_unit_conversions", "ingredient_id", del.unused) === 0
+    && await rowsOf("ingredient_nutrition", "ingredient_id", del.unused) === 0, JSON.stringify(gone));
+check("an ingredient with history stays, and the answer says where it is used (each place once)",
+  !kept.deleted && JSON.stringify(kept.used_in) === '["stock","purchase_orders"]'
+    && await rowsOf("ingredients", "id", del.stocked) === 1, JSON.stringify(kept));
+check("an ingredient in a recipe stays", !inRecipe.deleted && JSON.stringify(inRecipe.used_in) === '["recipes"]', JSON.stringify(inRecipe));
+check("a reference the function does not know still blocks, and nothing is half deleted",
+  !odd.deleted && JSON.stringify(odd.used_in) === '["other"]'
+    && await rowsOf("ingredient_unit_conversions", "ingredient_id", del.odd) === 1, JSON.stringify(odd));
+check("an unused supplier is deleted, one with a purchase order stays",
+  supplierGone.deleted && !supplierKept.deleted && JSON.stringify(supplierKept.used_in) === '["purchase_orders"]');
+check("a subrecipe in use and a recipe with sales stay",
+  JSON.stringify(sauceKept.used_in) === '["recipes"]' && JSON.stringify(soldKept.used_in) === '["sales"]', JSON.stringify([sauceKept, soldKept]));
+check("an unused recipe is deleted with its items and promotional prices, its ingredients stay",
+  dishGone.deleted && await rowsOf("menu_recipe_items", "recipe_id", del.dish) === 0
+    && await rowsOf("menu_price_promotions", "recipe_id", del.dish) === 0 && await rowsOf("ingredients", "id", del.inRecipe) === 1);
+gone = (await db.query("SELECT table_name, old_data ->> 'name' AS name FROM public.audit_log WHERE action = 'DELETE' AND table_name IN ('ingredients', 'suppliers', 'menu_recipes') ORDER BY id")).rows;
+check("every deletion is in the audit log with the old values",
+  JSON.stringify(gone.map((row) => row.name)) === '["unused","typo","dish"]', JSON.stringify(gone));
+await db.exec(`SET ROLE anon`);
+e = await fails(() => remove("ingredient", del.inRecipe));
+check("anon cannot call it", e?.code === "42501", e?.message);
+await db.exec("RESET ROLE");
+// Leave the database as the sections below expect it.
+await db.exec(`
+  DROP TABLE ${refTables.map((name) => `public.${name}`).join(", ")};
+  DELETE FROM public.daily_sales_summaries WHERE id = '${soldDay}';
+  DELETE FROM public.inventory_lots WHERE ingredient_id = '${del.stocked}';
+  DELETE FROM public.ingredients WHERE id::text LIKE 'd0000000%';
+  DELETE FROM public.menu_recipes WHERE id::text LIKE 'd0000000%';
+`);
+
 console.log("== scripts/audit-security.sql");
 await db.exec(`
   CREATE TABLE public.organization_members (organization_id uuid, user_id uuid, role text);
@@ -512,6 +627,7 @@ await db.exec(`
 await db.exec(`
   ALTER TABLE public.menu_recipes ENABLE ROW LEVEL SECURITY;
   ALTER TABLE public.ingredients ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.suppliers ENABLE ROW LEVEL SECURITY;
   ALTER TABLE public.inventory_lots ENABLE ROW LEVEL SECURITY;
   ALTER TABLE public.stock_receipts ENABLE ROW LEVEL SECURITY;
   ALTER TABLE public.stock_receipt_items ENABLE ROW LEVEL SECURITY;
