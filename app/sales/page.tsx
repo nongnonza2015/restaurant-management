@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { Minus, Plus } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
+import { matchPastedLines, parseOrderText } from "@/lib/line-order-text";
 import { readActivePricePromotions } from "@/lib/menu-price-promotions";
 import { useBangkokToday } from "@/lib/use-today";
 import {
@@ -94,6 +95,10 @@ export default function SalesPage() {
   const [savedItems, setSavedItems] = useState<Record<string, SavedItem>>({});
   const [loadedDay, setLoadedDay] = useState("");
   const [saveVersion, setSaveVersion] = useState(0);
+  // Order messages pasted from LINE for the walk-in channel (lib/line-order-text.ts).
+  const [pasteText, setPasteText] = useState("");
+  const [pastedKeys, setPastedKeys] = useState<string[]>([]);
+  const [pasteReport, setPasteReport] = useState<{ added: boolean; lines: string[] } | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [setupReady, setSetupReady] = useState(false);
@@ -273,6 +278,49 @@ export default function SalesPage() {
     setQty(recipeId, String(Math.max(0, current + delta) || ""));
   }
 
+  // Adds the boxes in order messages pasted from the LINE chat (website orders, chat orders, set orders).
+  function addFromLineText() {
+    const text = pasteText.trim();
+    if (!text) return;
+    const parsed = parseOrderText(text);
+    const { matched, unknown } = matchPastedLines(parsed.lines, dayMenus);
+    if (!matched.length && !unknown.length) {
+      setPasteReport({ added: false, lines: ["ไม่พบรายการอาหารในข้อความ ให้วางข้อความสั่งซื้อที่ลูกค้าส่งมา (บรรทัดที่ขึ้นต้นด้วย • หรือ ขอสั่ง … กล่อง)"] });
+      return;
+    }
+    // The same text twice for the same day and channel is most likely a mistake, even after saving.
+    const key = `${organizationId}:${channel}:${saleDate}|${text.replace(/\s+/g, " ")}`;
+    if (pastedKeys.includes(key) && !window.confirm("ข้อความนี้เพิ่มไปแล้วสำหรับวันและช่องทางนี้ ต้องการเพิ่มซ้ำอีกครั้งหรือไม่?")) return;
+
+    const report: string[] = [];
+    const next = { ...lines };
+    for (const { menu, quantity, unitPrice } of matched) {
+      const line = next[menu.recipe_id] ?? { quantity: "", price: "" };
+      const keepPrice = line.price !== "";
+      if (keepPrice && unitPrice !== null && Number(line.price) !== unitPrice) {
+        report.push(`${menu.recipe_name}: ราคาในข้อความ ${unitPrice} บาท ไม่ตรงกับราคาที่ตั้งไว้ ${line.price} บาท ระบบยังใช้ราคาเดิม แก้ได้ในช่องราคา`);
+      }
+      next[menu.recipe_id] = {
+        ...line,
+        quantity: String((Number(line.quantity) || 0) + quantity),
+        price: keepPrice || unitPrice === null ? line.price : String(unitPrice),
+        promotionalPrice: keepPrice ? line.promotionalPrice : false,
+      };
+    }
+    setLines(next);
+    if (parsed.orders) setOrderCount(String((Number(orderCount) || 0) + parsed.orders));
+    setPastedKeys((keys) => [...keys, key]);
+    setPasteText("");
+    const added = matched.reduce((sum, line) => sum + line.quantity, 0);
+    report.unshift(`เพิ่มแล้ว ${parsed.orders} ออเดอร์ · ${added} รายการ จาก ${matched.length} เมนู ตรวจตัวเลขด้านล่างแล้วกดบันทึก`);
+    if (unknown.length) {
+      report.push(`ไม่พบในเมนูของระบบ: ${unknown.map(({ name, quantity }) => `${name} × ${quantity}`).join(", ")} ให้กรอกเองหรือเพิ่มสูตรที่หน้าชุดเมนูก่อน`);
+    }
+    if (parsed.samples) report.push(`มี ${parsed.samples} ข้อความจากเมนูและราคาตัวอย่าง ตรวจว่าเป็นการขายจริงก่อนบันทึก`);
+    if (parsed.deliveryFees) report.push(`ค่าส่งที่ลูกค้าจ่ายรวม ${parsed.deliveryFees} บาท ไม่นับรวมในยอดขายอาหาร`);
+    setPasteReport({ added: true, lines: report });
+  }
+
   async function handleSave(event: FormEvent) {
     event.preventDefault();
     if (!dayReady || saving || confirmedDay) return;
@@ -347,7 +395,7 @@ export default function SalesPage() {
               <section className="lablarr-panel flex flex-wrap items-end gap-4 rounded-2xl p-4 md:p-5">
                 <fieldset>
                   <legend className="mb-1.5 text-sm font-medium text-slate-700">วันที่ขาย</legend>
-                  <ThaiDateInput label="วันที่ขาย" value={saleDate} onChange={setSaleDate} required yearsForward={0} showToday disabled={saving} />
+                  <ThaiDateInput label="วันที่ขาย" value={saleDate} onChange={(value) => { setSaleDate(value); setPasteReport(null); }} required yearsForward={0} showToday disabled={saving} />
                 </fieldset>
                 <div role="group" aria-label="เลือกช่องทางขาย" className="grid w-full grid-cols-2 gap-1 rounded-xl bg-[#eef3e9] p-1 sm:flex sm:w-auto">
                   {SALES_CHANNELS.map((ch) => (
@@ -355,7 +403,7 @@ export default function SalesPage() {
                       key={ch}
                       type="button"
                       disabled={saving}
-                      onClick={() => setChannel(ch)}
+                      onClick={() => { setChannel(ch); setPasteReport(null); }}
                       aria-pressed={ch === channel}
                       className={`min-h-11 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors sm:flex-1 ${ch === channel
                         ? "bg-emerald-800 text-white shadow-sm"
@@ -388,6 +436,32 @@ export default function SalesPage() {
                   ยังไม่ได้ตั้ง GP ของ {CHANNEL_LABELS[channel]} — <Link href="/sales-channels" className="font-semibold underline">ตั้งค่าที่นี่</Link>{" "}
                   (กรอก 0 ถ้าแอปนี้ไม่หัก GP หรือกรอก &quot;ยอดที่แอปโอนให้จริง&quot; ด้านล่าง)
                 </p>
+              )}
+
+              {isWalkIn && (
+                <details className="lablarr-panel rounded-2xl p-4 md:p-5" open={Boolean(pasteReport) || undefined}>
+                  <summary className="cursor-pointer text-lg font-semibold text-slate-900">วางข้อความสั่งซื้อจาก LINE</summary>
+                  <div className="mt-3 space-y-3">
+                    <p className="text-sm text-slate-600">
+                      คัดลอกข้อความที่ลูกค้าส่งมาใน LINE (จากหน้าเว็บ ขอสั่งในแชท หรือเซตที่สั่งในแชท) วางได้หลายออเดอร์พร้อมกัน
+                      ระบบจะบวกจำนวนให้แต่ละเมนูและนับจำนวนออเดอร์ ไม่บันทึกจนกว่าจะกดบันทึก
+                    </p>
+                    <label className="block text-sm font-medium text-slate-700">
+                      ข้อความสั่งซื้อ
+                      <textarea className={`${input} mt-1 min-h-32`} value={pasteText} onChange={(e) => setPasteText(e.target.value)}
+                        placeholder={"สวัสดี สนใจสั่งอาหารจากร้านลับแล\n• ข้าวกะเพราไก่สับ ไข่ดาว × 2 กล่อง รวม 170 บาท\n…"} />
+                    </label>
+                    <button type="button" onClick={addFromLineText} disabled={!pasteText.trim()}
+                      className="min-h-11 rounded-lg bg-emerald-800 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-50">
+                      เพิ่มจำนวนจากข้อความ
+                    </button>
+                    {pasteReport && (
+                      <ul role="status" className={`space-y-1 rounded-lg p-3 text-sm ${pasteReport.added ? "bg-emerald-50 text-emerald-900" : "bg-amber-50 text-amber-800"}`}>
+                        {pasteReport.lines.map((line) => <li key={line}>{line}</li>)}
+                      </ul>
+                    )}
+                  </div>
+                </details>
               )}
 
               <section className="lablarr-panel space-y-3 rounded-2xl p-4 md:p-5">
