@@ -1,6 +1,7 @@
-import { menu, menuConfirmed } from "@/app/shop/catalog";
+import { menu, menuConfirmed, zones } from "@/app/shop/catalog";
 import { isValidSignature, readSiteUrl, replyFor } from "@/lib/line-oa";
 import { lineShop } from "@/lib/line-shop-info";
+import { DELIVERY_FEE } from "@/lib/shop-cart";
 
 // LINE calls this address without a login, so the signature is the only proof
 // of who is calling. It never touches Supabase and never logs customer data.
@@ -22,7 +23,7 @@ export async function POST(request: Request) {
     return new Response("Invalid body", { status: 400 });
   }
 
-  const context = { shop: lineShop, menu, menuConfirmed, siteUrl };
+  const context = { shop: lineShop, menu, menuConfirmed, zones, deliveryFee: DELIVERY_FEE, siteUrl };
   const replies = (Array.isArray(events) ? events : []).flatMap((event) => replyFor(event, context) ?? []);
 
   await Promise.all(replies.map(async (reply) => {

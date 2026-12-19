@@ -2,20 +2,20 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { menu as shopMenu } from "../app/shop/catalog.ts";
+import { menu as shopMenu, menuConfirmed, zones } from "../app/shop/catalog.ts";
 import { publish } from "../scripts/line-rich-menu.mjs";
 import {
-  distanceKm, formatOrderRequest, isValidSignature, type LineContext, readSiteUrl, replyFor, richMenu, RICH_MENU_SIZE, richMenuTiles, tabs,
+  formatOrderRequest, isValidSignature, type LineContext, readSiteUrl, replyFor, richMenu, RICH_MENU_SIZE, richMenuTiles, tabs,
 } from "./line-oa.ts";
 import { lineShop } from "./line-shop-info.ts";
-import { formatOrder, summarize } from "./shop-cart.ts";
+import { DELIVERY_FEE, formatOrder, summarize } from "./shop-cart.ts";
 
 const siteUrl = "https://shop.example";
 const menu = [
   { id: "chicken", name: "ข้าวไก่ย่าง", price: 89, category: "ไก่", description: "ข้าวกล้อง" },
   { id: "pork", name: "ข้าวหมูย่าง", price: 1095, category: "หมู", description: "ผักสด" },
 ];
-const sample: LineContext = { shop: lineShop, menu, menuConfirmed: false, siteUrl };
+const sample: LineContext = { shop: lineShop, menu, menuConfirmed: false, zones: ["เกษตร", "พหลโยธิน"], deliveryFee: 40, siteUrl };
 const open: LineContext = { ...sample, menuConfirmed: true };
 
 const event = (extra: object) => ({ mode: "active", replyToken: "t", source: { type: "user", userId: "U" }, ...extra });
@@ -103,7 +103,7 @@ test("a long menu stays inside the limits for cards and quick replies", () => {
 test("order: pick a dish, pick a number, get the total and a request to wait", () => {
   assert.match(dump(tap("order=pork")), /ขอสั่ง ข้าวหมูย่าง 10 กล่อง/);
   const reply = dump(say(formatOrderRequest(menu[1], 2)));
-  assert.match(reply, /2 กล่อง รวม 2,190 บาท \(ยังไม่รวมค่าส่ง\)/);
+  assert.match(reply, /2 กล่อง รวม 2,190 บาท\\nค่าส่ง 40 บาทต่อออเดอร์/);
   assert.match(reply, /รอร้านยืนยัน/);
   assert.match(dump(tap("order=old")), /ไม่มีขายแล้ว/);
   for (const bad of ["ขอสั่ง ข้าวหมูย่าง 0 กล่อง", "ขอสั่ง ข้าวหมูย่าง 100 กล่อง", "ขอสั่ง อย่างอื่น 1 กล่อง"]) assert.equal(say(bad), null);
@@ -119,7 +119,17 @@ test("the sample menu is labelled and never takes an order", () => {
 });
 
 test("the order text made by the website is recognised", () => {
-  assert.match(dump(say(formatOrder(summarize(menu, { chicken: 2 }), "ตลาด", ""))), /ได้รับรายการจากเว็บไซต์/);
+  const order = formatOrder(summarize(menu, { chicken: 2 }), "ตลาด", "");
+  assert.match(dump(say(order)), /ได้รับรายการจากเว็บไซต์/);
+  assert.match(dump(say(`[สอบถามจากเมนูและราคาตัวอย่าง]\n${order}`, sample)), /เป็นตัวอย่าง รอร้านแจ้ง/);
+});
+
+test("delivery answers use the website's areas and fee, and the shop confirms the place", () => {
+  const live: LineContext = { shop: lineShop, menu: shopMenu, menuConfirmed, zones, deliveryFee: DELIVERY_FEE, siteUrl };
+  assert.ok(zones.length && zones.every((zone) => dump(tap("info=area", live)).includes(zone)));
+  assert.ok(dump(tap("info=fee", live)).includes(`ค่าส่ง ${DELIVERY_FEE} บาทต่อออเดอร์`));
+  const place = event({ type: "message", message: { type: "location", latitude: 13.8, longitude: 100.5 } });
+  assert.match(dump(replyFor(place, live)), /ได้รับตำแหน่งแล้ว รอร้านยืนยัน/);
 });
 
 test("stays quiet during ordinary chat, in groups and for other events", () => {
@@ -134,16 +144,6 @@ test("stays quiet during ordinary chat, in groups and for other events", () => {
   }
   assert.equal(tap("tab=order"), null);
   assert.match(dump(replyFor(event({ type: "follow" }), open)), /ยินดีต้อนรับสู่ร้านลับแล/);
-});
-
-test("location: only promises delivery inside a radius the shop has set", () => {
-  const at = (latitude: number, context: LineContext) =>
-    dump(replyFor(event({ type: "message", message: { type: "location", latitude, longitude: 100 } }), context));
-  const near: LineContext = { ...open, shop: { ...lineShop, location: { latitude: 14, longitude: 100 }, radiusKm: 5 } };
-  assert.doesNotMatch(at(14, open), /อยู่ในพื้นที่ส่ง/);
-  assert.match(at(14.02, near), /อยู่ในพื้นที่ส่ง ห่างจากร้านประมาณ 2\.2 กม\./);
-  assert.match(at(14.1, near), /11\.1 กม\..*เกินระยะส่งปกติ 5 กม\./);
-  assert.ok(Math.abs(distanceKm({ latitude: 0, longitude: 0 }, { latitude: 0, longitude: 1 }) - 111.19) < 0.01);
 });
 
 // A stand-in for LINE that remembers menus, aliases and the default.

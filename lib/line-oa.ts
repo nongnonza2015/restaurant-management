@@ -12,17 +12,12 @@ export type LineDish = {
   description: string;
 };
 
-type Point = { latitude: number; longitude: number };
-
 export type LineShop = {
   name: string;
   phone: string | null;
   mapUrl: string | null;
   hours: string | null;
-  deliveryFee: string | null;
   promotion: string | null;
-  location: Point | null;
-  radiusKm: number | null;
   apps: { name: string; url: string | null }[];
 };
 
@@ -31,6 +26,9 @@ export type LineContext = {
   menu: readonly LineDish[];
   /** false = sample menu: show it as a sample and never accept an order. */
   menuConfirmed: boolean;
+  /** Areas the shop delivers to, and the fee in baht for one order. */
+  zones: readonly string[];
+  deliveryFee: number;
   /** Public address of the website, without a trailing slash. */
   siteUrl: string;
 };
@@ -168,6 +166,8 @@ const text = (value: string, ...actions: LineAction[]): LineMessage => ({
 
 const notSet = (what: string) => text(`ร้านยังไม่ได้ลงข้อมูล${what}ไว้ พิมพ์ถามในแชทนี้ได้เลย ร้านจะตอบให้`, seeMenu);
 const closed = () => text("ร้านยังไม่เปิดรับคำสั่งซื้อทางนี้ พิมพ์ถามในแชทได้เลย", askShop);
+const waitForShop = "รอร้านยืนยันเมนู พื้นที่ และเวลาส่งก่อนชำระเงิน";
+const areas = ({ zones }: LineContext) => zones.join(", ");
 const baht = (value: number) => `${value.toLocaleString("th-TH")} บาท`;
 
 export function formatOrderRequest(dish: LineDish, quantity: number) {
@@ -238,11 +238,11 @@ function quantityReply(id: string, { menu, menuConfirmed }: LineContext): LineMe
 }
 
 // The chat is the order record, so a person at the shop always confirms it.
-function orderReply(dish: LineDish, quantity: number, { menuConfirmed }: LineContext): LineMessage {
+function orderReply(dish: LineDish, quantity: number, { menuConfirmed, deliveryFee }: LineContext): LineMessage {
   if (!menuConfirmed) return closed();
   return text(
-    `ได้รับรายการ ${dish.name} ${quantity} กล่อง รวม ${baht(dish.price * quantity)} (ยังไม่รวมค่าส่ง)\n\n` +
-      "ส่งตำแหน่งจัดส่งมาได้เลย แล้วรอร้านยืนยันเมนู ค่าส่ง และเวลาส่งก่อนชำระเงิน",
+    `ได้รับรายการ ${dish.name} ${quantity} กล่อง รวม ${baht(dish.price * quantity)}\nค่าส่ง ${baht(deliveryFee)}ต่อออเดอร์\n\n` +
+      `ส่งตำแหน่งจัดส่งมาได้เลย แล้ว${waitForShop}`,
     sendLocation, postback("สั่งเมนูอื่นเพิ่ม", "menu=all"), askShop,
   );
 }
@@ -258,9 +258,9 @@ function infoReply(topic: string, context: LineContext): LineMessage | null {
   const { shop, siteUrl } = context;
   switch (topic) {
     case "area":
-      return text("แตะปุ่มด้านล่างเพื่อส่งตำแหน่งที่จะให้ไปส่ง ร้านส่งเฉพาะพื้นที่ใกล้ร้าน", sendLocation, askShop);
+      return text(`ร้านส่งแถว ${areas(context)}\nแตะปุ่มด้านล่างเพื่อส่งตำแหน่งให้ร้านยืนยัน`, sendLocation, askShop);
     case "fee":
-      return shop.deliveryFee ? text(shop.deliveryFee, sendLocation, seeMenu) : notSet("ค่าส่ง");
+      return text(`ค่าส่ง ${baht(context.deliveryFee)}ต่อออเดอร์ แถว ${areas(context)}`, sendLocation, seeMenu);
     case "promo":
       return shop.promotion
         ? text(shop.promotion, seeMenu, askShop)
@@ -277,33 +277,12 @@ function infoReply(topic: string, context: LineContext): LineMessage | null {
       return shop.hours ? text(shop.hours, seeMenu) : notSet("เวลาเปิด");
     case "how":
       return text(
-        "วิธีสั่ง\n1. เลือกเมนูและจำนวนกล่อง\n2. ส่งตำแหน่งจัดส่ง\n3. รอร้านยืนยันค่าส่งและเวลา แล้วค่อยชำระเงิน",
+        "วิธีสั่ง\n1. เลือกเมนูและจำนวนกล่อง\n2. ส่งตำแหน่งจัดส่ง\n3. รอร้านยืนยันเมนู พื้นที่ และเวลาส่ง แล้วค่อยชำระเงิน",
         seeMenu, uri("สั่งบนเว็บไซต์", `${siteUrl}/shop#menu`),
       );
     default:
       return null;
   }
-}
-
-export function distanceKm(a: Point, b: Point) {
-  const rad = (degrees: number) => (degrees * Math.PI) / 180;
-  const h =
-    Math.sin(rad(b.latitude - a.latitude) / 2) ** 2 +
-    Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) * Math.sin(rad(b.longitude - a.longitude) / 2) ** 2;
-  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
-function locationReply(point: Point, { shop }: LineContext): LineMessage {
-  const wait = "รอร้านยืนยันค่าส่งและเวลาส่งในแชทนี้";
-  if (!shop.location || !shop.radiusKm) return text(`ได้รับตำแหน่งแล้ว ${wait}`, seeMenu, askShop);
-  const distance = distanceKm(shop.location, point);
-  const shown = `${distance.toFixed(1)} กม. (วัดเป็นเส้นตรง)`;
-  return distance <= shop.radiusKm
-    ? text(`อยู่ในพื้นที่ส่ง ห่างจากร้านประมาณ ${shown}\n${wait}`, seeMenu, askShop)
-    : text(
-        `ตำแหน่งนี้ห่างจากร้านประมาณ ${shown} เกินระยะส่งปกติ ${shop.radiusKm} กม.\nลองสั่งผ่านแอปส่งอาหาร หรือพิมพ์ถามร้านก่อนได้`,
-        postback("แอปส่งอาหาร", "info=apps"), askShop,
-      );
 }
 
 // Whole-message matches only, so the bot stays quiet while a customer is
@@ -324,9 +303,10 @@ function textReply(raw: string, context: LineContext): LineMessage[] {
   const value = raw.trim();
   const shortcut = keywords.get(value.toLowerCase());
   if (shortcut) return dataReply(shortcut, context);
-  if (value.startsWith(WEBSITE_ORDER)) {
+  if (value.includes(WEBSITE_ORDER)) {
+    if (!context.menuConfirmed) return [text("ได้รับรายการแล้ว เมนูและราคานี้เป็นตัวอย่าง รอร้านแจ้งเมนูและราคาจริงในแชทนี้", askShop)];
     return [text(
-      "ได้รับรายการจากเว็บไซต์แล้ว รอร้านยืนยันเมนู ค่าส่ง และเวลาส่งก่อนชำระเงิน\nส่งตำแหน่งไว้ก่อนได้เลย",
+      `ได้รับรายการจากเว็บไซต์แล้ว ${waitForShop}\nส่งตำแหน่งไว้ก่อนได้เลย`,
       sendLocation, askShop,
     )];
   }
@@ -362,11 +342,9 @@ export function replyFor(event: unknown, context: LineContext): { replyToken: st
   } else if (event.type === "postback" && isObject(event.postback) && typeof event.postback.data === "string") {
     messages = dataReply(event.postback.data, context);
   } else if (event.type === "message" && isObject(event.message)) {
-    const { type, text: body, latitude, longitude } = event.message;
+    const { type, text: body } = event.message;
     if (type === "text" && typeof body === "string") messages = textReply(body, context);
-    if (type === "location" && typeof latitude === "number" && typeof longitude === "number") {
-      messages = [locationReply({ latitude, longitude }, context)];
-    }
+    if (type === "location") messages = [text("ได้รับตำแหน่งแล้ว รอร้านยืนยันพื้นที่และเวลาส่งในแชทนี้", seeMenu, askShop)];
   }
   return messages.length ? { replyToken: event.replyToken, messages } : null;
 }
