@@ -8,6 +8,8 @@
     "typecheck": "tsc --noEmit",
     "test:sql": "node scripts/test-migrations.mjs",
     "test:unit": "node --test \"lib/**/*.test.mts\"",
+    "line:images": "node scripts/line-menu-images.mjs",
+    "line:menu": "node --env-file-if-exists=.env.local scripts/line-rich-menu.mjs",
     "test": "npm run test:unit && npm run test:sql"
   },
   "dependencies": {
