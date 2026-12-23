@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isMissingFeature } from "@/lib/finance";
 import { addDays } from "@/lib/format";
-import { buildPrepDemand, type PrepBasis, type PrepMenu, type SalesQuantity } from "@/lib/prep-demand";
+import { arrivals, type Arriving, buildPrepDemand, menusOnSale, type OrderedLine, type PrepBasis, type PrepMenu, type SalesQuantity } from "@/lib/prep-demand";
 import { readAll } from "@/lib/read-all";
 
 /** Eight weeks of history: enough same-weekday samples without being dominated by old habits. */
@@ -11,13 +11,15 @@ export const MAX_PREP_MENUS = 20;
 export const PREP_MIGRATION_HINT =
   "ยังดูแผนเตรียมของจากหน้านี้ไม่ได้ ให้เจ้าของร้านรันไฟล์ 202612090015_sales_quantities_for_prep.sql ใน Supabase (SQL Editor) ก่อน";
 
-export type PrepIngredient = { id: string; name: string; unit: string; qty: number; have: number };
+export type PrepIngredient = { id: string; name: string; unit: string; qty: number; have: number } & Arriving;
 export type PrepPlan = {
   tomorrow: string;
   basis: PrepBasis;
   /** How many sales days the averages are based on. */
   days: number;
   menus: PrepMenu[];
+  /** Sold in these weeks but no longer on sale, so not prepared. */
+  stopped: string[];
   ingredients: PrepIngredient[];
   /** True when some menus could not be broken down into ingredients (or were cut off at MAX_PREP_MENUS). */
   partial: boolean;
@@ -63,6 +65,31 @@ async function readQuantities(supabase: SupabaseClient, organizationId: string, 
   return { kind: "ok" as const, rows: [...sums.values()] };
 }
 
+/** What open purchase orders still bring, drafts included, so pressing "order" twice is noticed. */
+async function readOnOrder(supabase: SupabaseClient, organizationId: string, ingredientIds: Set<string>, plannedDay: string) {
+  const waiting: OrderedLine[] = [];
+  if (ingredientIds.size === 0) return arrivals(waiting, plannedDay);
+  const orders = await readAll<{ id: string; expected_delivery_date: string | null }>((a, b) => supabase.from("purchase_orders")
+    .select("id, expected_delivery_date", { count: "exact" })
+    .eq("organization_id", organizationId).in("status", ["draft", "submitted", "approved", "partially_received"])
+    .order("id").range(a, b));
+  const expected = new Map(orders.map((order) => [order.id, order.expected_delivery_date]));
+  for (let i = 0; i < orders.length; i += 100) {
+    const lines = await readAll<{ purchase_order_id: string; ingredient_id: string; ordered_qty_base: number; received_qty_base: number }>((a, b) =>
+      supabase.from("purchase_order_items").select("id, purchase_order_id, ingredient_id, ordered_qty_base, received_qty_base", { count: "exact" })
+        .eq("organization_id", organizationId).in("purchase_order_id", orders.slice(i, i + 100).map((order) => order.id))
+        .order("id").range(a, b));
+    for (const line of lines) {
+      if (!ingredientIds.has(line.ingredient_id)) continue;
+      waiting.push({
+        ingredientId: line.ingredient_id, quantity: num(line.ordered_qty_base) - num(line.received_qty_base),
+        expected: expected.get(line.purchase_order_id) ?? null,
+      });
+    }
+  }
+  return arrivals(waiting, plannedDay);
+}
+
 export async function readPrepPlan(
   supabase: SupabaseClient,
   organizationId: string,
@@ -75,16 +102,24 @@ export async function readPrepPlan(
       supabase, organizationId, addDays(today, -PREP_HISTORY_DAYS), today, role === "owner" || role === "manager");
     if (quantities.kind === "needs-migration") return { kind: "needs-migration" };
 
-    const demand = buildPrepDemand(quantities.rows, tomorrow);
+    const past = buildPrepDemand(quantities.rows, tomorrow);
+    // The kitchen cannot cook a menu that is switched off, so its ingredients are not needed either.
+    const recipeRows: { id: string; yield_servings: number; is_active: boolean }[] = [];
+    const soldIds = past.menus.map((m) => m.recipeId);
+    for (let i = 0; i < soldIds.length; i += 100) {
+      const { data, error } = await supabase.from("menu_recipes").select("id, yield_servings, is_active")
+        .eq("organization_id", organizationId).in("id", soldIds.slice(i, i + 100));
+      if (error) throw error;
+      recipeRows.push(...(data ?? []) as typeof recipeRows);
+    }
+    const demand = { ...past, ...menusOnSale(past.menus, new Set(recipeRows.filter((r) => r.is_active).map((r) => r.id))) };
     if (demand.menus.length === 0) {
       return { kind: "ok", plan: { tomorrow, ...demand, ingredients: [], partial: false } };
     }
 
     // Raw ingredients for the plan, using the same breakdown as production (sub-recipes included).
     const planned = demand.menus.slice(0, MAX_PREP_MENUS);
-    const { data: recipeRows } = await supabase.from("menu_recipes").select("id, yield_servings")
-      .eq("organization_id", organizationId).in("id", planned.map((m) => m.recipeId));
-    const yieldById = new Map(((recipeRows ?? []) as { id: string; yield_servings: number }[]).map((r) => [r.id, num(r.yield_servings)]));
+    const yieldById = new Map(recipeRows.map((r) => [r.id, num(r.yield_servings)]));
     const costs = await Promise.all(planned.map((m) =>
       supabase.rpc("calculate_recipe_cost", { p_recipe_id: m.recipeId, p_service_mode: "takeaway" })));
 
@@ -110,7 +145,8 @@ export async function readPrepPlan(
         .order("id").range(a, b));
       for (const lot of lots) stock.set(lot.ingredient_id, (stock.get(lot.ingredient_id) ?? 0) + num(lot.remaining_qty_base));
     }
-    const ingredients = [...need].map(([id, e]) => ({ id, ...e, have: stock.get(id) ?? 0 }))
+    const ordered = await readOnOrder(supabase, organizationId, new Set(need.keys()), tomorrow);
+    const ingredients = [...need].map(([id, e]) => ({ id, ...e, have: stock.get(id) ?? 0, ...(ordered.get(id) ?? { onOrder: 0, later: null }) }))
       .sort((a, b) => Number(b.qty > b.have) - Number(a.qty > a.have) || a.name.localeCompare(b.name, "th"));
 
     return { kind: "ok", plan: { tomorrow, ...demand, ingredients, partial } };

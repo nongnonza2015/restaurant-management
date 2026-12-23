@@ -22,7 +22,7 @@ async function PrepPlanContent() {
 
   const today = bangkokDate.format(new Date());
   const result = await readPrepPlan(supabase, membership.organization_id as string, today, membership.role as string);
-  return <PrepPlanPanel result={result} />;
+  return <PrepPlanPanel result={result} role={membership.role as string} />;
 }
 
 export default function PrepPlanPage() {

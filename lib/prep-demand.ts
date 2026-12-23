@@ -7,6 +7,41 @@ export type PrepBasis = "none" | "weekday" | "all";
 const num = (v: unknown) => Number(v) || 0;
 export const weekdayOf = (iso: string) => new Date(`${iso}T00:00:00Z`).getUTCDay();
 
+/** Splits the plan into menus still on sale and the names of those that were switched off or deleted. */
+export function menusOnSale(menus: PrepMenu[], activeIds: ReadonlySet<string>) {
+  return {
+    menus: menus.filter((menu) => activeIds.has(menu.recipeId)),
+    stopped: menus.filter((menu) => !activeIds.has(menu.recipeId)).map((menu) => menu.name),
+  };
+}
+
+/** `quantity`: not received yet, in stock units. `expected`: the promised delivery date, if the order has one. */
+export type OrderedLine = { ingredientId: string; quantity: number; expected: string | null };
+/** `onOrder` is in time for the planned day; `later` is not, and `on` is the first of its delivery dates. */
+export type Arriving = { onOrder: number; later: { quantity: number; on: string } | null };
+
+/** What open purchase orders still bring, per ingredient. An order without a delivery date is taken to be in time. */
+export function arrivals(lines: readonly OrderedLine[], plannedDay: string) {
+  const coming = new Map<string, Arriving>();
+  for (const { ingredientId, quantity, expected } of lines) {
+    if (!(quantity > 0)) continue;
+    const item = coming.get(ingredientId) ?? { onOrder: 0, later: null };
+    if (expected === null || expected <= plannedDay) item.onOrder += quantity;
+    else {
+      item.later = {
+        quantity: (item.later?.quantity ?? 0) + quantity,
+        on: item.later && item.later.on < expected ? item.later.on : expected,
+      };
+    }
+    coming.set(ingredientId, item);
+  }
+  return coming;
+}
+
+/** What is still missing after the stock and what was ordered and arrives in time. */
+export const stillToBuy = (item: { qty: number; have: number; onOrder: number }) =>
+  Math.max(0, Math.round((item.qty - item.have - item.onOrder) * 1000) / 1000);
+
 /**
  * Turn past sales into "how many plates of each menu to prepare tomorrow".
  * Uses the same weekday when there are at least two such days (Mondays sell like Mondays),

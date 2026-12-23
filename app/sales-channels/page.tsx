@@ -5,7 +5,9 @@ import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import {
+  APP_CHANNELS,
   CHANNEL_LABELS,
+  equalProfitPrices,
   FINANCE_MIGRATION_HINT,
   SALES_CHANNELS,
   isMissingFinanceTable,
@@ -96,6 +98,15 @@ export default function SalesChannelsPage() {
     const own = prices[`${channel}:${menu.recipe_id}`];
     if (own !== undefined && own !== "") return Number(own);
     return menu.selling_price === null ? null : Number(menu.selling_price);
+  }
+
+  /** Price per app at which this dish earns the same everywhere; only for apps that earn less now. */
+  function matchingPrices(menu: Menu) {
+    if (menu.cost_per_serving === null) return new Map<SalesChannel, number | null>();
+    const found = equalProfitPrices(Number(menu.cost_per_serving), APP_CHANNELS.map((channel) => ({
+      price: priceFor(channel, menu), gp: gp[channel] === "" ? null : Number(gp[channel]) / 100,
+    })));
+    return new Map<SalesChannel, number | null>(APP_CHANNELS.map((channel, index) => [channel, found[index]]));
   }
 
   async function handleSave(event: FormEvent) {
@@ -216,7 +227,8 @@ export default function SalesChannelsPage() {
                 <h2 className="text-lg font-semibold text-slate-900">ราคาเมนูในแต่ละแอป</h2>
                 <p className="text-sm text-slate-600">
                   เว้นว่าง = ใช้ราคาขายจากหน้าสูตร · ต้นทุนคิดแบบกลับบ้าน (รวมบรรจุภัณฑ์) ·
-                  &quot;ราคาแนะนำ&quot; คือราคาที่ทำให้ต้นทุนอาหารไม่เกิน {TARGET_FOOD_COST * 100}% ของเงินที่ได้จริง
+                  &quot;ราคาแนะนำ&quot; คือราคาที่ทำให้ต้นทุนอาหารไม่เกิน {TARGET_FOOD_COST * 100}% ของเงินที่ได้จริง ·
+                  &quot;กำไรเท่ากันทุกแอป&quot; คือราคาที่ทำให้จานนี้เหลือกำไรเท่ากับแอปที่กำไรดีที่สุดตอนนี้ (คิดจากราคาปกติ ไม่ใช่ราคาโปร)
                 </p>
               </div>
               {menus.length === 0 ? (
@@ -234,7 +246,9 @@ export default function SalesChannelsPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {menus.map((menu) => (
+                      {menus.map((menu) => {
+                        const equal = matchingPrices(menu);
+                        return (
                         <tr key={menu.recipe_id}>
                           <th scope="row" className="px-3 py-3 text-left font-medium text-slate-900">{menu.recipe_name}</th>
                           <td className="px-3 py-3 text-right tabular-nums">
@@ -243,7 +257,8 @@ export default function SalesChannelsPage() {
                           </td>
                           {SALES_CHANNELS.map((channel) => {
                             const price = priceFor(channel, menu);
-                            const gpRate = gp[channel] === "" ? null : Number(gp[channel]) / 100;
+                            // An empty box is "not set yet" for an app and "no fee" at the counter.
+                            const gpRate = gp[channel] !== "" ? Number(gp[channel]) / 100 : isAppChannel(channel) ? null : 0;
                             const net = price === null || gpRate === null ? null : price * (1 - gpRate);
                             const profit = net === null || menu.cost_per_serving === null ? null : net - menu.cost_per_serving;
                             const suggested = menu.cost_per_serving !== null && gpRate !== null && gpRate < 1
@@ -269,11 +284,15 @@ export default function SalesChannelsPage() {
                                   )}
                                 </p>
                                 {suggested !== null && <p className="text-xs text-slate-500">ราคาแนะนำ ≥ {baht.format(suggested)}</p>}
+                                {typeof equal.get(channel) === "number" && (
+                                  <p className="text-xs font-medium text-emerald-900">กำไรเท่ากันทุกแอปที่ {baht.format(equal.get(channel)!)}</p>
+                                )}
                               </td>
                             );
                           })}
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

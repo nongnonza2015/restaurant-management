@@ -1,16 +1,16 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Lightbulb, Scale, Target, Trash2 } from "lucide-react";
+import { Bike, Lightbulb, Scale, Target, Trash2 } from "lucide-react";
 import { Empty, Panel } from "@/components/panel";
 import { PrepPlanPanel } from "@/components/prep-plan-panel";
 import { readPrepPlan } from "@/lib/prep-plan";
 import { LoadingPanel } from "@/components/skeleton";
-import { addDays } from "@/lib/format";
+import { addDays, daysBetween } from "@/lib/format";
 import { createClient } from "@/lib/supabase/server";
 import { hasEnvVars } from "@/lib/utils";
 import { readAll } from "@/lib/read-all";
-import { FINANCE_MIGRATION_HINT, isMissingFinanceTable } from "@/lib/finance";
+import { breakEven, CHANNEL_LABELS, ENOUGH_OPEN_DAYS, FINANCE_MIGRATION_HINT, isMissingFinanceTable, profitByChannel, type SalesChannel } from "@/lib/finance";
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -74,6 +74,26 @@ function classify(menus: MenuRow[]) {
     return { name: m.recipe_name, qty, perPlate, share: qty / totalQty, quadrant };
   });
   return { items, popularityLine, marginLine };
+}
+
+// ---------- profit per app ----------
+
+async function readChannelProfit(supabase: Supabase, organizationId: string, from: string, to: string) {
+  const days = await readAll<{ id: string; channel: string; order_count: number; gross_amount: number; net_received: number; food_cost: number }>((start, end) =>
+    supabase.from("daily_sales_summaries").select("id, channel, order_count, gross_amount, net_received, food_cost", { count: "exact" })
+      .eq("organization_id", organizationId).gte("sale_date", from).lte("sale_date", to).order("id").range(start, end));
+  const plates = new Map<string, number>();
+  for (let i = 0; i < days.length; i += 100) {
+    const items = await readAll<{ summary_id: string; quantity: number }>((start, end) =>
+      supabase.from("daily_sales_items").select("summary_id, recipe_id, quantity", { count: "exact" })
+        .eq("organization_id", organizationId).in("summary_id", days.slice(i, i + 100).map((day) => day.id))
+        .order("summary_id").order("recipe_id").range(start, end));
+    for (const item of items) plates.set(item.summary_id, (plates.get(item.summary_id) ?? 0) + n(item.quantity));
+  }
+  return profitByChannel(days.map((day) => ({
+    channel: day.channel, order_count: n(day.order_count), gross_amount: n(day.gross_amount),
+    net_received: n(day.net_received), food_cost: n(day.food_cost), plates: plates.get(day.id) ?? 0,
+  })));
 }
 
 // ---------- waste and shrinkage ----------
@@ -143,23 +163,22 @@ async function InsightsContent({ searchParams }: { searchParams: SearchParams })
   const data = report.data as { totals: Totals; menus: MenuRow[] };
   const totals = data.totals;
 
-  const prep = await readPrepPlan(supabase, organizationId, today, membership.role as string);
-
-  let losses: Awaited<ReturnType<typeof readLosses>> | null = null;
-  try {
-    losses = await readLosses(supabase, organizationId, from, to);
-  } catch {
-    losses = null;
-  }
+  const [prep, losses, channels, firstSale] = await Promise.all([
+    readPrepPlan(supabase, organizationId, today, membership.role as string),
+    readLosses(supabase, organizationId, from, to).catch(() => null),
+    readChannelProfit(supabase, organizationId, from, to).catch(() => null),
+    supabase.from("daily_sales_summaries").select("sale_date").eq("organization_id", organizationId).order("sale_date").limit(1).maybeSingle(),
+  ]);
 
   const matrix = classify(data.menus ?? []);
 
-  // Break-even: fixed costs per day ÷ what one plate leaves after app fees and food cost.
+  // Break-even: bills per day of selling ÷ what one plate leaves after app fees and food cost.
   const plates = n(totals.items_sold);
-  const contribution = plates > 0 ? (n(totals.net_received) - n(totals.food_cost)) / plates : 0;
-  const fixedPerDay = n(totals.expenses) / days;
-  const breakEven = contribution > 0 ? Math.ceil(fixedPerDay / contribution) : null;
-  const platesPerDay = n(totals.sales_days) > 0 ? plates / n(totals.sales_days) : 0;
+  const openedOn = (firstSale.data as { sale_date: string } | null)?.sale_date ?? from;
+  const openDays = openedOn > from ? daysBetween(openedOn, today) : days;
+  const { perPlate: contribution, billsPerDay: fixedPerDay, platesPerDay, needed, enough } = breakEven({
+    expenses: n(totals.expenses), net: n(totals.net_received), foodCost: n(totals.food_cost), plates, salesDays: n(totals.sales_days), openDays,
+  });
 
   return (
     <div className="space-y-6">
@@ -218,25 +237,76 @@ async function InsightsContent({ searchParams }: { searchParams: SearchParams })
         )}
       </Panel>
 
+      {/* Profit per app */}
+      <Panel icon={Bike} title="แอปไหนเหลือกำไรมากกว่า"
+        description={`ยอดรับจริงหลังหักค่าแอปและส่วนลดร้าน ลบต้นทุนอาหาร จาก ${days} วันล่าสุด (ยังไม่หักค่าเช่า ค่าแรง)`}>
+        {!channels ? (
+          <Empty>โหลดกำไรแยกตามแอปไม่สำเร็จ กรุณาลองใหม่</Empty>
+        ) : channels.length === 0 ? (
+          <Empty>ยังไม่มียอดขายในช่วงนี้</Empty>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] text-sm tabular-nums">
+                <thead className="border-b border-[#dce5d5] text-slate-600">
+                  <tr>
+                    <th scope="col" className="py-2 pr-3 text-left font-medium">ช่องทาง</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">กำไรต่อจาน</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">กำไรต่อออเดอร์</th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">ขายได้</th>
+                    <th scope="col" className="py-2 pl-3 text-right font-medium">กำไรรวม</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#edf1e9]">
+                  {channels.map((row) => (
+                    <tr key={row.channel}>
+                      <th scope="row" className="py-2 pr-3 text-left font-semibold text-slate-900">{CHANNEL_LABELS[row.channel as SalesChannel] ?? row.channel}</th>
+                      <td className={`px-3 py-2 text-right font-semibold ${row.perPlate < 0 ? "text-red-700" : "text-emerald-900"}`}>
+                        {baht.format(row.perPlate)}
+                        {row.someDaysWithoutPlates && <span className="block text-xs font-normal text-slate-500">เฉพาะวันที่จดจำนวนจาน</span>}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        {row.perOrder === null ? "ไม่ได้จดออเดอร์" : baht.format(row.perOrder)}
+                        {row.perOrder !== null && row.someDaysWithoutOrders && <span className="block text-xs text-slate-500">เฉพาะวันที่จดออเดอร์</span>}
+                      </td>
+                      <td className="px-3 py-2 text-right">{qtyFormat.format(row.plates)} จาน</td>
+                      <td className={`py-2 pl-3 text-right ${row.profit < 0 ? "text-red-700" : ""}`}>{baht.format(row.profit)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-3 text-xs text-slate-600">
+              ดูกำไรทีละเมนูในแต่ละแอป และราคาที่ทำให้กำไรเท่ากัน ได้ที่{" "}
+              <Link href="/sales-channels" className="font-semibold text-emerald-800 underline underline-offset-2">ตั้งค่าช่องทางขาย</Link>
+            </p>
+          </>
+        )}
+      </Panel>
+
       {/* 2. Break-even */}
       <Panel icon={Scale} title="ต้องขายวันละกี่จานถึงคุ้มทุน"
-        description="ค่าใช้จ่ายของร้านต่อวัน ÷ กำไรเฉลี่ยต่อจาน (หลังหัก GP และต้นทุนอาหาร)">
+        description="ค่าใช้จ่ายของร้านต่อวันที่เปิดขาย ÷ กำไรเฉลี่ยต่อจาน (หลังหัก GP และต้นทุนอาหาร)">
         {plates === 0 ? (
           <Empty>ยังไม่มียอดขายในช่วงนี้ คำนวณกำไรต่อจานไม่ได้</Empty>
         ) : n(totals.expenses) === 0 ? (
           <Empty>ยังไม่ได้บันทึกค่าใช้จ่าย (ค่าเช่า ค่าแรง ค่าไฟ ฯลฯ) ในช่วงนี้ บันทึกได้ที่ <Link href="/expenses" className="font-semibold text-emerald-800 underline">รายจ่ายของร้าน</Link> แล้วจะเห็นจุดคุ้มทุน</Empty>
-        ) : breakEven === null ? (
+        ) : firstSale.error ? (
+          <Empty>โหลดวันที่เริ่มขายไม่สำเร็จ กรุณาลองใหม่</Empty>
+        ) : !enough ? (
+          <Empty>เพิ่งเปิดขายมา {openDays} วัน ข้อมูลยังไม่พอบอกจุดคุ้มทุน ดูได้เมื่อครบ {ENOUGH_OPEN_DAYS} วัน</Empty>
+        ) : needed === null ? (
           <Empty>กำไรต่อจานเฉลี่ยติดลบ ({baht.format(contribution)}) ขายเพิ่มเท่าไรก็ยังขาดทุน ควรปรับราคาหรือต้นทุนก่อน — ดูที่หน้า <Link href="/sales-channels" className="font-semibold text-emerald-800 underline">ตั้งค่า GP / ราคา</Link></Empty>
         ) : (
           <div className="space-y-4">
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="rounded-xl bg-[#174531] p-4 text-emerald-50">
                 <p className="text-sm">จุดคุ้มทุน</p>
-                <p className="mt-1 text-3xl font-bold tabular-nums">{number.format(breakEven)} <span className="text-base font-medium">จาน/วัน</span></p>
+                <p className="mt-1 text-3xl font-bold tabular-nums">{number.format(needed)} <span className="text-base font-medium">จาน/วัน</span></p>
               </div>
               <div className="rounded-xl border border-[#dce5d5] bg-white p-4">
                 <p className="text-sm text-slate-600">ขายได้จริงเฉลี่ย</p>
-                <p className={`mt-1 text-3xl font-bold tabular-nums ${platesPerDay >= breakEven ? "text-emerald-800" : "text-red-700"}`}>
+                <p className={`mt-1 text-3xl font-bold tabular-nums ${platesPerDay >= needed ? "text-emerald-800" : "text-red-700"}`}>
                   {number.format(platesPerDay)} <span className="text-base font-medium">จาน/วัน</span>
                 </p>
                 <p className="text-xs text-slate-500">เฉลี่ยจากวันที่มีขาย {number.format(n(totals.sales_days))} วัน</p>
@@ -244,22 +314,26 @@ async function InsightsContent({ searchParams }: { searchParams: SearchParams })
               <div className="rounded-xl border border-[#dce5d5] bg-white p-4">
                 <p className="text-sm text-slate-600">กำไรเฉลี่ยต่อจาน</p>
                 <p className="mt-1 text-3xl font-bold tabular-nums text-emerald-950">{baht.format(contribution)}</p>
-                <p className="text-xs text-slate-500">ค่าใช้จ่ายเฉลี่ย {baht.format(fixedPerDay)}/วัน</p>
+                <p className="text-xs text-slate-500">ค่าใช้จ่ายเฉลี่ย {baht.format(fixedPerDay)}/วันที่ขาย</p>
               </div>
             </div>
             <div>
               <div className="h-3 overflow-hidden rounded-full bg-[#e8ede4]" role="img"
-                aria-label={`ขายได้ ${number.format(platesPerDay)} จากจุดคุ้มทุน ${breakEven} จานต่อวัน`}>
-                <div className={`h-full rounded-full ${platesPerDay >= breakEven ? "bg-emerald-700" : "bg-amber-500"}`}
-                  style={{ width: `${Math.min(100, (platesPerDay / breakEven) * 100)}%` }} />
+                aria-label={`ขายได้ ${number.format(platesPerDay)} จากจุดคุ้มทุน ${needed} จานต่อวัน`}>
+                <div className={`h-full rounded-full ${platesPerDay >= needed ? "bg-emerald-700" : "bg-amber-500"}`}
+                  style={{ width: `${Math.min(100, (platesPerDay / needed) * 100)}%` }} />
               </div>
               <p className="mt-2 text-sm text-slate-700">
-                {platesPerDay >= breakEven
-                  ? `เกินจุดคุ้มทุนวันละ ${number.format(platesPerDay - breakEven)} จาน ทุกจานที่เกินคือกำไรประมาณ ${baht.format(contribution)}`
-                  : `ยังขาดอีกวันละ ${number.format(breakEven - platesPerDay)} จาน ถึงจะไม่ขาดทุน`}
+                {platesPerDay >= needed
+                  ? `เกินจุดคุ้มทุนวันละ ${number.format(platesPerDay - needed)} จาน ทุกจานที่เกินคือกำไรประมาณ ${baht.format(contribution)}`
+                  : `ยังขาดอีกวันละ ${number.format(needed - platesPerDay)} จาน ถึงจะไม่ขาดทุน`}
               </p>
             </div>
-            <p className="text-xs text-slate-500">ค่าใช้จ่ายคิดจากที่บันทึกไว้ใน {days} วันนี้ หารเฉลี่ยรายวัน ถ้าบางเดือนยังไม่ได้ลงค่าเช่า/ค่าแรง ตัวเลขจะต่ำกว่าจริง</p>
+            {openDays < 30 ? (
+              <p className="text-xs text-slate-500">ร้านเปิดขายมา {openDays} วัน จึงถือว่าค่าใช้จ่ายที่บันทึกไว้เป็นของทั้งเดือน และประเมินวันที่ขายทั้งเดือนจาก {openDays} วันนี้ ถ้ายังลงค่าเช่า/ค่าแรงไม่ครบเดือน ตัวเลขจะต่ำกว่าจริง</p>
+            ) : (
+              <p className="text-xs text-slate-500">ค่าใช้จ่ายคิดจากที่บันทึกไว้ใน {days} วันนี้ หารด้วยจำนวนวันที่ขาย ถ้าบางเดือนยังไม่ได้ลงค่าเช่า/ค่าแรง ตัวเลขจะต่ำกว่าจริง</p>
+            )}
           </div>
         )}
       </Panel>
@@ -318,7 +392,7 @@ async function InsightsContent({ searchParams }: { searchParams: SearchParams })
       </Panel>
 
       {/* 3. Prep plan (also available to every role at /prep-plan) */}
-      <PrepPlanPanel result={prep} />
+      <PrepPlanPanel result={prep} role={membership.role as string} />
     </div>
   );
 }
