@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "test:sql": "node scripts/test-migrations.mjs && node --no-warnings scripts/test-costing.mjs",
     "test:unit": "node --test \"lib/**/*.test.mts\"",
+    "preview": "node --no-warnings scripts/preview.mjs",
     "shop:art": "node scripts/shop-dish-art.mjs",
     "line:images": "node scripts/line-menu-images.mjs",
     "line:menu": "node --env-file-if-exists=.env.local scripts/line-rich-menu.mjs",
