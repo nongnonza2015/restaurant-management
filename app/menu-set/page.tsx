@@ -3,58 +3,39 @@ import { redirect } from "next/navigation";
 import { Soup } from "lucide-react";
 import { LoadingPanel } from "@/components/skeleton";
 import { APP_CHANNELS, isMissingFeature } from "@/lib/finance";
-import { PACKAGING_GROUP } from "@/lib/menu-set";
 import { EXTRAS, STARTER_MENU } from "@/lib/starter-menu";
 import { createClient } from "@/lib/supabase/server";
 import { hasEnvVars } from "@/lib/utils";
 import { MenuSetPlanner } from "./menu-set-planner";
+import { readMenuManager, readShopItems } from "./shop-items";
 
 /** LINE MAN, Grab and ShopeeFood in 2026: 30% + 7% VAT. Used until the shop has saved its own rates. */
 const USUAL_GP = 32.1;
-
-// The shop's own ingredient category for each group of the set, found by a word in its name. None is ever created.
-const CATEGORY_WORDS: Record<string, string[]> = {
-  "ข้าว": ["ข้าว", "ธัญพืช", "ของแห้ง"],
-  "เนื้อสัตว์": ["เนื้อ", "โปรตีน"],
-  "ผัก": ["ผัก"],
-  "เครื่องปรุง": ["เครื่องปรุง", "ซอส"],
-  [PACKAGING_GROUP]: ["บรรจุ", "แพ็ก", "แพ็ค", "กล่อง"],
-};
 
 // The recipes are read here, on the server, so that they are only ever sent to a signed-in owner or manager.
 async function MenuSetContent() {
   if (!hasEnvVars) return <p role="alert">กรุณาตั้งค่าการเชื่อมต่อ Supabase ในไฟล์ .env.local</p>;
   const supabase = await createClient();
-  const { data: auth } = await supabase.auth.getClaims();
-  if (!auth?.claims.sub) redirect("/auth/login");
-
-  const { data: membership, error } = await supabase.from("organization_members")
-    .select("organization_id, role").eq("user_id", auth.claims.sub).limit(1).maybeSingle();
-  if (error) return <p role="alert" className="text-red-700">โหลดข้อมูลร้านไม่สำเร็จ กรุณาลองใหม่</p>;
-  if (membership?.role !== "owner" && membership?.role !== "manager") {
+  const manager = await readMenuManager(supabase);
+  if (!manager.signedIn) redirect("/auth/login");
+  if (manager.error) return <p role="alert" className="text-red-700">โหลดข้อมูลร้านไม่สำเร็จ กรุณาลองใหม่</p>;
+  const { organizationId } = manager;
+  if (!organizationId) {
     return <p className="rounded-lg bg-amber-50 p-4 text-sm text-amber-800">หน้านี้เปิดให้เจ้าของร้านและผู้จัดการ</p>;
   }
-  const organizationId = membership.organization_id as string;
 
-  const [ingredients, recipes, categories, channels, installed] = await Promise.all([
-    supabase.from("ingredients").select("id, name, base_unit_code").eq("organization_id", organizationId).order("name"),
-    supabase.from("menu_recipes").select("id, name, recipe_code, yield_unit_code").eq("organization_id", organizationId),
-    supabase.from("ingredient_categories").select("id, name").eq("organization_id", organizationId).eq("is_active", true).order("name"),
+  const [shop, channels, installed] = await Promise.all([
+    readShopItems(supabase, organizationId),
     supabase.from("sales_channel_settings").select("channel, gp_percent").eq("organization_id", organizationId),
     supabase.from("true_cost_items").select("id").eq("organization_id", organizationId).limit(1),
   ]);
-  if (ingredients.error || recipes.error || categories.error) {
-    return <p role="alert" className="text-red-700">โหลดวัตถุดิบและสูตรของร้านไม่สำเร็จ กรุณาลองใหม่</p>;
-  }
+  if (!shop) return <p role="alert" className="text-red-700">โหลดวัตถุดิบและสูตรของร้านไม่สำเร็จ กรุณาลองใหม่</p>;
 
   const rates = ((channels.data ?? []) as { channel: string; gp_percent: number }[])
     .filter((row) => (APP_CHANNELS as readonly string[]).includes(row.channel)).map((row) => Number(row.gp_percent));
-  const categoryIds = Object.fromEntries(Object.entries(CATEGORY_WORDS).map(([group, words]) =>
-    [group, categories.data.find((row) => words.some((word) => row.name.includes(word)))?.id as string | undefined]));
 
   return (
-    <MenuSetPlanner set={STARTER_MENU} extras={EXTRAS} organizationId={organizationId}
-      ingredients={ingredients.data} recipes={recipes.data} categoryIds={categoryIds}
+    <MenuSetPlanner set={STARTER_MENU} extras={EXTRAS} organizationId={organizationId} {...shop}
       gpPercent={rates.length > 0 ? Math.max(...rates) : USUAL_GP} needsSql={isMissingFeature(installed.error)} />
   );
 }

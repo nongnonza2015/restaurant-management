@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ChefHat, ClipboardCheck, ShoppingBasket, Soup } from "lucide-react";
 import { Panel } from "@/components/panel";
-import { isMissingFeature, TRUE_COST_MIGRATION_HINT } from "@/lib/finance";
+import { TRUE_COST_MIGRATION_HINT } from "@/lib/finance";
 import { baht, bahtWhole, plainNumber } from "@/lib/format";
 import {
   importPayload, isMenu, matchIngredients, matchRecipe, recipeCost, sharedIngredients, withSubrecipes,
@@ -13,17 +13,9 @@ import {
 } from "@/lib/menu-set";
 import { createClient } from "@/lib/supabase/client";
 import { netPrice } from "@/lib/true-cost";
+import { describeImportError, type ImportResult } from "./import-result";
 
 const UNITS = { g: "กรัม", ml: "มล.", pcs: "ชิ้น" } as const;
-
-type Result = { ingredients_added: number; recipes_added: number; recipes_kept: number };
-
-function describeError(error: { code?: string; message: string }) {
-  if (isMissingFeature(error)) return TRUE_COST_MIGRATION_HINT;
-  if (error.code === "42501") return "เพิ่มเมนูได้เฉพาะเจ้าของร้านและผู้จัดการ";
-  if (error.code === "23505") return `มีชื่อหรือรหัสนี้ในร้านแล้ว จึงยังไม่ได้เพิ่มอะไรเลย (${error.message})`;
-  return `เพิ่มเมนูไม่สำเร็จ ยังไม่มีอะไรถูกบันทึก (${error.message})`;
-}
 
 const average = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / (values.length || 1);
 
@@ -44,7 +36,7 @@ export function MenuSetPlanner({ set, extras, organizationId, ingredients, recip
   const [ingredientIds, setIngredientIds] = useState(() => matchIngredients(set, ingredients));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [result, setResult] = useState<Result | null>(null);
+  const [result, setResult] = useState<ImportResult | null>(null);
 
   const owned = new Map(menus.flatMap((menu) => {
     const own = matchRecipe(menu, recipes);
@@ -73,8 +65,8 @@ export function MenuSetPlanner({ set, extras, organizationId, ingredients, recip
       ...importPayload(set, selected.map((menu) => menu.code), { ingredientIds, categoryIds, recipes }),
     });
     setSaving(false);
-    if (failed) { setError(describeError(failed)); return; }
-    setResult(data as Result);
+    if (failed) { setError(describeImportError(failed)); return; }
+    setResult(data as ImportResult);
     router.refresh(); // the menus that were just added now show as "in the shop"
     window.scrollTo({ top: 0, behavior: "smooth" }); // the message is at the top of a long page
   }
@@ -85,6 +77,17 @@ export function MenuSetPlanner({ set, extras, organizationId, ingredients, recip
     { label: "ต้นทุนเฉลี่ยต่อกล่อง", value: baht.format(average(boxes.map((menu) => recipeCost(set, menu).total))), hint: "วัตถุดิบและกล่อง ยังไม่รวมค่าไฟ ถุงหิ้ว" },
     { label: "ซื้อครั้งแรกอย่างละแพ็ก", value: bahtWhole.format(shared.reduce((sum, { ingredient }) => sum + ingredient.price, 0)), hint: "แพ็กเล็กสุดที่หาราคาได้" },
   ];
+
+  // At the top and at the bottom: the whole set is chosen already, so it can be added without reading the long page.
+  const addButton = (
+    <div className="space-y-3">
+      {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      <button type="button" onClick={handleImport} disabled={saving || needsSql || selected.length === 0}
+        className="min-h-12 rounded-xl bg-emerald-800 px-6 text-base font-semibold text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-50">
+        {saving ? "กำลังเพิ่ม…" : selected.length === 0 ? "เลือกเมนูก่อน" : `เพิ่ม ${selected.length} รายการเข้าระบบ`}
+      </button>
+    </div>
+  );
 
   return (
     <div className="space-y-6">
@@ -109,6 +112,15 @@ export function MenuSetPlanner({ set, extras, organizationId, ingredients, recip
             ใส่ค่าถุง ค่าไฟ ตรายางที่ <Link href="/true-cost" className="font-semibold underline">ต้นทุนแท้จริงต่อกล่อง</Link> ·
             แก้ราคาแต่ละแอปที่ <Link href="/sales-channels" className="font-semibold underline">ตั้งค่า GP / ราคาในแอป</Link>
           </p>
+        </section>
+      )}
+
+      {open.length > 0 && (
+        <section aria-label="เพิ่มเมนูที่เลือกเข้าระบบ" className="lablarr-panel flex flex-wrap items-center justify-between gap-4 rounded-2xl p-4 sm:p-5">
+          <p className="text-sm text-slate-700">
+            {selected.length === open.length ? "เลือกไว้ให้ครบทุกเมนูแล้ว กดเพิ่มได้เลย หรือเลื่อนลงไปเลือกเองก่อน" : `เลือกไว้ ${selected.length} จาก ${open.length} รายการ`}
+          </p>
+          {addButton}
         </section>
       )}
 
@@ -215,15 +227,9 @@ export function MenuSetPlanner({ set, extras, organizationId, ingredients, recip
 
       <Panel icon={ClipboardCheck} title="เพิ่มเข้าระบบ"
         description="เพิ่มสูตร ต้นทุน ราคาขาย และราคาในแอปให้ครั้งเดียว ของที่ร้านมีอยู่แล้วจะไม่ถูกแก้">
-        {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-        {open.length === 0 ? (
-          <p className="text-sm text-slate-700">เพิ่มครบทุกเมนูในชุดนี้แล้ว แก้สูตรได้ที่หน้า <Link href="/recipes" className="font-semibold text-emerald-800 underline">สูตรอาหาร</Link></p>
-        ) : (
-          <button type="button" onClick={handleImport} disabled={saving || needsSql || selected.length === 0}
-            className="min-h-12 rounded-xl bg-emerald-800 px-6 text-base font-semibold text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-50">
-            {saving ? "กำลังเพิ่ม…" : selected.length === 0 ? "เลือกเมนูก่อน" : `เพิ่ม ${selected.length} รายการเข้าระบบ`}
-          </button>
-        )}
+        {open.length === 0
+          ? <p className="text-sm text-slate-700">เพิ่มครบทุกเมนูในชุดนี้แล้ว แก้สูตรได้ที่หน้า <Link href="/recipes" className="font-semibold text-emerald-800 underline">สูตรอาหาร</Link></p>
+          : addButton}
       </Panel>
     </div>
   );

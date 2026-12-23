@@ -7,6 +7,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { redirect } from "next/navigation";
 import { Suspense, type ReactNode } from "react";
+import { MenuSetOffer } from "@/app/menu-set/menu-set-offer";
 import type { Role } from "@/components/app-sidebar";
 import { LoadingPanel, LoadingTiles } from "@/components/skeleton";
 import { addDays } from "@/lib/format";
@@ -508,7 +509,7 @@ async function TodayStrip({ money, stock }: { money: Promise<Loaded<MoneyData>> 
   return (
     <section aria-labelledby="today-title" className="space-y-3">
       <h2 id="today-title" className="text-xl font-bold text-emerald-950 sm:text-2xl">วันนี้ต้องดู</h2>
-      <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {todos.map(({ key, label, detail, count, href, icon: Icon }) => (
           <li key={key}>
             <Link href={href} className="lablarr-panel group flex min-h-16 items-center gap-3 rounded-2xl bg-[#fcf6e9] p-3.5 transition-colors hover:border-amber-500">
@@ -558,6 +559,7 @@ async function DashboardAlerts() {
       <Suspense fallback={<LoadingTiles label="กำลังรวบรวมสิ่งที่ต้องดูวันนี้…" count={3} />}>
         <TodayStrip money={money} stock={stock} />
       </Suspense>
+      {canSeeMoney && <Suspense fallback={null}><MenuSetOffer /></Suspense>}
       <QuickLinks role={role} />
       {money && (
         <Suspense fallback={<LoadingTiles label="กำลังโหลดยอดขายและกำไร…" count={3} />}>
