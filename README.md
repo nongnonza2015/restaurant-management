@@ -28,6 +28,7 @@ npm run dev                  # http://localhost:3000
 | คำสั่ง | ทำอะไร |
 |---|---|
 | `npm run dev` / `build` / `start` | รัน พัฒนา / สร้าง production / เปิด production |
+| `npm run preview` | เปิดทั้งแอปกับร้านตัวอย่างที่ http://localhost:3100 (ฐานจำลองในเครื่อง ไม่แตะฐานจริง) บัญชีทดลอง 4 ตำแหน่งพิมพ์บอกตอนเปิด ปิด `npm run dev` ก่อน |
 | `npm run lint` | ESLint — ต้องไม่มีเตือน (`react-hooks/set-state-in-effect` ตั้งเป็น error ดูเหตุผลใน `eslint.config.mjs`) |
 | `npm run typecheck` | TypeScript — รันหลัง `npm run build` ครั้งแรก เพราะไฟล์ชนิดของเส้นทางถูกสร้างตอน build |
 | `npm test` | `npm run test:unit` ทดสอบฟังก์ชันช่วย (`lib/*.test.mts`) แล้ว `npm run test:sql` ทดสอบ migration ด้านเงิน สิทธิ์ ประวัติการแก้ไข และสคริปต์ตรวจความปลอดภัยใน Postgres จำลอง (`scripts/test-migrations.mjs`) |
@@ -51,6 +52,6 @@ app/            หน้าเว็บ (หนึ่งโฟลเดอร�
 components/     ส่วนประกอบร่วม (sidebar, กราฟ, ช่องวันที่ พ.ศ.)
 lib/            ค่าคงที่และฟังก์ชันช่วย (finance, format, audit, prep-demand, recipe-units, brand, use-today) + Supabase client
 supabase/migrations/   SQL ทั้งหมดที่รันแล้วและที่รอรัน
-scripts/        ทดสอบ migration ด้วย PGlite · audit-security.sql (ตรวจฐานจริง) · summarize-audit.mjs
+scripts/        ร้านตัวอย่าง (preview) · ทดสอบ migration ด้วย PGlite · audit-security.sql (ตรวจฐานจริง) · summarize-audit.mjs
 docs/           คู่มือและ handover
 ```
