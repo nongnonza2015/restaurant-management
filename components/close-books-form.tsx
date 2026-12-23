@@ -37,7 +37,9 @@ export function CloseBooksForm({ organizationId, closedThrough, options, canEdit
     const question = date === null
       ? "เปิดงวดบัญชีทั้งหมด?\nยอดขายและรายจ่ายทุกวันจะแก้ไขได้อีกครั้ง"
       : `ปิดงวดบัญชี${label}?\nหลังปิด จะเพิ่ม แก้ หรือลบยอดขายและรายจ่ายที่มีวันที่ภายในงวดนี้ไม่ได้ (เจ้าของร้านเปิดงวดใหม่ได้ภายหลัง)`;
-    if (!window.confirm(question)) return;
+    const reopens = date !== null && closedThrough !== null && date < closedThrough
+      ? `\n\nตอนนี้ปิดไว้ถึง ${formatThaiDate(closedThrough)} ถ้าทำต่อ วันที่หลัง ${formatThaiDate(date)} จะเปิดให้แก้ไขได้อีกครั้ง` : "";
+    if (!window.confirm(question + reopens)) return;
     setBusy(true); setError("");
     const { error: failed } = await supabase.rpc("set_accounting_lock", { p_organization_id: organizationId, p_closed_through: date });
     setBusy(false);

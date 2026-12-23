@@ -3,7 +3,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ArrowRight, History } from "lucide-react";
 import { Empty } from "@/components/panel";
-import { AUDIT_ACTIONS, AUDIT_TABLES, describeActor, formatAuditLabel, summarizeChanges, type AuditRow } from "@/lib/audit";
+import { AUDIT_ACTIONS, AUDIT_TABLES, auditRecipeId, describeActor, formatAuditLabel, summarizeChanges, type AuditRow } from "@/lib/audit";
 import { isMissingFeature } from "@/lib/finance";
 import { formatThaiDateTime } from "@/lib/format";
 import { LoadingPanel } from "@/components/skeleton";
@@ -41,7 +41,7 @@ async function AuditContent({ searchParams }: { searchParams: SearchParams }) {
   const from = (page - 1) * PAGE_SIZE;
 
   let query = supabase.from("audit_log")
-    .select("id, at, user_id, table_name, action, label, old_data, new_data", { count: "exact" })
+    .select("id, at, user_id, table_name, action, label, row_key, old_data, new_data", { count: "exact" })
     .eq("organization_id", membership.organization_id);
   if (tableFilter) query = query.eq("table_name", tableFilter);
   const { data, count, error: readError } = await query
@@ -58,6 +58,15 @@ async function AuditContent({ searchParams }: { searchParams: SearchParams }) {
   }
 
   const rows = (data ?? []) as AuditRow[];
+  // Price changes store the menu's id only. Names are extra: without them the list still works.
+  const promotionIds = rows.filter((row) => row.table_name === "menu_price_promotions" && row.row_key && !auditRecipeId(row)).map((row) => row.row_key as string);
+  const promotions = promotionIds.length === 0 ? [] : (await supabase.from("menu_price_promotions").select("id, recipe_id")
+    .eq("organization_id", membership.organization_id).in("id", [...new Set(promotionIds)])).data ?? [];
+  const promotionMenus = new Map(promotions.map((row) => [row.id as string, row.recipe_id as string]));
+  const recipeIds = [...new Set(rows.flatMap((row) => auditRecipeId(row, promotionMenus) ?? []))];
+  const recipes = recipeIds.length === 0 ? [] : (await supabase.from("menu_recipes").select("id, name")
+    .eq("organization_id", membership.organization_id).in("id", recipeIds)).data ?? [];
+  const menuNames = new Map(recipes.map((row) => [row.id as string, row.name as string]));
   const total = count ?? rows.length;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const link = (nextPage: number) => ({
@@ -88,6 +97,7 @@ async function AuditContent({ searchParams }: { searchParams: SearchParams }) {
         <ol className="space-y-3">
           {rows.map((row) => {
             const changes = summarizeChanges(row);
+            const recipeId = auditRecipeId(row, promotionMenus);
             return (
               <li key={row.id} className="lablarr-panel rounded-2xl p-4">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -96,6 +106,7 @@ async function AuditContent({ searchParams }: { searchParams: SearchParams }) {
                   </span>
                   <span className="font-semibold text-slate-900">{AUDIT_TABLES[row.table_name] ?? row.table_name}</span>
                   {row.label && <span className="text-sm text-slate-600">{formatAuditLabel(row.label)}</span>}
+                  {recipeId && <span className="text-sm font-medium text-slate-800">{menuNames.get(recipeId) ?? "เมนูที่ถูกลบแล้ว"}</span>}
                   <span className="ml-auto text-xs text-slate-500">
                     {formatThaiDateTime(row.at)} · {describeActor(row.user_id, auth.claims.sub as string)}
                   </span>

@@ -52,6 +52,8 @@ const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB"
 const plainNumber = new Intl.NumberFormat("th-TH", { maximumFractionDigits: 2 });
 const bahtShort = new Intl.NumberFormat("th-TH", { notation: "compact", maximumFractionDigits: 1 });
 const percent = new Intl.NumberFormat("th-TH", { style: "percent", maximumFractionDigits: 1 });
+/** Share of the total. Nothing to divide (every value is 0) is a dash, not "NaN%". */
+const shareText = (value: number, total: number) => (total > 0 ? percent.format(value / total) : "—");
 const thaiMonth = new Intl.DateTimeFormat("th-TH", { month: "short", year: "2-digit", timeZone: "UTC" });
 const thaiDay = new Intl.DateTimeFormat("th-TH", { day: "numeric", month: "short", timeZone: "UTC" });
 
@@ -194,13 +196,13 @@ export function FlexibleChart({
                 <tr key={d.label}>
                   <th scope="row" className="px-3 py-2 text-left font-medium">{formatLabel(d.label, labelType)}</th>
                   <td className="px-3 py-2 text-right">{fmt(d.value)}{valueSuffix}</td>
-                  {!isRate && <td className="px-3 py-2 text-right">{percent.format(d.value / total)}</td>}
+                  {!isRate && <td className="px-3 py-2 text-right">{shareText(d.value, total)}</td>}
                 </tr>
               ))}
               {!isRate && <tr className="bg-slate-50 font-semibold">
                 <th scope="row" className="px-3 py-2 text-left">รวม</th>
                 <td className="px-3 py-2 text-right">{fmt(total)}</td>
-                <td className="px-3 py-2 text-right">100%</td>
+                <td className="px-3 py-2 text-right">{shareText(total, total)}</td>
               </tr>}
             </tbody>
           </table>
@@ -233,7 +235,7 @@ export function FlexibleChart({
                 <span className="text-slate-800 [overflow-wrap:anywhere]">{d.display}</span>
                 <span className="text-right tabular-nums font-medium text-slate-900">{fmt(d.value)}</span>
                 <span aria-hidden />
-                <span className="col-span-2 text-xs tabular-nums text-slate-500">{percent.format(d.value / total)} ของทั้งหมด</span>
+                <span className="col-span-2 text-xs tabular-nums text-slate-500">{shareText(d.value, total)} ของทั้งหมด</span>
               </li>
             ))}
           </ul>

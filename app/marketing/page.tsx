@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { Megaphone, Star, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useBangkokToday } from "@/lib/use-today";
+import { dayCount, firstDayNeeded, measurePromotion, shiftDays, type MarketingCost, type PromoDay } from "@/lib/promo-result";
 import { readAll } from "@/lib/read-all";
 import { ThaiDateInput } from "@/components/thai-date-input";
 import {
@@ -22,9 +23,6 @@ type Promotion = {
   start_date: string; end_date: string; note: string | null;
 };
 type Rating = { id: string; channel: AppChannel; rated_on: string; rating: number; review_count: number | null; note: string | null };
-type DaySales = { channel: AppChannel; sale_date: string; gross_amount: number; net_received: number; food_cost: number; shop_discount: number; order_count: number };
-type MarketingExpense = { expense_date: string; amount: number };
-
 type PromoKind = "discount" | "ads" | "free_delivery" | "bundle" | "new_menu" | "other";
 const PROMO_KINDS: Record<PromoKind, string> = {
   discount: "ลดราคา / โค้ดส่วนลด",
@@ -36,58 +34,19 @@ const PROMO_KINDS: Record<PromoKind, string> = {
 };
 
 const MIGRATION_HINT = "กรุณารันไฟล์ 202612090010_promotions_and_ratings.sql ใน Supabase (SQL Editor)";
+const n = (v: unknown) => Number(v) || 0;
 const GOOD_RATING = 4.5; // below this the apps tend to show the shop less
-const HISTORY_DAYS = 400;
 
 const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 0 });
 const thaiDate = new Intl.DateTimeFormat("th-TH", { day: "numeric", month: "short", year: "2-digit", timeZone: "UTC" });
 const rate = new Intl.NumberFormat("th-TH", { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 const percent = new Intl.NumberFormat("th-TH", { style: "percent", maximumFractionDigits: 0, signDisplay: "exceptZero" });
 
-const n = (v: unknown) => Number(v) || 0;
-
-function shiftDays(iso: string, days: number) {
-  const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-const dayCount = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
-
 function describeError(error: { code?: string; message: string }) {
   if (isMissingFinanceTable(error)) return MIGRATION_HINT;
   if (error.code === "42501") return "หน้านี้แก้ไขได้เฉพาะเจ้าของร้านและผู้จัดการ";
   if (error.code === "23505") return "วันนี้บันทึกคะแนนของแอปนี้ไปแล้ว ถ้าจะแก้ให้ลบรายการเดิมก่อน";
   return error.message;
-}
-
-/** Compares a promotion's days with the same number of days just before it. */
-function measure(promo: Promotion, sales: DaySales[], marketing: MarketingExpense[], today: string) {
-  const end = promo.end_date < today ? promo.end_date : shiftDays(today, -1);
-  if (end < promo.start_date) return { status: "upcoming" as const };
-  const days = dayCount(promo.start_date, end);
-  const beforeFrom = shiftDays(promo.start_date, -days);
-  const beforeTo = shiftDays(promo.start_date, -1);
-  const pick = (from: string, to: string) => sales.filter((s) =>
-    s.sale_date >= from && s.sale_date <= to && (promo.channel === null || s.channel === promo.channel));
-  const sum = (rows: DaySales[]) => ({
-    gross: rows.reduce((t, r) => t + n(r.gross_amount), 0),
-    orders: rows.reduce((t, r) => t + n(r.order_count), 0),
-    profit: rows.reduce((t, r) => t + n(r.net_received) - n(r.food_cost), 0),
-    discount: rows.reduce((t, r) => t + n(r.shop_discount), 0),
-    salesDays: new Set(rows.map((r) => r.sale_date)).size,
-  });
-  const during = sum(pick(promo.start_date, end));
-  const before = sum(pick(beforeFrom, beforeTo));
-  const adSpend = marketing.filter((e) => e.expense_date >= promo.start_date && e.expense_date <= end)
-    .reduce((t, e) => t + n(e.amount), 0);
-  const extraProfit = during.profit - before.profit; // same number of days on both sides
-  return {
-    status: promo.end_date < today ? ("finished" as const) : ("running" as const),
-    days, beforeFrom, beforeTo, during, before, adSpend,
-    extraProfit,
-    result: extraProfit - adSpend,
-    hasBaseline: before.salesDays > 0,
-  };
 }
 
 export default function MarketingPage() {
@@ -99,8 +58,8 @@ export default function MarketingPage() {
   const today = useBangkokToday();
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [ratings, setRatings] = useState<Rating[]>([]);
-  const [sales, setSales] = useState<DaySales[]>([]);
-  const [marketing, setMarketing] = useState<MarketingExpense[]>([]);
+  const [sales, setSales] = useState<PromoDay[]>([]);
+  const [marketing, setMarketing] = useState<MarketingCost[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -124,20 +83,20 @@ export default function MarketingPage() {
   const [promoNote, setPromoNote] = useState("");
 
   const load = useCallback(async (orgId: string, now: string) => {
-    const since = shiftDays(now, -HISTORY_DAYS);
     try {
-      const [promoRows, ratingRows, salesRows, expenseRows] = await Promise.all([
-        readAll<Promotion>((from, to) => supabase.from("promotions")
+      const promoRows = await readAll<Promotion>((from, to) => supabase.from("promotions")
           .select("id, name, channel, kind, start_date, end_date, note", { count: "exact" })
-          .eq("organization_id", orgId).order("start_date", { ascending: false }).order("id").range(from, to)),
+          .eq("organization_id", orgId).order("start_date", { ascending: false }).order("id").range(from, to));
+      const since = firstDayNeeded(promoRows, now);
+      const [ratingRows, salesRows, expenseRows] = await Promise.all([
         readAll<Rating>((from, to) => supabase.from("channel_ratings")
           .select("id, channel, rated_on, rating, review_count, note", { count: "exact" })
           .eq("organization_id", orgId).order("rated_on", { ascending: false }).order("id").range(from, to)),
-        readAll<DaySales>((from, to) => supabase.from("daily_sales_summaries")
+        readAll<PromoDay>((from, to) => supabase.from("daily_sales_summaries")
           .select("channel, sale_date, gross_amount, net_received, food_cost, shop_discount, order_count", { count: "exact" })
           // Promotions are an app feature: counter sales must not count towards "all apps".
           .eq("organization_id", orgId).in("channel", [...APP_CHANNELS]).gte("sale_date", since).order("id").range(from, to)),
-        readAll<MarketingExpense>((from, to) => supabase.from("expenses")
+        readAll<MarketingCost>((from, to) => supabase.from("expenses")
           .select("expense_date, amount", { count: "exact" })
           .eq("organization_id", orgId).eq("category", "marketing").gte("expense_date", since)
           .order("id").range(from, to)),
@@ -291,7 +250,7 @@ export default function MarketingPage() {
                 </label>
                 <fieldset>
                   <legend className={`${label} mb-1`}>วันที่ดู</legend>
-                  <ThaiDateInput label="วันที่ดูคะแนน" value={ratedOn} onChange={setRatedOn} required yearsForward={0} showToday disabled={saving} />
+                  <ThaiDateInput label="วันที่ดูคะแนน" value={ratedOn} onChange={setRatedOn} required yearsForward={0} max={today} showToday disabled={saving} />
                 </fieldset>
                 <label className={label}>คะแนน (0–5)
                   <input className={`${input} mt-1`} type="number" inputMode="decimal" min="0" max="5" step="0.01"
@@ -335,7 +294,7 @@ export default function MarketingPage() {
                 <Megaphone className="size-5 text-emerald-700" aria-hidden="true" /> โปรโมชันคุ้มไหม
               </h2>
               <p className="text-sm leading-relaxed text-slate-700">
-                ระบบเทียบ <strong>กำไรช่วงทำโปร</strong> กับ <strong>ช่วงก่อนโปรที่ยาวเท่ากัน</strong> แล้วหักค่าการตลาดที่บันทึกไว้ในหน้า
+                ระบบเทียบ <strong>กำไรช่วงทำโปร</strong> กับ <strong>ช่วงก่อนโปรที่ยาวเท่ากัน</strong> (คิดต่อวันที่ขาย วันที่ปิดร้านไม่นับ) แล้วหักค่าการตลาดที่บันทึกไว้ในหน้า
                 {" "}<Link href="/expenses" className="font-semibold text-emerald-800 underline">รายจ่ายของร้าน</Link> หมวด &quot;ค่าโฆษณา / โปรโมชันในแอป&quot; ในช่วงโปร
                 (ส่วนลดที่ร้านออกเองถูกหักอยู่ในกำไรแล้ว ไม่ต้องลงซ้ำ)
               </p>
@@ -381,7 +340,8 @@ export default function MarketingPage() {
               ) : (
                 <ul className="space-y-3">
                   {promotions.map((promo) => {
-                    const m = measure(promo, sales, marketing, today);
+                    const m = measurePromotion(promo, sales, marketing, today);
+                    const measured = m.status === "running" || m.status === "finished" ? m : null;
                     return (
                       <li key={promo.id} className="lablarr-panel rounded-2xl p-4">
                         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -396,8 +356,12 @@ export default function MarketingPage() {
                           <div className="flex items-center gap-2">
                             {m.status === "upcoming" ? (
                               <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">ยังไม่เริ่ม</span>
-                            ) : !m.hasBaseline ? (
+                            ) : m.status === "first-day" ? (
+                              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">เริ่มวันนี้ ดูผลได้พรุ่งนี้</span>
+                            ) : m.before.salesDays === 0 ? (
                               <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">ไม่มีข้อมูลก่อนโปรให้เทียบ</span>
+                            ) : !m.enough ? (
+                              <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900">ข้อมูลยังไม่พอบอกว่าคุ้มไหม</span>
                             ) : (
                               <span className={`rounded-full px-3 py-1 text-xs font-semibold ${m.result >= 0 ? "bg-emerald-100 text-emerald-900" : "bg-red-100 text-red-800"}`}>
                                 {m.status === "running" ? "ระหว่างโปร · " : ""}{m.result >= 0 ? "คุ้ม" : "ไม่คุ้ม"} {m.result >= 0 ? "+" : ""}{baht.format(m.result)}
@@ -409,13 +373,13 @@ export default function MarketingPage() {
                             </button>
                           </div>
                         </div>
-                        {m.status !== "upcoming" && m.hasBaseline && (
+                        {measured && measured.before.salesDays > 0 && (
                           <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-4">
                             {[
-                              { label: `ยอดขาย ${m.days} วัน`, value: baht.format(m.during.gross), change: m.before.gross ? m.during.gross / m.before.gross - 1 : null },
-                              { label: "ออเดอร์", value: m.during.orders.toLocaleString("th-TH"), change: m.before.orders ? m.during.orders / m.before.orders - 1 : null },
-                              { label: "กำไรเพิ่มจากช่วงก่อน", value: baht.format(m.extraProfit), change: null },
-                              { label: "ค่าการตลาดในช่วงโปร", value: baht.format(m.adSpend), change: null },
+                              { label: `ยอดขาย ${measured.during.salesDays} วันที่ขาย`, value: baht.format(measured.during.gross), change: measured.expected.gross ? measured.during.gross / measured.expected.gross - 1 : null },
+                              { label: "ออเดอร์", value: measured.during.orders.toLocaleString("th-TH"), change: measured.expected.orders ? measured.during.orders / measured.expected.orders - 1 : null },
+                              { label: "กำไรเพิ่มจากช่วงก่อน", value: baht.format(measured.extraProfit), change: null },
+                              { label: "ค่าการตลาดในช่วงโปร", value: baht.format(measured.adSpend), change: null },
                             ].map((item) => (
                               <div key={item.label} className="rounded-xl bg-[#f7f8f0] p-3">
                                 <dt className="text-xs text-slate-600">{item.label}</dt>
@@ -429,10 +393,12 @@ export default function MarketingPage() {
                             ))}
                           </dl>
                         )}
-                        {m.status !== "upcoming" && m.hasBaseline && (
+                        {measured && measured.before.salesDays > 0 && (
                           <p className="mt-2 text-xs text-slate-500">
-                            เทียบกับ {thaiDate.format(new Date(`${m.beforeFrom}T00:00:00Z`))} – {thaiDate.format(new Date(`${m.beforeTo}T00:00:00Z`))}
-                            {m.during.discount > 0 && ` · ส่วนลดร้านช่วงโปร ${baht.format(m.during.discount)} (หักในกำไรแล้ว)`}
+                            เทียบกับ {thaiDate.format(new Date(`${measured.beforeFrom}T00:00:00Z`))} – {thaiDate.format(new Date(`${measured.beforeTo}T00:00:00Z`))}
+                            {` ซึ่งขาย ${measured.before.salesDays} วัน`}
+                            {!measured.enough && " น้อยเกินไปเมื่อเทียบกับช่วงโปร ตัวเลขกำไรเพิ่มจึงยังเชื่อไม่ได้"}
+                            {measured.during.discount > 0 && ` · ส่วนลดร้านช่วงโปร ${baht.format(measured.during.discount)} (หักในกำไรแล้ว)`}
                             {" "}· ผลอาจมาจากปัจจัยอื่นด้วย เช่น วันหยุด อากาศ
                           </p>
                         )}

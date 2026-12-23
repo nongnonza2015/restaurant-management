@@ -11,7 +11,7 @@ import {
   bangkokToday, CHANNEL_LABELS, isMissingFeature, SALES_CHANNELS, TRUE_COST_MIGRATION_HINT, WALK_IN_CHANNEL,
   type SalesChannel,
 } from "@/lib/finance";
-import { addDays, baht, bahtWhole, plainNumber } from "@/lib/format";
+import { addDays, baht, bahtWhole, daysBetween, plainNumber } from "@/lib/format";
 import { createClient } from "@/lib/supabase/client";
 import {
   ASSUMED_VOLUME, BASIS_LABELS, boxesToCover, breakEvenPrice, EXTRAS_CATEGORY, measuredVolume, monthlyBills, netPrice, spend,
@@ -29,11 +29,12 @@ type Sales = { volume: ReturnType<typeof measuredVolume>; bills: number };
 type FinanceReport = {
   totals: { order_count: number };
   menus: { recipe_name: string; quantity: number }[];
+  daily_sales: { label: string }[]; // oldest first
   expenses_by_category: { label: string; value: number }[];
 };
 
-/** Bills recorded under these categories are what the items on this page try to predict. */
-const COMPARED_CATEGORIES = ["utilities", "gas", "supplies", "bags"];
+/** Bills in these categories are what the monthly items try to predict. Bags and ink are counted per order here. */
+const COMPARED_CATEGORIES = ["utilities", "gas", "supplies"];
 const VOLUMES = [300, 600, 1200];
 const BASIS_ORDER = Object.keys(BASIS_LABELS);
 const ITEM_COLUMNS = "id, description, basis, price, pack_qty, qty_used, skip_if_packaged, is_estimate, is_active, note";
@@ -129,7 +130,7 @@ export default function TrueCostPage() {
         const extraNames = new Set((recipes.data ?? []).filter((row) => row.category === EXTRAS_CATEGORY).map((row) => row.name));
         const boxes = sold.menus.filter((row) => !extraNames.has(row.recipe_name)).reduce((sum, row) => sum + Number(row.quantity), 0);
         setSales({
-          volume: measuredVolume(boxes, Number(sold.totals.order_count)),
+          volume: measuredVolume(boxes, Number(sold.totals.order_count), sold.daily_sales.length ? daysBetween(sold.daily_sales[0].label, today) : 0),
           bills: sold.expenses_by_category.filter((row) => COMPARED_CATEGORIES.includes(row.label))
             .reduce((sum, row) => sum + Number(row.value), 0),
         });
@@ -173,7 +174,7 @@ export default function TrueCostPage() {
     wastePercent: Math.min(100, Math.max(0, Number(settings.waste_percent) || 0)),
   };
   const volumeSource = typedMonth >= 1 ? "ตามที่ตั้งไว้ด้านล่าง"
-    : sales.volume ? "จากยอดขาย 30 วันล่าสุด" : "ค่าตั้งต้น เพราะ 30 วันล่าสุดขายยังไม่ถึง 30 กล่อง";
+    : sales.volume ? "จากยอดขาย 30 วันล่าสุด (ถ้าเพิ่งเปิดขาย คิดเทียบเป็นทั้งเดือน)" : "ค่าตั้งต้น เพราะ 30 วันล่าสุดขายยังไม่ถึง 30 กล่อง หรือเพิ่งขายไม่ถึง 7 วัน";
   const gpPercent = gp[channel] ?? 0;
 
   function rowsAt(at: Volume) {
@@ -384,12 +385,12 @@ export default function TrueCostPage() {
               <p className="text-sm text-slate-700">
                 หน้านี้ใช้วางแผนเท่านั้น ไม่ได้ลงบัญชี เมื่อจ่ายบิลจริงให้จดที่{" "}
                 <Link href="/expenses" className="font-semibold text-emerald-800 underline">รายจ่ายของร้าน</Link>
-                {sales.bills > 0 && ` · 30 วันล่าสุดจดค่าน้ำไฟ แก๊ส ของใช้ และถุงไว้ ${baht.format(sales.bills)} เทียบกับค่าประจำเดือนที่ตั้งไว้ ${baht.format(bills)}`}
+                {sales.bills > 0 && ` · 30 วันล่าสุดจดค่าน้ำไฟ แก๊ส และของใช้ไว้ ${baht.format(sales.bills)} เทียบกับค่าประจำเดือนที่ตั้งไว้ ${baht.format(bills)}`}
               </p>
             </Panel>
 
             <Panel icon={Gauge} title="ขายเดือนละกี่กล่อง"
-              description="ใช้เฉลี่ยค่าใช้จ่ายรายเดือนลงแต่ละกล่อง เว้นว่างได้ ระบบจะใช้ยอดขาย 30 วันล่าสุดแทนเมื่อขายได้ตั้งแต่ 30 กล่อง">
+              description="ใช้เฉลี่ยค่าใช้จ่ายรายเดือนลงแต่ละกล่อง เว้นว่างได้ ระบบจะใช้ยอดขาย 30 วันล่าสุดแทนเมื่อขายได้ตั้งแต่ 30 กล่องและขายมาแล้ว 7 วัน">
               <form onSubmit={saveSettings} className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <label className="text-sm font-medium text-slate-700">
                   กล่องต่อเดือน

@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { Banknote, CircleAlert, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
+import { overlappingBatches, restOfTransfer, typedDays } from "@/lib/payouts";
 import { readAll } from "@/lib/read-all";
 import {
   APP_CHANNELS,
@@ -22,6 +23,7 @@ type PendingDay = {
   id: string; channel: AppChannel; sale_date: string;
   gross_amount: number; shop_discount: number; net_received: number;
 };
+type TypedDay = { id: string; channel: AppChannel; sale_date: string; gross_amount: number; payout_amount: number };
 type Batch = {
   id: string; channel: AppChannel; period_start: string; period_end: string; received_on: string;
   amount: number; expected_amount: number; day_count: number; note: string | null;
@@ -52,6 +54,7 @@ export default function PayoutsPage() {
   const [organizationId, setOrganizationId] = useState("");
   const [allowed, setAllowed] = useState(true);
   const [pending, setPending] = useState<PendingDay[]>([]);
+  const [typed, setTyped] = useState<TypedDay[]>([]);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [today, setToday] = useState("");
 
@@ -61,6 +64,8 @@ export default function PayoutsPage() {
   const [received, setReceived] = useState("");
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
+  // Does the transfer also pay for the days whose amount was typed on /sales? Only the owner can tell.
+  const [typedPaid, setTypedPaid] = useState<"" | "included" | "separate">("");
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -69,17 +74,23 @@ export default function PayoutsPage() {
 
   const load = useCallback(async (orgId: string) => {
     try {
-      const [pendingRows, batchRows] = await Promise.all([
+      const [pendingRows, typedRows, batchRows] = await Promise.all([
         readAll<PendingDay>((a, b) => supabase.from("daily_sales_summaries")
           .select("id, channel, sale_date, gross_amount, shop_discount, net_received", { count: "exact" })
           .eq("organization_id", orgId).in("channel", [...APP_CHANNELS])
           .is("payout_batch_id", null).is("payout_amount", null)
+          .order("sale_date").order("id").range(a, b)),
+        readAll<TypedDay>((a, b) => supabase.from("daily_sales_summaries")
+          .select("id, channel, sale_date, gross_amount, payout_amount", { count: "exact" })
+          .eq("organization_id", orgId).in("channel", [...APP_CHANNELS])
+          .is("payout_batch_id", null).not("payout_amount", "is", null)
           .order("sale_date").order("id").range(a, b)),
         readAll<Batch>((a, b) => supabase.from("payout_batches")
           .select("id, channel, period_start, period_end, received_on, amount, expected_amount, day_count, note", { count: "exact" })
           .eq("organization_id", orgId).order("received_on", { ascending: false }).order("id").range(a, b)),
       ]);
       setPending(pendingRows);
+      setTyped(typedRows);
       setBatches(batchRows);
       return true;
     } catch (e) {
@@ -128,11 +139,15 @@ export default function PayoutsPage() {
     () => (from && to ? pending.filter((d) => d.channel === channel && d.sale_date >= from && d.sale_date <= to) : []),
     [pending, channel, from, to],
   );
+  const typedInRange = useMemo(() => (from && to ? typedDays(typed, channel, from, to) : []), [typed, channel, from, to]);
+  const overlaps = useMemo(() => (from && to ? overlappingBatches(batches, channel, from, to) : []), [batches, channel, from, to]);
+  // The part of the transfer that belongs to the days being matched.
+  const share = amount === "" ? null : typedPaid === "included" ? restOfTransfer(Number(amount), typedInRange) : Number(amount);
   const preview = useMemo(() => {
     const gross = inRange.reduce((t, d) => t + Number(d.gross_amount), 0);
     const discount = inRange.reduce((t, d) => t + Number(d.shop_discount), 0);
     const expected = inRange.reduce((t, d) => t + Number(d.net_received), 0);
-    const real = amount === "" ? null : Number(amount);
+    const real = share;
     return {
       days: inRange.length,
       gross, expected,
@@ -141,12 +156,13 @@ export default function PayoutsPage() {
       realFee: real !== null && gross > 0 ? ((gross - discount - real) / gross) * 100 : null,
       assumedFee: gross > 0 ? ((gross - discount - expected) / gross) * 100 : null,
     };
-  }, [inRange, amount]);
+  }, [inRange, share]);
 
   function pick(c: AppChannel) {
     const row = waiting.find((w) => w.channel === c);
     setChannel(c);
     if (row?.count) { setFrom(row.oldest); setTo(row.newest); }
+    setTypedPaid("");
     setMessage(""); setError("");
     document.getElementById("payout-form")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -161,6 +177,23 @@ export default function PayoutsPage() {
     if (from > to) { setError("วันแรกของช่วงต้องไม่หลังวันสุดท้าย"); return; }
     if (preview.days === 0) { setError("ไม่มียอดขายที่รอเทียบในช่วงวันที่นี้ของแอปที่เลือก"); return; }
 
+    if (typedInRange.length > 0 && typedPaid === "") { setError("กรุณาเลือกว่ายอดโอนก้อนนี้รวมเงินของวันที่กรอกยอดโอนเองไว้แล้วหรือไม่"); return; }
+    if (share === null || share < 0) {
+      setError("ยอดโอนน้อยกว่ายอดของวันที่กรอกเองไว้ กรุณาตรวจยอดของวันเหล่านั้นที่หน้าบันทึกยอดขาย");
+      return;
+    }
+    if (share === 0 && !window.confirm(
+      `${real > 0 ? "หักวันที่กรอกยอดโอนเองแล้ว ยอดโอนก้อนนี้เหลือ 0 บาท" : "ยอดโอนที่กรอกคือ 0 บาท"}\n\n` +
+      `อีก ${preview.days} วันที่รอเทียบ (ขายได้รวม ${baht.format(preview.gross)}) จะถูกบันทึกว่าแอปไม่ได้จ่ายเงินให้เลย\n\n` +
+      "แอปไม่ได้จ่ายเงินของวันเหล่านี้จริง และต้องการบันทึกหรือไม่?",
+    )) return;
+    if (overlaps.length > 0 && !window.confirm(
+      `ช่วงวันที่นี้ทับกับยอดโอนที่จับคู่ไว้แล้ว ${overlaps.map((b) => `${formatThaiDay(b.period_start)} – ${formatThaiDay(b.period_end)} (${baht.format(Number(b.amount))})`).join(", ")}\n\n` +
+      "ถ้าเงินก้อนนี้คือก้อนเดียวกับที่บันทึกไปแล้ว ให้กดยกเลิก แล้วลบการจับคู่เดิมก่อนจับคู่ใหม่ ไม่เช่นนั้นรายรับจะถูกนับซ้ำ\n\nเป็นเงินคนละก้อนและต้องการบันทึกต่อหรือไม่?",
+    )) return;
+    const deducted = typedPaid === "included" && typedInRange.length > 0
+      ? `ยอดโอนทั้งก้อน ${baht.format(real)} หักวันที่กรอกเอง ${typedInRange.length} วัน` : "";
+
     setSaving(true);
     const { data, error: failed } = await supabase.rpc("reconcile_payout", {
       p_organization_id: organizationId,
@@ -168,15 +201,15 @@ export default function PayoutsPage() {
       p_period_start: from,
       p_period_end: to,
       p_received_on: received,
-      p_amount: real,
-      p_note: note.trim() || null,
+      p_amount: share,
+      p_note: [note.trim(), deducted].filter(Boolean).join(" · ").slice(0, 500) || null,
     });
     setSaving(false);
     if (failed) { setError(describeError(failed)); return; }
 
     const result = data as { days: number; expected_amount: number; difference: number };
     await load(organizationId);
-    setAmount(""); setNote(""); setFrom(""); setTo("");
+    setAmount(""); setNote(""); setFrom(""); setTo(""); setTypedPaid("");
     setMessage(
       `จับคู่ยอดโอน ${CHANNEL_LABELS[channel]} แล้ว (${result.days} วัน) · ระบบคาดไว้ ${baht.format(Number(result.expected_amount))} ` +
       `ส่วนต่าง ${signedBaht(Number(result.difference))} — ยอดรายวันและรายงานปรับเป็นเงินจริงแล้ว`,
@@ -262,21 +295,21 @@ export default function PayoutsPage() {
                 <label className="text-sm font-medium text-slate-700">
                   แอป
                   <select className={`${input} mt-1`} value={channel} disabled={saving}
-                    onChange={(e) => setChannel(e.target.value as AppChannel)}>
+                    onChange={(e) => { setChannel(e.target.value as AppChannel); setTypedPaid(""); }}>
                     {APP_CHANNELS.map((c) => <option key={c} value={c}>{CHANNEL_LABELS[c]}</option>)}
                   </select>
                 </label>
                 <fieldset>
                   <legend className="mb-1 text-sm font-medium text-slate-700">ยอดขายตั้งแต่วันที่</legend>
-                  <ThaiDateInput label="ตั้งแต่วันที่" value={from} onChange={setFrom} required yearsForward={0} disabled={saving} />
+                  <ThaiDateInput label="ตั้งแต่วันที่" value={from} onChange={(value) => { setFrom(value); setTypedPaid(""); }} required yearsForward={0} max={today} disabled={saving} />
                 </fieldset>
                 <fieldset>
                   <legend className="mb-1 text-sm font-medium text-slate-700">ถึงวันที่</legend>
-                  <ThaiDateInput label="ถึงวันที่" value={to} onChange={setTo} required yearsForward={0} disabled={saving} />
+                  <ThaiDateInput label="ถึงวันที่" value={to} onChange={(value) => { setTo(value); setTypedPaid(""); }} required yearsForward={0} max={today} disabled={saving} />
                 </fieldset>
                 <fieldset>
                   <legend className="mb-1 text-sm font-medium text-slate-700">วันที่เงินเข้าบัญชี</legend>
-                  <ThaiDateInput label="วันที่เงินเข้า" value={received} onChange={setReceived} required yearsForward={0} showToday disabled={saving} />
+                  <ThaiDateInput label="วันที่เงินเข้า" value={received} onChange={setReceived} required yearsForward={0} max={today} showToday disabled={saving} />
                 </fieldset>
               </div>
               <div className="grid gap-4 md:grid-cols-2">
@@ -291,6 +324,38 @@ export default function PayoutsPage() {
                     onChange={(e) => setNote(e.target.value)} placeholder="เช่น งวด 1–7 ธ.ค. เลขที่อ้างอิงในสเตทเมนต์" />
                 </label>
               </div>
+
+              {overlaps.length > 0 && (
+                <p className="flex items-start gap-2 rounded-xl bg-amber-50 p-4 text-sm text-amber-900">
+                  <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    ช่วงนี้ทับกับยอดโอนที่จับคู่ไว้แล้ว ({overlaps.map((b) => `${formatThaiDay(b.period_start)} – ${formatThaiDay(b.period_end)}`).join(", ")})
+                    ถ้าลงยอดขายบางวันหลังจับคู่ไปแล้ว ให้ลบการจับคู่เดิมในประวัติด้านล่าง แล้วจับคู่ใหม่ทั้งช่วงด้วยยอดโอนเดิม เงินจะได้ไม่ถูกนับซ้ำ
+                  </span>
+                </p>
+              )}
+
+              {typedInRange.length > 0 && (
+                <fieldset disabled={saving} className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-slate-800">
+                  <legend className="sr-only">วันที่กรอกยอดโอนเอง</legend>
+                  <p>
+                    ในช่วงนี้มี {typedInRange.length} วันที่กรอกยอดโอนไว้เองแล้ว รวม{" "}
+                    <strong>{baht.format(typedInRange.reduce((sum, day) => sum + Number(day.payout_amount), 0))}</strong>{" "}
+                    ({typedInRange.map((day) => formatThaiDay(day.sale_date)).join(", ")}) ยอดโอนก้อนนี้รวมเงินของวันเหล่านี้ด้วยไหม
+                  </p>
+                  <label className="flex min-h-9 items-center gap-2">
+                    <input type="radio" name="typed-paid" checked={typedPaid === "included"} onChange={() => setTypedPaid("included")} />
+                    รวมอยู่แล้ว ให้หักออกก่อนกระจายให้วันอื่น (ปกติเป็นแบบนี้)
+                  </label>
+                  <label className="flex min-h-9 items-center gap-2">
+                    <input type="radio" name="typed-paid" checked={typedPaid === "separate"} onChange={() => setTypedPaid("separate")} />
+                    ไม่รวม แอปโอนเงินของวันเหล่านี้แยกมาแล้ว
+                  </label>
+                  <p className="text-xs text-slate-600">
+                    ถ้ายอดที่กรอกเองไม่ถูกต้อง ให้ลบออกจากช่องยอดโอนที่ <Link href="/sales" className="underline">บันทึกยอดขาย</Link> ก่อน วันนั้นจะมารวมในการจับคู่นี้
+                  </p>
+                </fieldset>
+              )}
 
               {from && to && (
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm" aria-live="polite">

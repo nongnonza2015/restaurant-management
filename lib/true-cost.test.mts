@@ -63,6 +63,8 @@ test("real sales replace the assumption only when there are enough of them", () 
   assert.equal(measuredVolume(3, 2), null);
   assert.deepEqual(measuredVolume(90, 60), { boxesPerMonth: 90, boxesPerOrder: 1.5 });
   assert.deepEqual(measuredVolume(90, 0), { boxesPerMonth: 90, boxesPerOrder: ASSUMED_VOLUME.boxesPerOrder });
+  assert.equal(measuredVolume(30, 20, 10)?.boxesPerMonth, 90, "ten days at three boxes a day are 90 a month, not 30");
+  assert.equal(measuredVolume(60, 40, 3), null, "a good weekend is not a month");
   assert.equal(measuredVolume(40, 80)?.boxesPerOrder, 1, "an order is never less than one box");
 });
 

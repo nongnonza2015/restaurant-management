@@ -29,6 +29,8 @@ export type Volume = { boxesPerMonth: number; boxesPerOrder: number; wastePercen
 export const ASSUMED_VOLUME: Volume = { boxesPerMonth: 300, boxesPerOrder: 1.5, wastePercent: 3 };
 /** Fewer boxes than this in 30 days is a trial, not a pace. */
 const ENOUGH_BOXES = 30;
+/** Less than a week of sales says little about a month. */
+const ENOUGH_DAYS = 7;
 
 export const BASIS_LABELS: Record<CostBasis, string> = {
   box: "ทุกกล่อง",
@@ -90,10 +92,17 @@ export function boxesToCover(bills: number, marginPerBox: number) {
   return marginPerBox > 0 ? Math.ceil(bills / marginPerBox) : null;
 }
 
-/** Boxes a month and boxes an order from the last 30 days of sales; null while there are too few to tell. */
-export function measuredVolume(boxes: number, orders: number): Pick<Volume, "boxesPerMonth" | "boxesPerOrder"> | null {
-  if (boxes < ENOUGH_BOXES) return null;
-  return { boxesPerMonth: boxes, boxesPerOrder: orders > 0 ? Math.max(1, boxes / orders) : ASSUMED_VOLUME.boxesPerOrder };
+/**
+ * Boxes a month and boxes an order from the last 30 days of sales; null while there is too little to tell.
+ * `days` counts from the first sale in those 30 days until yesterday, so a shop that has been open for ten days
+ * is not measured as if it had taken a whole month to sell that little.
+ */
+export function measuredVolume(boxes: number, orders: number, days = 30): Pick<Volume, "boxesPerMonth" | "boxesPerOrder"> | null {
+  if (boxes < ENOUGH_BOXES || days < ENOUGH_DAYS) return null;
+  return {
+    boxesPerMonth: Math.round((boxes / Math.min(30, days)) * 30),
+    boxesPerOrder: orders > 0 ? Math.max(1, boxes / orders) : ASSUMED_VOLUME.boxesPerOrder,
+  };
 }
 
 type StarterItem = Omit<CostItem, "is_estimate" | "is_active" | "note" | "skip_if_packaged"> & { note: string; guess?: boolean; packaging?: boolean };

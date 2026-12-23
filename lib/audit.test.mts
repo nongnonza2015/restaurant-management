@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { describeActor, formatAuditLabel, formatAuditValue, summarizeChanges } from "./audit.ts";
+import test from "node:test";
+import { auditRecipeId, describeActor, formatAuditLabel, formatAuditValue, summarizeChanges } from "./audit.ts";
 
 test("an UPDATE shows each changed column as before -> after, in Thai", () => {
   const changes = summarizeChanges({
@@ -54,4 +54,14 @@ test("money, dates and labels are readable", () => {
   assert.equal(formatAuditValue("expense_date", "2026-12-06"), "6 ธ.ค. 2569");
   assert.equal(formatAuditLabel("grab · 2026-11-17"), "Grab Food · 17 พ.ย. 2569");
   assert.equal(formatAuditLabel(null), null);
+});
+
+test("a changed price can be traced to its menu", () => {
+  const price = { table_name: "channel_menu_prices", old_data: { price: 80 }, new_data: { price: 89 }, row_key: "grab/menu-1" };
+  assert.equal(auditRecipeId(price), "menu-1");
+  const promo = { table_name: "menu_price_promotions", old_data: { price: 80 }, new_data: { price: 89 }, row_key: "promo-1" };
+  assert.equal(auditRecipeId(promo), null);
+  assert.equal(auditRecipeId(promo, new Map([["promo-1", "menu-2"]])), "menu-2");
+  assert.equal(auditRecipeId({ ...promo, new_data: { recipe_id: "menu-3" } }), "menu-3");
+  assert.equal(auditRecipeId({ ...price, table_name: "expenses" }), null);
 });

@@ -39,7 +39,7 @@ const HIDDEN = new Set([
 
 export type AuditChange = { column: string; from: string | null; to: string | null };
 export type AuditRow = {
-  id: number; at: string; user_id: string | null; table_name: string; action: string; label: string | null;
+  id: number; at: string; user_id: string | null; table_name: string; action: string; label: string | null; row_key?: string | null;
   old_data: Record<string, unknown> | null; new_data: Record<string, unknown> | null;
 };
 
@@ -93,6 +93,18 @@ export function summarizeChanges(row: Pick<AuditRow, "action" | "old_data" | "ne
     to: formatAuditValue(column, after[column]),
   })).filter((c) => c.from !== c.to);
   return changes.slice(0, limit);
+}
+
+/**
+ * Which menu a price row is about. A changed app price stores only the changed columns, but its key is
+ * "channel/menu id"; a changed promotion has only its own id, so the page looks that one up in `promotionMenus`.
+ */
+export function auditRecipeId(row: Pick<AuditRow, "table_name" | "old_data" | "new_data" | "row_key">, promotionMenus: ReadonlyMap<string, string> = new Map()) {
+  if (row.table_name !== "channel_menu_prices" && row.table_name !== "menu_price_promotions") return null;
+  const stored = row.new_data?.recipe_id ?? row.old_data?.recipe_id;
+  if (typeof stored === "string") return stored;
+  const key = row.row_key ?? "";
+  return (row.table_name === "channel_menu_prices" ? key.split("/")[1] : promotionMenus.get(key)) ?? null;
 }
 
 /** Who did it: "คุณ" for the viewer, the last four characters of the id for others, "ระบบ" for no user. */

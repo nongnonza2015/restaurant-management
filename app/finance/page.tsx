@@ -99,10 +99,11 @@ const VAT_STYLE = {
 } as const;
 
 /** Year-to-date sales against the VAT registration threshold. A warning only, not tax advice. */
-function VatMeter({ yearToDate, today }: { yearToDate: number; today: string }) {
+function VatMeter({ yearToDate, today, firstSale }: { yearToDate: number; today: string; firstSale?: string }) {
   const { ratio, level } = vatStatus(yearToDate);
   const style = VAT_STYLE[level];
-  const projected = projectYearSales(yearToDate, today);
+  const projected = projectYearSales(yearToDate, today, firstSale);
+  const willExceed = level === "ok" && projected !== null && projected >= VAT_REGISTRATION_THRESHOLD;
   const shown = Math.min(100, Math.round(ratio * 100));
 
   return (
@@ -128,8 +129,9 @@ function VatMeter({ yearToDate, today }: { yearToDate: number; today: string }) 
         <strong className="tabular-nums">{baht.format(yearToDate)}</strong> จากเกณฑ์{" "}
         <span className="tabular-nums">{baht.format(VAT_REGISTRATION_THRESHOLD)}</span> ต่อปี · {style.note}
         {projected !== null && (
-          <> · ถ้าขายในอัตรานี้ตลอดปี ≈ <span className="tabular-nums">{baht.format(projected)}</span></>
+          <> · ถ้าขายในอัตรานี้ถึงสิ้นปี ≈ <span className="tabular-nums">{baht.format(projected)}</span></>
         )}
+        {willExceed && <strong className="text-amber-900"> · จะเกินเกณฑ์ภายในปีนี้ ควรปรึกษานักบัญชีล่วงหน้า</strong>}
       </p>
       <p className="text-xs text-slate-500">
         นับจากยอดขายก่อนหัก GP ที่บันทึกไว้ตั้งแต่ 1 ม.ค. ใช้เตือนล่วงหน้าเท่านั้น ไม่ใช่คำแนะนำด้านภาษี กรุณายืนยันกับนักบัญชีหรือสรรพากร
@@ -412,7 +414,8 @@ async function FinanceContent({ searchParams }: { searchParams: SearchParams }) 
               <Link href="/sales-channels" className="underline">ตั้งค่าช่องทางขาย</Link>
             </p>
           )}
-          {yearToDateSales !== null && <VatMeter yearToDate={yearToDateSales} today={today} />}
+          {yearToDateSales !== null && <VatMeter yearToDate={yearToDateSales} today={today}
+            firstSale={(yearToDateResult.data as FinanceReport | null)?.daily_sales[0]?.label} />}
           {n(t.purchases) > 0 && (
             <p className="rounded-lg bg-slate-100 p-3 text-sm text-slate-700">
               ช่วงนี้ซื้อวัตถุดิบเข้าคลัง <strong>{baht.format(n(t.purchases))}</strong> เทียบกับต้นทุนตามสูตรของที่ขายไป{" "}
