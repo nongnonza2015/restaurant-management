@@ -216,7 +216,7 @@ export default function ExpensesPage() {
               <div className="grid gap-3 md:grid-cols-[auto_1fr_1fr_160px]">
                 <fieldset>
                   <legend className="mb-1 text-sm font-medium text-slate-700">วันที่จ่าย</legend>
-                  <ThaiDateInput label="วันที่จ่าย" value={expenseDate} onChange={setExpenseDate} required showToday />
+                  <ThaiDateInput label="วันที่จ่าย" value={expenseDate} onChange={setExpenseDate} required yearsForward={1} showToday />
                 </fieldset>
                 <label className="text-sm font-medium text-slate-700">
                   รายการ
@@ -263,12 +263,12 @@ export default function ExpensesPage() {
             <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <button type="button" onClick={() => setMonth((m) => shiftMonth(m, -1))}
+                  <button type="button" onClick={() => setMonth(shiftMonth(month, -1))} disabled={!month}
                     className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50" aria-label="เดือนก่อน">‹</button>
                   <h2 className="min-w-40 text-center text-lg font-semibold text-slate-900">
                     {month && thaiMonth.format(new Date(`${month}-01T00:00:00Z`))}
                   </h2>
-                  <button type="button" onClick={() => setMonth((m) => shiftMonth(m, 1))}
+                  <button type="button" onClick={() => setMonth(shiftMonth(month, 1))} disabled={!month}
                     className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50" aria-label="เดือนถัดไป">›</button>
                 </div>
                 <p className="text-sm text-slate-600">รวมทั้งเดือน <strong className="text-lg tabular-nums text-slate-900">{baht.format(monthTotal)}</strong></p>
