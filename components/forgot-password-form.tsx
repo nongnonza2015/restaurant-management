@@ -2,6 +2,7 @@
 
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
+import { authMessage } from "@/lib/auth-messages";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -41,7 +42,7 @@ export function ForgotPasswordForm({
       if (error) throw error;
       setSuccess(true);
     } catch (error: unknown) {
-      setError(error instanceof Error ? error.message : "ส่งลิงก์ไม่สำเร็จ กรุณาลองใหม่");
+      setError(authMessage(error, "ส่งลิงก์ไม่สำเร็จ กรุณาลองใหม่"));
     } finally {
       setIsLoading(false);
     }
@@ -52,6 +53,7 @@ export function ForgotPasswordForm({
       {success ? (
         <AuthStatus title="ตรวจอีเมลของคุณ">
           <p>หากอีเมลนี้ลงทะเบียนไว้ คุณจะได้รับลิงก์สำหรับตั้งรหัสผ่านใหม่</p>
+          <p><strong className="text-emerald-950">เปิดลิงก์ในเครื่องและเบราว์เซอร์นี้</strong> ลิงก์ใช้ได้ครั้งเดียวและมีเวลาจำกัด</p>
         </AuthStatus>
       ) : (
         <Card className="border-0 bg-transparent shadow-none">

@@ -2,6 +2,7 @@
 
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
+import { authMessage } from "@/lib/auth-messages";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -50,7 +51,7 @@ export function SignUpForm({
       if (error) throw error;
       router.push("/auth/sign-up-success");
     } catch (error: unknown) {
-      setError(error instanceof Error ? error.message : "สมัครบัญชีไม่สำเร็จ กรุณาลองใหม่");
+      setError(authMessage(error, "สมัครบัญชีไม่สำเร็จ กรุณาลองใหม่"));
     } finally {
       setIsLoading(false);
     }

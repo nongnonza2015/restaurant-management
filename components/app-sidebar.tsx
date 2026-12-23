@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import {
   Apple,
   ArrowLeftRight,
@@ -153,7 +153,6 @@ export function AppSidebar() {
 }
 
 function Sidebar({ pathname }: { pathname: string }) {
-  const router = useRouter();
   const [role, setRole] = useState<Role | null>(null);
   const [email, setEmail] = useState("");
   // The drawer is open for exactly the page it was opened on, so navigating
@@ -221,8 +220,12 @@ function Sidebar({ pathname }: { pathname: string }) {
   }, [open]);
 
   async function signOut() {
-    await createClient().auth.signOut();
-    router.replace("/auth/login");
+    const { auth } = createClient();
+    const { error } = await auth.signOut();
+    // Without a connection the library keeps the session: this computer must be signed out all the same.
+    if (error) await auth.signOut({ scope: "local" });
+    // A full page load, so that nothing of this account stays in memory for the next person.
+    window.location.replace("/auth/login");
   }
 
   const groups = NAV.map((group) => ({
