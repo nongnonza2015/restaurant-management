@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Noto_Sans_Thai } from "next/font/google";
 import { SHOP_NAME } from "@/lib/brand";
+import { lineShop } from "@/lib/line-shop-info";
 import { DELIVERY_TERMS } from "@/lib/shop-cart";
 import { menuConfirmed, zones } from "./catalog";
 import { CONCEPT } from "./sets";
@@ -27,10 +28,27 @@ export const metadata: Metadata = {
   robots: menuConfirmed ? undefined : { index: false, follow: false },
 };
 
+// What search engines may show about the shop: the same confirmed facts as the page, nothing more. Opening hours are
+// left out until the days the shop is closed are known.
+const business = {
+  "@context": "https://schema.org",
+  "@type": "Restaurant",
+  name: SHOP_NAME,
+  description: CONCEPT.promise,
+  servesCuisine: "อาหารไทย",
+  ...(lineShop.phone && { telephone: lineShop.phone }),
+  ...(lineShop.address && { address: lineShop.address }),
+  ...(lineShop.mapUrl && { hasMap: lineShop.mapUrl }),
+  ...(shopUrl && { url: shopUrl, menu: `${shopUrl}#menu`, image: `${site}${images[0].url}` }),
+};
+
 export default function ShopPage() {
+  const { phone, mapUrl, address, hours, promotion, apps } = lineShop;
   return (
     <div className={thai.className}>
-      <Storefront lineId={lineId} shopUrl={shopUrl} />
+      <script type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(business).replace(/</g, "\\u003c") }} />
+      <Storefront lineId={lineId} shopUrl={shopUrl} contact={{ phone, mapUrl, address, hours, promotion, apps }} />
     </div>
   );
 }

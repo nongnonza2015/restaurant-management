@@ -47,7 +47,8 @@
 .shop:not(:has(section:target)) nav a[href="#home"]::after,
 .shop:has(section[id="sets"]:target) nav a[href="#sets"]::after,
 .shop:has(section[id="menu"]:target) nav a[href="#menu"]::after,
-.shop:has(section[id="how"]:target) nav a[href="#how"]::after {
+.shop:has(section[id="how"]:target) nav a[href="#how"]::after,
+.shop:has(section[id="contact"]:target) nav a[href="#contact"]::after {
   content: "";
   position: absolute;
   inset: auto 20% 1px;
@@ -463,8 +464,17 @@
 .noteIdeas button { padding: 4px 11px; border-radius: 16px; border: 1px solid var(--line); font-size: 13px; background: white; }
 .noteIdeas button[aria-pressed=true] { background: var(--green); border-color: var(--green); color: white; }
 .free { color: var(--green); }
-.how .lineButton { margin-top: 28px; width: fit-content; }
-.faq { display: grid; gap: 10px; max-width: 820px; margin-top: 40px; scroll-margin-top: 90px; }
+.promotion { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 5%; background: #ffe7ad; color: #5b3d05; font-weight: 600; }
+.help { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); gap: 28px; align-items: start; margin-top: 40px; }
+.contact { grid-area: 1 / 2; display: grid; gap: 12px; padding: 20px; border-radius: 18px; background: white; }
+.contact p { display: flex; gap: 10px; max-width: none; }
+.contact svg { flex: none; margin-top: 3px; color: var(--green); }
+.contact p a { font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
+.contact p a + a { margin-left: 10px; }
+.contact div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+.contact div a { gap: 8px; padding: 10px 18px; font-size: 16px; }
+.contact div svg { margin-top: 0; color: inherit; }
+.faq { grid-area: 1 / 1; display: grid; gap: 10px; scroll-margin-top: 90px; }
 .faq h3 { margin-bottom: 4px; }
 .faq details { border-radius: 14px; background: white; padding: 14px 18px; }
 .faq summary { cursor: pointer; font-weight: 650; color: var(--ink); }
@@ -481,7 +491,8 @@
   .shop h3 { font-size: 19px; }
 }
 @media (max-width: 900px) {
-  .occasionGrid, .extras ul { grid-template-columns: 1fr; }
+  .occasionGrid, .extras ul, .help { grid-template-columns: minmax(0, 1fr); }
+  .contact, .faq { grid-area: auto; }
   .tools { margin: 0; width: 100%; }
   .search { flex: 1; width: auto; min-width: 0; }
   .favorite { flex-direction: column; align-items: flex-start; }

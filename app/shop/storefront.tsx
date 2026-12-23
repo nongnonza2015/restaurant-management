@@ -3,11 +3,12 @@
 import Image from "next/image";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
-  ArrowDown, ArrowRight, Beef, Bike, Bookmark, Carrot, Check, CirclePlus, Copy, Drumstick, Dumbbell, Fish, Flame,
-  HandHeart, Heart, LayoutGrid, MapPin, MessageCircle, Minus, Plus, Salad, Search, ShoppingBag, ShoppingBasket,
-  Sparkles, Star, Trash2, Truck, UsersRound, X,
+  ArrowDown, ArrowRight, Beef, Bike, Bookmark, Carrot, Check, CirclePlus, Clock, Copy, Drumstick, Dumbbell, Fish, Flame,
+  HandHeart, Heart, LayoutGrid, MapPin, MessageCircle, Minus, Phone, Plus, Salad, Search, ShoppingBag, ShoppingBasket,
+  Smartphone, Sparkles, Star, Tag, Trash2, Truck, UsersRound, X,
 } from "lucide-react";
 import { SHOP_NAME } from "@/lib/brand";
+import type { LineShop } from "@/lib/line-oa";
 import {
   addToCart, type Cart, changeQuantity, DELIVERY_FEE, DELIVERY_TERMS, dropLonelyExtras, FREE_DELIVERY_BOXES, formatOrder,
   hasBox, lineOrderUrl, matchesDish, MAX_QUANTITY, openSlots, ORDER_DAYS, orderDays, parseCartParam, readCart,
@@ -187,11 +188,40 @@ function CopyMessage({ message, label, success, status, onCopy }: CopyProps & {
   );
 }
 
+/** The shop's details, the same ones the LINE OA answers with (lib/line-shop-info.ts). What is not known yet is left out. */
+type ShopContact = Omit<LineShop, "name">;
+const telephone = (phone: string) => `tel:${phone.replace(/[^\d+]/g, "")}`;
+
+function Contact({ contact: { phone, mapUrl, address, hours, apps }, lineId }: { contact: ShopContact; lineId: string | null }) {
+  const onApps = apps.filter(app => app.url);
+  return (
+    <section id="contact" className={s.contact} aria-labelledby="contact-title">
+      <h3 id="contact-title">ติดต่อร้าน</h3>
+      {hours && <p><Clock size={20} aria-hidden="true" /> {hours}</p>}
+      {phone && <p><Phone size={20} aria-hidden="true" /> <a href={telephone(phone)}>{phone}</a></p>}
+      {address && <p><MapPin size={20} aria-hidden="true" /> <span>{address}</span></p>}
+      {onApps.length > 0 && (
+        <p><Smartphone size={20} aria-hidden="true" /> <span>สั่งในแอป {onApps.map(({ name, url }) =>
+          <a key={name} href={url!} target="_blank" rel="noreferrer">{name}</a>)}</span></p>
+      )}
+      <div>
+        {phone && <a className={s.secondary} href={telephone(phone)}><Phone size={18} aria-hidden="true" /> โทรหาร้าน</a>}
+        {mapUrl && <a className={s.secondary} href={mapUrl} target="_blank" rel="noreferrer"><MapPin size={18} aria-hidden="true" /> เปิดแผนที่</a>}
+        {lineId && (
+          <a className={`${s.primary} ${s.lineButton}`} href={addFriendUrl(lineId)} target="_blank" rel="noreferrer">
+            <MessageCircle size={20} aria-hidden="true" /> เพิ่มเพื่อน LINE ร้าน {lineId}
+          </a>
+        )}
+      </div>
+    </section>
+  );
+}
+
 type OrderProps = { summary: ReturnType<typeof summarize>; shopUrl: string | null };
 
 // Keep the address, time and note only for the lifetime of a non-empty cart. Removing
 // the last box (also from another tab) unmounts this form and clears them.
-function Checkout({ summary, lineId, shopUrl }: OrderProps & { lineId: string | null }) {
+function Checkout({ summary, lineId, shopUrl, set }: OrderProps & { lineId: string | null; set: MealSet | null }) {
   const today = useBangkokToday();
   const now = useBangkokTime();
   const days = orderDays(today, now, deliverySlots);
@@ -209,16 +239,26 @@ function Checkout({ summary, lineId, shopUrl }: OrderProps & { lineId: string | 
   const order = formatOrder(summary, area, note, when);
   const message = menuConfirmed ? order : `[สอบถามจากเมนูและราคาตัวอย่าง]\n${order}`;
   const picked = note.split(" · ").map(part => part.trim()).filter(Boolean);
+  // A set may come with a message for the kitchen (the elders' set: not spicy, less salt). It is filled in once, and
+  // the customer can change or remove it.
+  const [notedSet, setNotedSet] = useState<MealSet | null>(null);
+  if (set !== notedSet) {
+    setNotedSet(set);
+    if (set?.note && !picked.includes(set.note)) addNote(set.note);
+  }
   useEffect(() => {
     if (!status || status.manual) return;
     const timer = window.setTimeout(() => onCopy(null), 3000);
     return () => window.clearTimeout(timer);
   }, [status]);
 
-  function toggleIdea(idea: string) {
-    const next = picked.includes(idea) ? picked.filter(part => part !== idea) : [...picked, idea];
-    const text = next.join(" · ");
+  function addNote(idea: string) {
+    const text = [...picked, idea].join(" · ");
     if (text.length <= 150) setNote(text);
+  }
+  function toggleIdea(idea: string) {
+    if (picked.includes(idea)) setNote(picked.filter(part => part !== idea).join(" · "));
+    else addNote(idea);
   }
 
   return (
@@ -295,7 +335,7 @@ function GroupBill({ summary, shopUrl, status, onCopy }: OrderProps & CopyProps)
   ].join("\n");
   return (
     <details className={s.bill}>
-      <summary>{shared ? "หารค่าส่งกับเพื่อน" : "แยกยอดให้เพื่อน"}</summary>
+      <summary>แยกยอดให้เพื่อน</summary>
       <div className="grid gap-2 pt-2">
         <p className={s.muted}>{shared
           ? "ราคาต่อกล่องรวมส่วนแบ่งค่าส่งแล้ว เศษสตางค์จะบวกให้กล่องแรก ๆ กล่องละ 1 สตางค์ ของเพิ่มคิดราคาเต็มให้คนที่สั่ง"
@@ -343,7 +383,9 @@ function SetCard({ set, highlighted, onAdd }: { set: MealSet; highlighted: boole
   );
 }
 
-export default function Storefront({ lineId, shopUrl }: { lineId: string | null; shopUrl: string | null }) {
+export default function Storefront({ lineId, shopUrl, contact }: {
+  lineId: string | null; shopUrl: string | null; contact: ShopContact;
+}) {
   const params = new URLSearchParams(useSearch());
   const [picked, setPicked] = useState<string | null>(null);
   const linkCategory = categoryBySlug(params.get("category"));
@@ -353,6 +395,7 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
   const { cart, update, temporary } = useStoredBoxes(storageKey);
   const saved = useStoredBoxes(`${storageKey}-favorite`);
   const [planning, setPlanning] = useState(false);
+  const [lastSet, setLastSet] = useState<MealSet | null>(null);
   // LINE's "จัดชุดให้ทีม" opens /shop?plan=team#for with the planner already open.
   const planFromLink = params.get("plan") === "team";
   const dialog = useRef<HTMLDialogElement>(null);
@@ -379,6 +422,10 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
   const canRepeat = favorite.lines.every(({ item, quantity }) => (cart[item.id] ?? 0) + quantity <= MAX_QUANTITY);
   const boxInCart = hasBox(cart, menu);
   const fromLine = summarize(menu, parseCartParam(params.get("cart"), menu));
+  // The set the customer added last, for as long as all of it is in the cart. Once a box is taken out it is forgotten,
+  // so a note the customer has removed does not come back with that box.
+  const setInCart = lastSet?.dishes.every(([id, quantity]) => (cart[id] ?? 0) >= quantity) ? lastSet : null;
+  if (lastSet && !setInCart) setLastSet(null);
 
   function adjust(id: string, delta: number) {
     update(changeQuantity(cart, id, delta));
@@ -395,6 +442,7 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
   function addSet(set: MealSet | undefined) {
     if (!set) return;
     update(addToCart(cart, set.dishes));
+    setLastSet(set);
     openCart();
   }
   function takeLineCart() {
@@ -422,6 +470,7 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
             <a href="#sets">เซตใส่ใจ</a>
             <a href="#menu">เมนูอาหาร</a>
             <a href="#how">วิธีสั่งซื้อ</a>
+            <a href="#contact">ติดต่อร้าน</a>
           </nav>
           <a href="#how" className={s.location}><MapPin size={18} /> โซนเกษตร</a>
           <button className={s.cartButton} onClick={openCart}
@@ -443,6 +492,10 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
             <button className={s.primary} onClick={takeLineCart}><ShoppingBag size={18} /> ใส่ตะกร้า</button>
             <button className="p-2" aria-label="ไม่ใช้รายการจาก LINE" onClick={() => forgetParam("cart")}><X size={18} /></button>
           </div>
+        )}
+
+        {contact.promotion && (
+          <p className={s.promotion}><Tag size={18} aria-hidden="true" /> {contact.promotion}</p>
         )}
 
         <section className={s.hero}>
@@ -606,19 +659,17 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
               <div><MapPin /><h3>2. บอกจุดรับและเวลา</h3><p>ระบุชื่ออาคาร จุดรับ วันและช่วงเวลาที่อยากรับ เราส่งย่าน{zones.join(" • ")}</p></div>
               <div><Bike /><h3>3. ยืนยันกับร้านทาง LINE</h3><p>สั่งตรงไม่บวกค่า GP {DELIVERY_TERMS} ส่งรายการแล้วรอร้านยืนยันราคาและเวลาส่งก่อนชำระเงิน</p></div>
             </div>
-            {lineId && (
-              <a className={`${s.primary} ${s.lineButton}`} href={addFriendUrl(lineId)} target="_blank" rel="noreferrer">
-                <MessageCircle size={20} /> เพิ่มเพื่อน LINE ร้าน {lineId}
-              </a>
-            )}
-            <div id="faq" className={s.faq}>
-              <h3>คำถามที่พบบ่อย</h3>
-              {questions.map(({ question, answer }) => (
-                <details key={question}>
-                  <summary>{question}</summary>
-                  <p>{answer}</p>
-                </details>
-              ))}
+            <div className={s.help}>
+              <Contact contact={contact} lineId={lineId} />
+              <div id="faq" className={s.faq}>
+                <h3>คำถามที่พบบ่อย</h3>
+                {questions.map(({ question, answer }) => (
+                  <details key={question}>
+                    <summary>{question}</summary>
+                    <p>{answer}</p>
+                  </details>
+                ))}
+              </div>
             </div>
           </div>
         </section>
@@ -627,6 +678,11 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
         <div>
           <strong>{SHOP_NAME}</strong>
           <p className={s.muted}>{CONCEPT.name} · {CONCEPT.promise}</p>
+          {(contact.phone || contact.hours) && (
+            <p className={s.muted}>
+              {contact.hours}{contact.phone && <> · โทร <a href={telephone(contact.phone)}>{contact.phone}</a></>}
+            </p>
+          )}
         </div>
         <a href="#home" className="flex items-center gap-2">กลับด้านบน <ArrowDown size={16} className="rotate-180" /></a>
       </footer>
@@ -702,7 +758,7 @@ export default function Storefront({ lineId, shopUrl }: { lineId: string | null;
                 {temporary && <p className={s.notice}>บันทึกตะกร้าในเครื่องไม่ได้ รายการจะหายเมื่อรีเฟรช</p>}
                 {saved.temporary && <p className={s.notice}>เบราว์เซอร์ปิดการบันทึก ชุดนี้จะอยู่จนถึงตอนรีเฟรช</p>}
               </div>
-              <Checkout summary={summary} lineId={lineId} shopUrl={shopUrl} />
+              <Checkout summary={summary} lineId={lineId} shopUrl={shopUrl} set={setInCart} />
             </div>
           )}
         </div>
