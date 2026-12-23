@@ -148,6 +148,106 @@ await db.query("UPDATE public.ingredients SET estimated_unit_cost_base = NULL WH
 const missing = (await report()).find((row) => row.recipe_id === kaprao);
 check("an ingredient with no price at all still hides the cost", missing.cost_per_serving === null && missing.packaging_cost === null, JSON.stringify(missing));
 
+console.log("== the recipe cost is the cost of the stock that production takes");
+// 1 kg at 0.03 that expired and 1 kg at 0.05 that did not: production can only take the second lot.
+await receive("กะหล่ำปลี โครงการหลวง", 1, "kg", 30);
+await asAdmin();
+const cabbage = await ingredientId("กะหล่ำปลี โครงการหลวง");
+await db.exec("SET session_replication_role = replica");
+await db.query("UPDATE public.inventory_lots SET expiry_date = current_date - 2, received_at = now() - interval '9 days' WHERE ingredient_id = $1", [cabbage]);
+await db.exec("SET session_replication_role = DEFAULT");
+await as(OWNER);
+const costOf = async (id) => {
+  const row = await one("SELECT (SELECT avg_unit_cost_base FROM public.ingredient_current_unit_cost WHERE ingredient_id = $1) AS avg, (SELECT unit_cost_base FROM public.ingredient_latest_unit_cost WHERE ingredient_id = $1) AS latest", [id]);
+  return [row.avg === null ? null : Number(row.avg), Number(row.latest)];
+};
+check("with only expired stock left the last received price is used", JSON.stringify(await costOf(cabbage)) === "[null,0.03]", JSON.stringify(await costOf(cabbage)));
+await db.query("SELECT public.receive_stock($1, NULL, NULL, NULL, gen_random_uuid(), $2::jsonb)", [WAREHOUSE, JSON.stringify([
+  { ingredient_id: cabbage, purchase_unit_code: "kg", purchase_qty: 1, total_cost: 50, lot_code: "L2", manufacture_date: null, expiry_date: "2027-06-30" }])]);
+check("an expired lot is not averaged in (0.05, not 0.04)", near((await costOf(cabbage))[0], 0.05, 1e-6), JSON.stringify(await costOf(cabbage)));
+await asAdmin();
+await db.exec(`INSERT INTO auth.users VALUES ('22222222-2222-2222-2222-222222222223'), ('22222222-2222-2222-2222-222222222224');
+  INSERT INTO public.organization_members VALUES ('${OTHER}', '22222222-2222-2222-2222-222222222223', 'owner'), ('${ORG}', '22222222-2222-2222-2222-222222222224', 'kitchen')`);
+const STRANGER = "22222222-2222-2222-2222-222222222223", COOK = "22222222-2222-2222-2222-222222222224";
+await as(STRANGER);
+check("another shop still sees none of these costs", Number((await one("SELECT count(*) AS n FROM public.ingredient_current_unit_cost")).n) === 0);
+
+console.log("== closing purchase orders");
+await as(OWNER);
+const supplier = (await one("INSERT INTO public.suppliers (organization_id, name) VALUES ($1, 'ตลาดสด') RETURNING id", [ORG])).id;
+const newOrder = async (names, status = "approved") => {
+  await as(OWNER);
+  const items = [];
+  for (const name of names) items.push({ ingredient_id: await ingredientId(name), purchase_unit_code: "kg", ordered_qty: 2, unit_price: 100 });
+  const id = (await one("SELECT public.create_purchase_order($1, $2, NULL, NULL, $3::jsonb) AS r", [WAREHOUSE, supplier, JSON.stringify(items)])).r.purchase_order_id;
+  if (status !== "draft") await db.query("SELECT public.submit_purchase_order($1)", [id]);
+  if (status === "approved") await db.query("SELECT public.approve_purchase_order($1)", [id]);
+  return id;
+};
+const close = async (id) => (await one("SELECT public.close_purchase_order($1) AS r", [id])).r.status;
+const stored = (id) => one("SELECT status, cancelled_by, cancelled_at IS NOT NULL AS timed FROM public.purchase_orders WHERE id = $1", [id]);
+const receiveLines = async (id, lots, qty = 1) => {
+  const lines = (await db.query("SELECT id FROM public.purchase_order_items WHERE purchase_order_id = $1 ORDER BY id", [id])).rows;
+  return db.query("SELECT public.receive_purchase_order_stock($1, NULL, NULL, gen_random_uuid(), $2::jsonb)", [id, JSON.stringify(
+    lots.map((lot_code, i) => ({ purchase_order_item_id: lines[i].id, purchase_qty: qty, lot_code, manufacture_date: null, expiry_date: "2027-06-30" })))]);
+};
+const draft = await newOrder(["กะหล่ำปลี โครงการหลวง"], "draft"), sent = await newOrder(["กะหล่ำปลี โครงการหลวง"], "submitted");
+await as(STRANGER);
+e = await fails(() => close(draft));
+check("another shop's order is not found", e?.code === "P0002", e?.message);
+await as(COOK);
+e = await fails(() => close(draft));
+check("the kitchen cannot close an order", e?.code === "42501", e?.message);
+await as(BUYER);
+e = await fails(() => close(sent));
+check("purchasing cannot close an order that was sent", e?.code === "42501", e?.message);
+check("purchasing cancels a draft", await close(draft) === "cancelled");
+let closed = await stored(draft);
+check("who cancelled it is stored", closed.status === "cancelled" && closed.cancelled_by === BUYER && closed.timed, JSON.stringify(closed));
+await as(OWNER);
+check("an owner cancels an order that was sent", await close(sent) === "cancelled");
+e = await fails(() => close(sent));
+check("a closed order cannot be closed again", e?.code === "22023", e?.message);
+const partial = await newOrder(["กะหล่ำปลี โครงการหลวง", "อกไก่สด"]);
+e = await fails(() => receiveLines(partial, ["2312", "2312"]));
+check("two ingredients of one order may arrive with the same lot code", !e, e?.message);
+const linked = await one("SELECT count(*) FILTER (WHERE received_qty_base = 1000) AS n FROM public.purchase_order_items WHERE purchase_order_id = $1", [partial]);
+check("and each amount is stored on its own line", Number(linked.n) === 2, JSON.stringify(linked));
+check("a partly received order is closed as received", await close(partial) === "received");
+e = await fails(() => receiveLines(partial, ["2313"]));
+check("nothing more can be received on it", /Only approved or partially received/.test(e?.message ?? ""), e?.message);
+const twice = await newOrder(["กะหล่ำปลี โครงการหลวง", "กะหล่ำปลี โครงการหลวง"]);
+e = await fails(() => receiveLines(twice, ["2314", "2314 "]));
+check("the same ingredient twice still needs different lot codes", /Lot codes must be unique/.test(e?.message ?? ""), e?.message);
+await close(twice);
+
+console.log("== the stock unit of an ingredient");
+await asAdmin();
+await db.exec(`INSERT INTO public.ingredients (organization_id, name, base_unit_code) VALUES ('${ORG}', 'ของใหม่', 'g');
+  INSERT INTO public.ingredient_unit_conversions (organization_id, ingredient_id, unit_code, factor_to_base) SELECT organization_id, id, 'kg', 1000 FROM public.ingredients WHERE name = 'ของใหม่'`);
+const setUnit = (name, unit) => fails(() => db.query("UPDATE public.ingredients SET base_unit_code = $2 WHERE name = $1", [name, unit]));
+e = await setUnit("ใบกะเพรา", "pcs");
+check("it is locked while a recipe uses the ingredient", e?.code === "23514" && /recipe/.test(e.message), e?.message);
+const open = await newOrder(["ของใหม่"], "draft");
+e = await setUnit("ของใหม่", "ml");
+check("and while a purchase order for it is open", e?.code === "23514" && /purchase order/.test(e.message), e?.message);
+e = await fails(() => db.query("UPDATE public.ingredients SET notes = 'x', base_unit_code = 'g' WHERE name = 'ของใหม่'"));
+check("other changes are still allowed", e === null, e?.message);
+await close(open);
+e = await setUnit("ของใหม่", "ml");
+check("closing the order unlocks it", e === null, e?.message);
+
+console.log("== renaming a supplier");
+const folder = (await one("INSERT INTO public.price_compare_folders (organization_id, name) VALUES ($1, 'ผัก') RETURNING id", [ORG])).id;
+for (const name of ["ตลาดสด", " ตลาดสด ", "ร้านอื่น"]) {
+  await db.query("INSERT INTO public.price_quotes (organization_id, folder_id, source_name, price, pack_qty, unit_code) VALUES ($1, $2, $3, 10, 1, 'kg')", [ORG, folder, name]);
+}
+await as(BUYER);
+await db.query("UPDATE public.suppliers SET name = 'ตลาดไท' WHERE id = $1", [supplier]);
+const sources = (await db.query("SELECT source_name FROM public.price_quotes ORDER BY source_name")).rows.map((row) => row.source_name);
+check("the price book follows the new name, other sources stay", sources.length === 3 && sources.filter((name) => name === "ตลาดไท").length === 2 && sources.includes("ร้านอื่น"), JSON.stringify(sources));
+await as(OWNER);
+
 console.log("== true cost items and settings");
 const insertItem = (item, org = ORG) => db.query(
   `INSERT INTO public.true_cost_items (organization_id, description, basis, price, pack_qty, qty_used, skip_if_packaged, is_estimate, note)
@@ -195,7 +295,15 @@ await asAdmin();
 console.log("== scripts/audit-security.sql on the complete install");
 const audit = (await db.query(readFileSync(resolve(root, "scripts/audit-security.sql"), "utf8"))).rows;
 const failing = audit.filter((row) => row.status === "FAIL");
+check("the first migration files are checked too", audit.find((row) => row.no === 59)?.status === "OK");
 check("no FAIL row", audit.length > 10 && failing.length === 0, JSON.stringify(failing.map((row) => [row.no, row.detail])));
+
+await db.exec("BEGIN; DROP TABLE public.channel_ratings; DROP TRIGGER suppliers_rename_price_quotes ON public.suppliers");
+const holes = (await db.query(readFileSync(resolve(root, "scripts/audit-security.sql"), "utf8"))).rows;
+await db.exec("ROLLBACK");
+const hole = (no) => holes.find((row) => row.no === no);
+check("the audit names the file that is missing", hole(59).status === "FAIL" && /202612090010/.test(hole(59).fix) && !/202612090009/.test(hole(59).fix)
+  && hole(58).status === "FAIL" && hole(58).detail === "trigger suppliers_rename_price_quotes", JSON.stringify([hole(58), hole(59)]));
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

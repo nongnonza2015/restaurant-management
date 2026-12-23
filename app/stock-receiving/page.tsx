@@ -39,7 +39,9 @@ const RPC_ERROR_HINTS: Array<[RegExp, string]> = [
   [/Supplier not found/i, "ไม่พบผู้จำหน่ายที่เลือก หรือถูกปิดใช้งาน"],
   [/Every item needs/i, "กรอกข้อมูลไม่ครบ (วัตถุดิบ หน่วย จำนวน ราคา Lot และวันหมดอายุ)"],
   [/Ingredient not found/i, "ไม่พบวัตถุดิบ หรือวัตถุดิบถูกปิดใช้งาน — เปิดใช้งานที่หน้าวัตถุดิบก่อน"],
-  [/Lot codes must be unique/i, "ใบรับเดียวกันใช้เลขล็อตซ้ำกันไม่ได้ เติมอะไรต่อท้ายให้ต่างกัน เช่น 2312-ไก่ กับ 2312-ไข่"],
+  // Before 202612230001 the database refused equal lot codes for different ingredients too.
+  [/Lot codes must be unique within/i, "ใบรับเดียวกันใช้เลขล็อตซ้ำกันไม่ได้ เติมอะไรต่อท้ายให้ต่างกัน เช่น 2312-ไก่ กับ 2312-ไข่"],
+  [/Lot codes must be unique/i, "วัตถุดิบเดียวกันในใบรับเดียวใช้เลขล็อตซ้ำกันไม่ได้ เติมอะไรต่อท้ายให้ต่างกัน เช่น 2312-1 กับ 2312-2"],
   [/incompatible with ingredient base unit/i, "หน่วยที่ซื้อเข้ากับหน่วยหลักของวัตถุดิบไม่ได้ (เช่น ลิตร กับ กรัม)"],
   [/Unit conversion is not configured/i, "ยังไม่ได้ตั้งค่าการแปลงหน่วยของวัตถุดิบนี้ — ไปตั้งที่หน้า Unit Conversions หรือเลือกหน่วยหลักแทน"],
   [/Expired inventory/i, "วันหมดอายุเลยมาแล้ว"],

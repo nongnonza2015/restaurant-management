@@ -371,7 +371,7 @@ export default function IngredientsPage() {
         );
       } else if (/base unit cannot change/i.test(result.error.message)) {
         setPageError(
-          "เปลี่ยนหน่วยหลักไม่ได้ เพราะวัตถุดิบนี้มีประวัติสต็อกแล้ว ถ้าหน่วยผิดให้สร้างวัตถุดิบใหม่ด้วยหน่วยที่ถูกต้อง"
+          "เปลี่ยนหน่วยหลักไม่ได้ เพราะวัตถุดิบนี้มีสต็อก อยู่ในสูตร หรืออยู่ในใบสั่งซื้อที่ยังไม่ปิด ถ้าหน่วยผิดให้สร้างวัตถุดิบใหม่ด้วยหน่วยที่ถูกต้อง"
         );
       } else if (/estimated_(unit_)?cost/.test(result.error.message)) {
         setPageError("ยังใช้ราคาประเมินไม่ได้ " + TRUE_COST_MIGRATION_HINT);
@@ -411,13 +411,19 @@ export default function IngredientsPage() {
 
   async function checkUnitLocked(ingredientId: string) {
     lockCheckFor.current = ingredientId;
-    setUnitLocked(true); // stay locked until we know there is no stock history
-    const { count, error } = await supabase
-      .from("inventory_lots")
-      .select("id", { count: "exact", head: true })
-      .eq("organization_id", organizationId)
-      .eq("ingredient_id", ingredientId);
-    if (lockCheckFor.current === ingredientId) setUnitLocked(Boolean(error) || (count ?? 0) > 0);
+    setUnitLocked(true); // stay locked until we know nothing uses the unit
+    // The same places the database checks (ingredients_keep_base_unit): all of them store amounts in this unit.
+    const [lots, recipes, orders] = await Promise.all([
+      supabase.from("inventory_lots").select("id", { count: "exact", head: true })
+        .eq("organization_id", organizationId).eq("ingredient_id", ingredientId),
+      supabase.from("menu_recipe_items").select("ingredient_id", { count: "exact", head: true })
+        .eq("organization_id", organizationId).eq("ingredient_id", ingredientId),
+      supabase.from("purchase_order_items").select("id, purchase_orders!inner(status)", { count: "exact", head: true })
+        .eq("organization_id", organizationId).eq("ingredient_id", ingredientId)
+        .in("purchase_orders.status", ["draft", "submitted", "approved", "partially_received"]),
+    ]);
+    if (lockCheckFor.current !== ingredientId) return;
+    setUnitLocked([lots, recipes, orders].some(({ count, error }) => Boolean(error) || (count ?? 0) > 0));
   }
 
   function handleEdit(item: Ingredient) {
@@ -779,7 +785,7 @@ export default function IngredientsPage() {
                 </select>
                 {unitLocked && (
                   <p className="mt-1 text-xs text-slate-600">
-                    วัตถุดิบนี้มีสต็อกแล้ว จึงเปลี่ยนหน่วยฐานไม่ได้ (ยอดเดิมบันทึกเป็นหน่วยนี้) · ถ้าซื้อเป็นกิโล ให้ตั้งที่หน้าแปลงหน่วยแทน
+                    เปลี่ยนหน่วยฐานไม่ได้ เพราะวัตถุดิบนี้มีสต็อก อยู่ในสูตร หรืออยู่ในใบสั่งซื้อที่ยังไม่ปิด (ตัวเลขเดิมบันทึกเป็นหน่วยนี้) ถ้าหน่วยผิดให้สร้างวัตถุดิบใหม่
                   </p>
                 )}
               </div>

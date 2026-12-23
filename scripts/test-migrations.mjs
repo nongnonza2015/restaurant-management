@@ -668,6 +668,107 @@ for (const file of ["202612190002_true_cost_and_menu_set.sql", "202612190003_exp
   check(`${file} can be run again`, e === null, e?.message);
 }
 
+console.log("== orders, GP and costs (202612230001)");
+// Closing orders, costs, units, lots and supplier names are tested on a complete database in test-costing.mjs.
+await db.exec(`
+  ALTER TABLE public.inventory_lots ADD COLUMN remaining_qty_base numeric, ADD COLUMN unit_cost_base numeric, ADD COLUMN expiry_date date;
+  CREATE TABLE public.menu_recipe_items (organization_id uuid, ingredient_id uuid);
+  CREATE TABLE public.purchase_orders (organization_id uuid, id uuid, status text);
+  CREATE TABLE public.purchase_order_items (organization_id uuid, purchase_order_id uuid, ingredient_id uuid);
+  ALTER TABLE public.menu_recipe_items ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.purchase_orders ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.purchase_order_items ENABLE ROW LEVEL SECURITY;
+`);
+await db.exec(read("202612090003_receiving_conversion.sql"));
+await db.exec(`REVOKE ALL ON FUNCTION public.receive_stock(uuid, uuid, text, text, uuid, jsonb),
+  public.receive_purchase_order_stock(uuid, text, text, uuid, jsonb) FROM PUBLIC`);
+await db.exec(`DROP FUNCTION public.get_recipe_total_cost(uuid, text); ${fixedRecipeCost}`);
+await db.exec("DELETE FROM public.sales_channel_settings; DELETE FROM public.accounting_locks");
+const gpDay = async (channel, date) => (await db.query(
+  `SELECT gp_percent AS gp, net_received AS net FROM public.daily_sales_summaries WHERE channel = $1 AND sale_date = $2`, [channel, date])).rows[0];
+await save("grab", "2024-05-01", 70);                       // the transfer typed in before GP was set
+await save("grab", "2024-05-02", null, 0, 5);               // a day without dishes
+await save("grab", "2024-04-30", 70);
+await db.exec(`INSERT INTO public.accounting_locks (organization_id, closed_through, updated_by) VALUES ('${org}', '2024-04-30', '${user}')`);
+await settings([{ channel: "grab", gp_percent: 32.1 }, { channel: "shopee", gp_percent: 0 }]);
+await save("shopee", "2024-05-01", null);
+r = (await save("grab", "2024-05-01", null, 10)).rows[0].r;
+check("(baseline, before 202612230001) the day keeps 0% after GP is set: 1,000 instead of 679", near(r.net_received, 1000), JSON.stringify(r));
+await save("grab", "2024-05-01", 70);
+
+// The functions installed in the real database may be laid out differently from the files here (that stopped
+// 202612090012), and 202612090006 may have been run after 0007, which takes ShopeeFood out again without a word.
+const insideTransaction = read("202612230001_orders_gp_and_costs.sql").replace(/^(BEGIN|COMMIT);\r?$/gm, "");
+const installed = async (name) => (await db.query(
+  `SELECT pg_get_functiondef(p.oid) AS src FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = $1`, [name])).rows[0].src;
+const patchedFunctions = ["save_daily_sales", "delete_payout_batch", "receive_purchase_order_stock"];
+for (const [how, format] of Object.entries({
+  "Windows line ends": (source) => source.replace(/\r?\n/g, "\r\n"),
+  "no spaces around signs": (source) => source.replace(/ *(:=|<>|[*/(),]) */g, "$1"),
+  "small letters and one word per line": (source) => source
+    .replace(/\b(INSERT INTO|SET|EXCLUDED|COALESCE|SELECT|DISTINCT)\b/g, (word) => word.toLowerCase().replace(" ", "\n        "))
+    .replace(/ ([*/]) /g, "\n        $1\n        "),
+})) {
+  await db.exec("BEGIN");
+  for (const name of patchedFunctions) {
+    const [head, body] = (await installed(name)).split("AS $function$");
+    if (format(body) === body) throw new Error(`${name}: "${how}" changes nothing`);
+    await db.exec(`${head}AS $function$${format(body)}`);
+  }
+  e = await fails(() => db.exec(insideTransaction));
+  const sources = e ? [] : await Promise.all(patchedFunctions.map(installed));
+  r = e ? null : (await save("grab", "2024-05-01", null, 10)).rows[0].r;
+  await db.exec("ROLLBACK");
+  check(`the file also changes functions with ${how} (679, not 1,000)`, !e && near(r.net_received, 679)
+    && /COALESCE\(s\.gp_percent, 0\)/.test(sources[1]) && /unique per ingredient/.test(sources[2]), e?.message ?? JSON.stringify(r));
+}
+const withoutShopee = async () => db.exec((await installed("save_daily_sales")).replace("'grab', 'shopee', 'walkin'", "'grab', 'walkin'"));
+await db.exec("BEGIN");
+await withoutShopee();
+await db.exec("SAVEPOINT before_file");
+e = await fails(() => save("shopee", "2024-05-05", 70));
+check("(baseline) with 0006 run after 0007, ShopeeFood sales are refused", /Invalid daily sales/.test(e?.message ?? ""), e?.message);
+await db.exec("ROLLBACK TO before_file");
+await db.exec(insideTransaction);
+e = await fails(() => save("shopee", "2024-05-05", 70));
+check("the file lets ShopeeFood be recorded again", e === null, e?.message);
+await db.exec("ROLLBACK");
+
+await db.exec(read("202612230001_orders_gp_and_costs.sql"));
+await db.exec(read("202612230001_orders_gp_and_costs.sql"));
+await db.exec("BEGIN");
+await withoutShopee();
+await db.exec(insideTransaction);
+e = await fails(() => save("shopee", "2024-05-05", 70));
+check("also when the file had been run before", e === null, e?.message);
+await db.exec("ROLLBACK");
+check("202612230001 runs twice without error", true);
+let gpRows = [await gpDay("grab", "2024-05-01"), await gpDay("grab", "2024-05-02"), await gpDay("grab", "2024-04-30"), await gpDay("shopee", "2024-05-01")];
+check("stored days without a GP are marked, no amount changes, closed periods and a real 0% stay",
+  gpRows[0].gp === null && near(gpRows[0].net, 70) && gpRows[1].gp === null && near(gpRows[1].net, -5)
+    && Number(gpRows[2].gp) === 0 && gpRows[2].gp !== null && gpRows[3].gp !== null && Number(gpRows[3].gp) === 0, JSON.stringify(gpRows));
+r = (await save("grab", "2024-05-01", null, 10)).rows[0].r;
+check("clearing the typed transfer now uses the GP that was set later (1,000 x 0.679 = 679)", near(r.net_received, 679), JSON.stringify(r));
+r = (await save("grab", "2024-05-02", null, 10)).rows[0].r;
+check("so does a day that was first saved without dishes", near(r.net_received, 679), JSON.stringify(r));
+await settings([{ channel: "grab", gp_percent: 20 }, { channel: "shopee", gp_percent: 30 }]);
+r = (await save("grab", "2024-05-01", null, 10)).rows[0].r;
+const freeDay = (await save("shopee", "2024-05-01", null, 10)).rows[0].r;
+check("a day with a GP still keeps it, also when it is a real 0%", near(r.net_received, 679) && near(freeDay.net_received, 1000), JSON.stringify([r, freeDay]));
+await settings([{ channel: "grab", gp_percent: null }]);
+await save("grab", "2024-05-03", 70);
+e = await fails(() => save("grab", "2024-05-03", null, 10));
+check("with GP still unset, clearing the transfer is refused instead of counting 0%", /GP is not set/.test(e?.message ?? ""), e?.message);
+await save("grab", "2024-05-04", null, 0, 5);
+r = (await reconcile("grab", "2024-05-04", "2024-05-04", "2024-05-05", 10)).rows[0].r;
+await db.query("SELECT public.delete_payout_batch($1, $2)", [org, r.batch_id]);
+check("undoing a transfer works for a day without a GP", near((await gpDay("grab", "2024-05-04")).net, -5), JSON.stringify(await gpDay("grab", "2024-05-04")));
+r = (await save("walkin", "2024-05-03", null, 2)).rows[0].r;
+check("the walk-in channel still needs no GP", near(r.net_received, 200) && Number((await gpDay("walkin", "2024-05-03")).gp) === 0, JSON.stringify(r));
+await db.exec(`DELETE FROM public.accounting_locks; DELETE FROM public.daily_sales_summaries WHERE sale_date < '2025-01-01'; DELETE FROM public.sales_channel_settings`);
+await db.exec(`DROP FUNCTION public.get_recipe_total_cost(uuid, text)`);
+await db.exec(read("202612190002_true_cost_and_menu_set.sql")); // put the real cost function back for the audit
+
 console.log("== scripts/audit-security.sql");
 await db.exec(`
   CREATE TABLE public.organization_members (organization_id uuid, user_id uuid, role text);
@@ -690,10 +791,16 @@ const auditSql = readFileSync(resolve(root, "scripts/audit-security.sql"), "utf8
 const auditRows = (await db.query(auditSql)).rows;
 const byNo = Object.fromEntries(auditRows.map((r) => [r.no, r]));
 check("the security audit script runs and ends with a summary row", !!byNo[99], JSON.stringify(auditRows.map((r) => r.no)));
-const failing = auditRows.filter((r) => r.status === "FAIL" && r.no !== 99);
+const failing = auditRows.filter((r) => r.status === "FAIL" && r.no !== 99 && r.no !== 59); // 59: not all of the first files are run here, see test-costing.mjs
 check("a database with every migration applied has no FAIL row", failing.length === 0,
   JSON.stringify(failing.map((r) => [r.no, r.detail])));
-const migrationChecks = [50, 51, 52, 53, 54, 55, 56, 57].map((n) => byNo[n]);
+await db.exec("BEGIN");
+await withoutShopee();
+const missingShopee = (await db.query(auditSql)).rows.find((row) => row.no === 51);
+await db.exec("ROLLBACK");
+check("the audit flags a save_daily_sales that refuses ShopeeFood",
+  missingShopee?.status === "FAIL" && /ShopeeFood/.test(missingShopee.detail) && /202612230001/.test(missingShopee.fix), JSON.stringify(missingShopee));
+const migrationChecks = [50, 51, 52, 53, 54, 55, 56, 57, 58].map((n) => byNo[n]);
 check("every migration check passes (functions, triggers, sales, payout, promotion, bulk price, true cost and supplier promotion versions)",
   migrationChecks.every((row) => row?.status === "OK"), JSON.stringify(migrationChecks));
 

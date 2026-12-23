@@ -28,6 +28,13 @@ export function zeroPriceQuestion(names: string[]): string {
   return `ราคา 0 บาท: ${names.join(", ")}\n\nถ้าไม่ใช่ของแถม ต้นทุนเมนูที่ใช้ของนี้จะต่ำกว่าจริง\nกดตกลงเฉพาะเมื่อได้ของนี้มาฟรี`;
 }
 
+/** Asked before a purchase order is cancelled, or closed while part of it has not arrived. */
+export function closeOrderQuestion(poNumber: string, supplier: string, partlyReceived: boolean): string {
+  return partlyReceived
+    ? `ปิดใบ ${poNumber} (${supplier}) โดยไม่รอของที่เหลือ?\n\nของที่รับเข้าคลังแล้วยังอยู่ครบ แต่จะรับของเพิ่มตามใบนี้ไม่ได้อีก`
+    : `ยกเลิกใบ ${poNumber} (${supplier})?\n\nยกเลิกแล้วรับของตามใบนี้ไม่ได้ ถ้าส่งใบให้ผู้จำหน่ายแล้ว อย่าลืมแจ้งด้วย`;
+}
+
 /** Something to buy, in the ingredient's stock unit (g, ml, piece). */
 export type Need = { ingredientId: string; qty: number };
 

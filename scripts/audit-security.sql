@@ -37,7 +37,8 @@ expected_functions(name, migration) AS (
         ('set_accounting_lock', '202612090014_audit_log_and_period_close.sql'),
         ('get_sales_quantities', '202612090015_sales_quantities_for_prep.sql'),
         ('delete_unused_item', '202612190001_delete_unused_items.sql'),
-        ('import_menu_set', '202612190002_true_cost_and_menu_set.sql')
+        ('import_menu_set', '202612190002_true_cost_and_menu_set.sql'),
+        ('close_purchase_order', '202612230001_orders_gp_and_costs.sql')
 ),
 results AS (
 
@@ -151,11 +152,12 @@ results AS (
            CASE WHEN count(*) = 0 THEN 'OK' ELSE 'FAIL' END,
            COALESCE(string_agg(
                CASE WHEN f.prosrc NOT LIKE '%GP is not set%' THEN 'ไม่มีตัวกันค่า GP ว่าง (0011) ' ELSE '' END
-               || CASE WHEN f.prosrc NOT LIKE '%walkin%' THEN 'ไม่รู้จักช่องทางหน้าร้าน (0012)' ELSE '' END, '; '), '-'),
-           'รัน 202612090011_harden_sales_and_units.sql และ 202612090012_walkin_channel.sql'
+               || CASE WHEN f.prosrc NOT LIKE '%walkin%' THEN 'ไม่รู้จักช่องทางหน้าร้าน (0012) ' ELSE '' END
+               || CASE WHEN f.prosrc NOT LIKE '%shopee%' THEN 'บันทึกยอด ShopeeFood ไม่ได้ (0006 รันหลัง 0007)' ELSE '' END, '; '), '-'),
+           'รัน 202612090011_harden_sales_and_units.sql และ 202612090012_walkin_channel.sql · ถ้าขาด ShopeeFood รัน 202612230001_orders_gp_and_costs.sql'
     FROM public_functions f
     WHERE f.proname = 'save_daily_sales'
-      AND (f.prosrc NOT LIKE '%GP is not set%' OR f.prosrc NOT LIKE '%walkin%')
+      AND (f.prosrc NOT LIKE '%GP is not set%' OR f.prosrc NOT LIKE '%walkin%' OR f.prosrc NOT LIKE '%shopee%')
 
     UNION ALL
     SELECT 52, 'trigger ป้องกันข้อมูลที่ยังไม่ได้ติดตั้ง',
@@ -254,6 +256,68 @@ results AS (
             WHERE k.conrelid = to_regclass('public.price_quotes')
               AND k.conname = 'price_quotes_promo_dates_check'))
     ) AS w(name, present)
+    WHERE NOT w.present
+
+    UNION ALL
+    SELECT 58, 'ปิดใบสั่งซื้อ GP ที่ยังไม่ตั้ง ต้นทุนล็อตหมดอายุ และชื่อผู้จำหน่าย ยังติดตั้งไม่ครบ',
+           CASE WHEN count(*) = 0 THEN 'OK' ELSE 'FAIL' END,
+           COALESCE(string_agg(w.name, ', ' ORDER BY w.name), '-'),
+           'รัน 202612230001_orders_gp_and_costs.sql'
+    FROM (VALUES
+        ('ฟังก์ชัน close_purchase_order', EXISTS (SELECT 1 FROM public_functions f WHERE f.proname = 'close_purchase_order')),
+        ('GP ที่ยังไม่ตั้งใน save_daily_sales', EXISTS (
+            SELECT 1 FROM public_functions f
+            WHERE f.proname = 'save_daily_sales' AND f.prosrc LIKE '%gp_percent = EXCLUDED.gp_percent%')),
+        ('ต้นทุนไม่รวมล็อตหมดอายุ ingredient_current_unit_cost', COALESCE(
+            pg_get_viewdef(to_regclass('public.ingredient_current_unit_cost')) LIKE '%expiry_date%', false)),
+        ('หน่วยหลักของวัตถุดิบที่อยู่ในสูตร prevent_base_unit_change_with_stock', EXISTS (
+            SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid = f.pronamespace
+            WHERE n.nspname = 'private' AND f.proname = 'prevent_base_unit_change_with_stock'
+              AND f.prosrc LIKE '%menu_recipe_items%')),
+        ('เลขล็อตซ้ำต่างวัตถุดิบใน receive_purchase_order_stock', EXISTS (
+            SELECT 1 FROM public_functions f
+            WHERE f.proname = 'receive_purchase_order_stock' AND f.prosrc LIKE '%unique per ingredient%')),
+        ('trigger suppliers_rename_price_quotes', EXISTS (
+            SELECT 1 FROM pg_trigger t WHERE t.tgname = 'suppliers_rename_price_quotes' AND NOT t.tgisinternal))
+    ) AS w(name, present)
+    WHERE NOT w.present
+
+    UNION ALL
+    SELECT 59, 'ไฟล์ SQL รุ่นแรก ๆ ที่ยังติดตั้งไม่ครบ',
+           CASE WHEN count(*) = 0 THEN 'OK' ELSE 'FAIL' END,
+           COALESCE(string_agg(w.name, ', ' ORDER BY w.migration), '-'),
+           'รันไฟล์ตามลำดับ: ' || COALESCE(string_agg(DISTINCT w.migration, ', '), '-')
+    FROM (VALUES
+        ('202612040002', 'อัปเดตหน้าผู้จำหน่ายทันที (realtime)', EXISTS (
+            SELECT 1 FROM pg_publication_tables p
+            WHERE p.pubname = 'supabase_realtime' AND p.schemaname = 'public' AND p.tablename = 'suppliers')),
+        ('202612040004', 'ตารางใบสั่งซื้อ', to_regclass('public.purchase_order_items') IS NOT NULL),
+        ('202612040007', 'ฟังก์ชัน create_menu_recipe', EXISTS (SELECT 1 FROM public_functions f WHERE f.proname = 'create_menu_recipe')),
+        ('202612080007', 'ฟังก์ชัน update_menu_recipe', EXISTS (SELECT 1 FROM public_functions f WHERE f.proname = 'update_menu_recipe')),
+        ('202612080008', 'ฟังก์ชัน record_stock_count', EXISTS (SELECT 1 FROM public_functions f WHERE f.proname = 'record_stock_count')),
+        ('202612090003', 'private.receive_stock ที่ใช้ตัวคูณหน่วยของใบสั่งซื้อ', EXISTS (
+            SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid = f.pronamespace
+            WHERE n.nspname = 'private' AND f.proname = 'receive_stock' AND f.pronargs = 7)),
+        ('202612090004', 'ตัวตรวจค่า price_quotes_finite_values', EXISTS (
+            SELECT 1 FROM pg_constraint k WHERE k.conrelid = to_regclass('public.price_quotes')
+              AND k.conname = 'price_quotes_finite_values')),
+        ('202612090005', 'trigger production_batch_has_consumption', EXISTS (
+            SELECT 1 FROM pg_trigger t WHERE t.tgname = 'production_batch_has_consumption' AND NOT t.tgisinternal)),
+        ('202612090006', 'คอลัมน์ daily_sales_items.has_missing_cost', EXISTS (
+            SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass('public.daily_sales_items')
+              AND a.attname = 'has_missing_cost' AND NOT a.attisdropped)),
+        ('202612090007', 'ช่องทาง ShopeeFood', EXISTS (
+            SELECT 1 FROM pg_constraint k WHERE k.conrelid = to_regclass('public.daily_sales_summaries')
+              AND k.contype = 'c' AND pg_get_constraintdef(k.oid) LIKE '%shopee%')),
+        ('202612090009', 'คอลัมน์ price_quotes.shipping_amount', EXISTS (
+            SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass('public.price_quotes')
+              AND a.attname = 'shipping_amount' AND NOT a.attisdropped)),
+        ('202612090010', 'ตารางโปรโมชันและคะแนนร้าน', to_regclass('public.promotions') IS NOT NULL
+            AND to_regclass('public.channel_ratings') IS NOT NULL),
+        ('202612090016', 'สิทธิ์ของ validate_ingredient_unit_conversion', NOT EXISTS (
+            SELECT 1 FROM public_functions f WHERE f.proname = 'validate_ingredient_unit_conversion'
+              AND has_function_privilege('anon', f.oid, 'EXECUTE')))
+    ) AS w(migration, name, present)
     WHERE NOT w.present
 )
 SELECT no, check_name, status, detail, fix

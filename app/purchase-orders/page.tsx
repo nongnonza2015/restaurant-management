@@ -13,7 +13,8 @@ import {
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { formatThaiDate } from "@/lib/format";
-import { zeroPriceQuestion } from "@/lib/purchase";
+import { closeOrderQuestion, zeroPriceQuestion } from "@/lib/purchase";
+import { isMissingFeature } from "@/lib/finance";
 
 type Role = "owner" | "manager" | "purchasing" | "kitchen";
 
@@ -36,6 +37,7 @@ type PurchaseOrder = {
   created_by: string;
   submitted_at: string | null;
   approved_at: string | null;
+  cancelled_at: string | null;
 };
 
 type Supplier = {
@@ -85,6 +87,18 @@ const STATUS_STYLES: Record<string, string> = {
   cancelled: "bg-red-100 text-red-700",
 };
 
+/** What to tell the user when the status could not be changed. */
+function describeError(error: { code?: string; message: string }) {
+  if (isMissingFeature(error)) {
+    return "ยังยกเลิกใบสั่งซื้อจากหน้านี้ไม่ได้ กรุณารันไฟล์ supabase/pending/RUN-2026-12-23.sql ใน Supabase (SQL Editor) ก่อน";
+  }
+  if (/already closed|Only (draft|submitted) purchase orders/i.test(error.message)) {
+    return "สถานะของใบนี้เปลี่ยนไปแล้ว กดโหลดใหม่เพื่อดูสถานะล่าสุด";
+  }
+  if (error.code === "42501" || /permission|Only owner/i.test(error.message)) return "บัญชีนี้ไม่มีสิทธิ์เปลี่ยนสถานะของใบนี้";
+  return error.message;
+}
+
 function formatCurrency(value: number) {
   return new Intl.NumberFormat("th-TH", {
     style: "currency",
@@ -124,7 +138,7 @@ export default function PurchaseOrdersPage() {
       const [orders, suppliers, warehouses, ingredients, items] = await Promise.all([
         readAll<PurchaseOrder>((from, to) => supabase
           .from("purchase_orders")
-          .select("id, organization_id, warehouse_id, supplier_id, po_number, status, expected_delivery_date, notes, created_at, created_by, submitted_at, approved_at")
+          .select("id, organization_id, warehouse_id, supplier_id, po_number, status, expected_delivery_date, notes, created_at, created_by, submitted_at, approved_at, cancelled_at")
           .eq("organization_id", orgId)
           .order("created_at", { ascending: false })
           .order("id")
@@ -285,13 +299,16 @@ export default function PurchaseOrdersPage() {
 
   async function updateStatus(
     order: PurchaseOrderRow,
-    action: "submit" | "approve"
+    action: "submit" | "approve" | "close"
   ) {
     const purchaseOrderId = order.id;
     if (action === "approve") {
       const free = order.items.filter((item) => Number(item.unit_price) === 0).map((item) => item.ingredient_name);
       if (free.length && !window.confirm(zeroPriceQuestion(free))) return;
     }
+
+    const partlyReceived = order.items.some((item) => Number(item.received_qty_base) > 0);
+    if (action === "close" && !window.confirm(closeOrderQuestion(order.po_number, order.supplier_name, partlyReceived))) return;
 
     setError("");
     setSuccess("");
@@ -300,6 +317,7 @@ export default function PurchaseOrdersPage() {
     const rpcName = {
       submit: "submit_purchase_order",
       approve: "approve_purchase_order",
+      close: "close_purchase_order",
     }[action];
 
     const { error: rpcError } = await supabase.rpc(
@@ -310,7 +328,7 @@ export default function PurchaseOrdersPage() {
     );
 
     if (rpcError) {
-      setError(rpcError.message);
+      setError(describeError(rpcError));
       setSavingId("");
       return;
     }
@@ -318,6 +336,7 @@ export default function PurchaseOrdersPage() {
     setSuccess(`${{
       submit: "ส่งขออนุมัติแล้ว",
       approve: "อนุมัติแล้ว รับของได้ที่หน้ารับวัตถุดิบ",
+      close: partlyReceived ? "ปิดใบแล้ว ไม่รอของที่เหลือ" : "ยกเลิกใบสั่งซื้อแล้ว",
     }[action]} · ${order.po_number}`);
 
     try {
@@ -499,8 +518,9 @@ export default function PurchaseOrdersPage() {
                               "bg-slate-100 text-slate-700")
                           }
                         >
-                          {STATUS_LABELS[order.status] ??
-                            order.status}
+                          {order.status === "received" && order.cancelled_at
+                            ? "ปิดแล้ว รับไม่ครบ"
+                            : STATUS_LABELS[order.status] ?? order.status}
                         </span>
                       </td>
 
@@ -537,6 +557,18 @@ export default function PurchaseOrdersPage() {
                                   : "อนุมัติ"}
                               </button>
                             )}
+
+                          {(order.status === "draft" ? canSubmit
+                            : canApprove && order.status !== "received" && order.status !== "cancelled") && (
+                            <button
+                              type="button"
+                              disabled={savingId === order.id}
+                              onClick={() => void updateStatus(order, "close")}
+                              className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                            >
+                              {order.status === "partially_received" ? "ปิดใบ ไม่รอที่เหลือ" : "ยกเลิก"}
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

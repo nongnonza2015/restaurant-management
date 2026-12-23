@@ -139,12 +139,14 @@ function buildQuery(catalog, tableName, query, values) {
     return `t.${ident(name)}`;
   };
 
+  const joined = new Map(); // tables embedded with !inner: rows without a match are left out
   const select = splitList(query.get("select") ?? "*").map((part) => {
     if (part === "*") return "t.*";
     const [, alias, name, hint, inner] = /^(?:([\w]+):)?([\w]+)(?:!([\w]+))?(?:\((.*)\))?$/s.exec(part) ?? [];
     if (!name) throw unsupported(`select=${part}`);
     if (inner === undefined) return `${column(name)}${alias ? ` AS ${ident(alias)}` : ""}`;
-    const links = catalog.links.filter((link) => link.from === tableName && link.to === name && (!hint || link.name === hint));
+    const isInner = hint === "inner";
+    const links = catalog.links.filter((link) => link.from === tableName && link.to === name && (!hint || isInner || link.name === hint));
     if (links.length > 1) throw new ApiError(300, "PGRST201", `Could not embed because more than one relationship was found for '${tableName}' and '${name}'`);
     if (!links.length) throw new ApiError(400, "PGRST200", `Could not find a relationship between '${tableName}' and '${name}' in the schema cache`);
     const columns = splitList(inner).map((item) => {
@@ -152,15 +154,21 @@ function buildQuery(catalog, tableName, query, values) {
       return `e.${ident(item)}`;
     });
     const on = links[0].on.map(([from, to]) => `e.${ident(to)} = t.${ident(from)}`).join(" AND ");
+    if (isInner) joined.set(alias ?? name, { name, on });
     return `(SELECT row_to_json(x) FROM (SELECT ${columns.join(", ")} FROM public.${ident(name)} e WHERE ${on}) x) AS ${ident(alias ?? name)}`;
   }).join(", ");
 
   const filters = [];
-  for (const [name, text] of query) {
-    if (["select", "order", "limit", "offset", "on_conflict", "columns"].includes(name)) continue;
+  const joinFilters = new Map([...joined.keys()].map((key) => [key, []]));
+  for (const [path, text] of query) {
+    if (["select", "order", "limit", "offset", "on_conflict", "columns"].includes(path)) continue;
+    const [name, embedded] = path.split(".").reverse();
+    const join = embedded === undefined ? null : joined.get(embedded);
+    if (join === undefined) throw unsupported(`the filter ${path}=${text.slice(0, 60)}`);
+    if (join && !catalog.tables[join.name].columns[name]) throw new ApiError(400, "42703", `column ${join.name}.${name} does not exist`);
     const [, not, operator, value] = /^(not\.)?([a-z]+)\.(.*)$/s.exec(text) ?? [];
-    const target = column(name);
-    const type = table.columns[name];
+    const target = join ? `e.${ident(name)}` : column(name);
+    const type = (join ? catalog.tables[join.name] : table).columns[name];
     let sql;
     if (OPERATORS[operator]) sql = `${target} ${OPERATORS[operator]} ${typed(value, type)}`;
     else if (operator === "is" && ["null", "true", "false"].includes(value)) sql = `${target} IS ${value.toUpperCase()}`;
@@ -168,7 +176,10 @@ function buildQuery(catalog, tableName, query, values) {
       const list = splitList(value.slice(1, -1)).map((item) => item.replace(/^"(.*)"$/s, "$1").replace(/\\(.)/g, "$1"));
       sql = list.length ? `${target} IN (${list.map((item) => typed(item, type)).join(", ")})` : "false";
     } else throw unsupported(`the filter ${name}=${text.slice(0, 60)}`);
-    filters.push(not ? `NOT (${sql})` : sql);
+    (join ? joinFilters.get(embedded) : filters).push(not ? `NOT (${sql})` : sql);
+  }
+  for (const [key, { name, on }] of joined) {
+    filters.push(`EXISTS (SELECT 1 FROM public.${ident(name)} e WHERE ${[on, ...joinFilters.get(key)].join(" AND ")})`);
   }
 
   const order = splitList(query.get("order") ?? "").map((part) => {
