@@ -110,7 +110,7 @@ export default function BudgetPlanner({ cart, onApply, onClose }: {
                 <span>เหลือ {baht(limit - proposed.grandTotal)}</span>
               </div>
               {proposed.count > 1 && (proposed.deliveryFee
-                ? <p className={s.muted}>ส่งที่เดียวกัน ค่าส่งเฉลี่ย {baht(proposed.deliveryFee / proposed.count)} ต่อกล่อง เพิ่มอีก {proposed.toFreeDelivery} กล่องจะส่งฟรี เปิดตะกร้าแล้วกด “หารค่าส่งกับเพื่อน” เพื่อดูยอดแยกตามเมนู</p>
+                ? <p className={s.muted}>ส่งที่เดียวกัน ค่าส่งเฉลี่ย {baht(proposed.deliveryFee / proposed.count)} ต่อกล่อง เพิ่มอีก {proposed.toFreeDelivery} กล่องจะส่งฟรี เปิดตะกร้าแล้วกด “แยกยอดให้เพื่อน” เพื่อดูยอดของแต่ละคน</p>
                 : <p className={s.muted}>ครบ {FREE_DELIVERY_BOXES} กล่องส่งฟรี เปิดตะกร้าแล้วกด “แยกยอดให้เพื่อน” เพื่อดูยอดของแต่ละคน</p>)}
             </>}
             {!menuConfirmed && <p className={s.notice}>คำนวณจากเมนูและราคาตัวอย่าง</p>}
