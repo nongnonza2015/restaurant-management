@@ -12,6 +12,7 @@ import {
 } from "@/lib/bulk-price";
 import { readPriceQuotes } from "@/lib/price-quotes";
 import { SHOP_NAME_EN } from "@/lib/brand";
+import { useBangkokToday } from "@/lib/use-today";
 import type { SheetSpec } from "@/lib/xlsx";
 import { ExcelDownloadButton } from "@/components/excel-download-button";
 import { FlexibleChart } from "@/components/charts/flexible-chart";
@@ -93,7 +94,6 @@ const MIGRATION_HINT =
 const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
 const number = new Intl.NumberFormat("th-TH", { maximumFractionDigits: 3 });
 const thaiDate = new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeZone: "UTC" });
-const bangkokDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Bangkok" });
 
 function describeError(error: { code?: string; message: string }) {
   if (error.code === "42P01" || error.code === "PGRST205") return MIGRATION_HINT;
@@ -140,8 +140,9 @@ export default function PriceComparePage() {
   const [price, setPrice] = useState("");
   const [packQty, setPackQty] = useState("");
   const [unitCode, setUnitCode] = useState("kg");
-  // Set to today in the effect below: reading the clock during render breaks prerendering.
-  const [observedOn, setObservedOn] = useState("");
+  const today = useBangkokToday();
+  const [pickedDay, setPickedDay] = useState("");
+  const observedOn = pickedDay || today;
   const [url, setUrl] = useState("");
   const [note, setNote] = useState("");
   const [discount, setDiscount] = useState("");
@@ -153,7 +154,6 @@ export default function PriceComparePage() {
   const [netCostReady, setNetCostReady] = useState(true);
   const [bulkReady, setBulkReady] = useState(true);
   const [promoReady, setPromoReady] = useState(true);
-  const [today, setToday] = useState("");
   // How much the shop plans to buy, per folder, in the comparison unit (kg / litre / piece).
   const [plan, setPlan] = useState<{ folderId: string; value: string } | null>(null);
 
@@ -193,9 +193,6 @@ export default function PriceComparePage() {
 
     async function initialize() {
       setLoading(true);
-      const now = bangkokDate.format(new Date());
-      setToday(now);
-      setObservedOn((current) => current || now);
       const { data: { user }, error: authError } = await supabase.auth.getUser();
       if (cancelled) return;
       if (authError || !user) { router.replace("/auth/login"); return; }
@@ -275,9 +272,13 @@ export default function PriceComparePage() {
   const sourceTiers = useMemo(() => currentTiers(folderQuotes.flatMap((q) => {
     const p = perUnit(q);
     if (!p || p.dimension !== mainDimension) return [];
-    return [{ quote: q, source: sourceKey(q.source_name), perUnit: p.value, minQty: minQtyOf(q), promo: promoWindow(q) }];
+    return [{
+      quote: q, source: sourceKey(q.source_name), perUnit: p.value, minQty: minQtyOf(q), promo: promoWindow(q),
+      day: q.observed_on, product: q.product_name,
+    }];
   }), today), [folderQuotes, perUnit, mainDimension, minQtyOf, today]); // folderQuotes is already newest-first
-  // Sources whose only prices are promotions that ended or have not started: nothing to compare until a normal price.
+  // Sources whose only prices are promotions that ended or have not started, or dated in the future by mistake:
+  // nothing to compare until a normal price.
   const promoOnlySources = useMemo(() => {
     const counted = new Set(sourceTiers.map((tiers) => sourceKey(tiers[0].quote.source_name)));
     return [...new Map(folderQuotes
@@ -352,6 +353,8 @@ export default function PriceComparePage() {
     price: Number(price), pack_qty: Number(packQty), unit_code: unitCode,
     discount_amount: Number(discount) || 0, shipping_amount: Number(shipping) || 0,
   }) : null;
+  // The name decides whose price it is: with a supplier's name it also fills in that supplier's orders and receipts.
+  const matchingSupplier = supplierNames.find((name) => sourceKey(name) === sourceKey(sourceName));
   const isStale = (q: Quote) => Boolean(today) && daysBetween(q.observed_on, today) > STALE_DAYS;
   const formatDay = (iso: string) => thaiDate.format(new Date(`${iso}T00:00:00Z`));
   /** What a promotion's badge says today, and how to colour it. */
@@ -432,6 +435,34 @@ export default function PriceComparePage() {
   // ACTIONS
   // ----------------------------------------
 
+  /** Everything typed for one product. The shop and the day stay: one receipt often covers several folders. */
+  function clearQuoteForm() {
+    setPrice(""); setPackQty(""); setProductName(""); setUrl(""); setNote(""); setDiscount(""); setShipping(""); setMinOrderQty("");
+    setPriceKind("normal"); setPromoStartsOn(""); setPromoEndsOn("");
+  }
+
+  function openFolder(folder: Folder) {
+    if (folder.id !== selectedId) {
+      // What was typed for chicken must not be saved as the price of eggs.
+      clearQuoteForm();
+      const unit = unitByCode[ingredientById[folder.ingredient_id ?? ""]?.base_unit_code ?? ""];
+      if (unit) setUnitCode({ mass: "kg", volume: "l" }[unit.dimension] ?? unit.code);
+    }
+    setSelectedId(folder.id); setHistorySource(""); setMessage(""); setError("");
+  }
+
+  async function handleLinkFolder(folder: Folder, ingredientId: string) {
+    setSaving(true); setError(""); setMessage("");
+    const { data, error: linkError } = await supabase.from("price_compare_folders")
+      .update({ ingredient_id: ingredientId || null }).eq("id", folder.id).eq("organization_id", organizationId).select("id");
+    setSaving(false);
+    if (linkError || !data?.length) { setError(linkError ? describeError(linkError) : "ไม่พบแฟ้มนี้แล้ว กรุณาโหลดหน้าใหม่"); return; }
+    await loadData(organizationId);
+    setMessage(ingredientId
+      ? `ผูกกับ "${ingredientById[ingredientId]?.name ?? ""}" แล้ว ราคาในแฟ้มนี้จะเติมให้ในใบสั่งซื้อและหน้ารับของ`
+      : "เลิกผูกกับวัตถุดิบแล้ว ราคาในแฟ้มนี้จะไม่เติมในใบสั่งซื้อ");
+  }
+
   async function handleCreateFolder(event: FormEvent) {
     event.preventDefault();
     if (!folderName.trim()) return;
@@ -446,7 +477,7 @@ export default function PriceComparePage() {
     if (insertError) { setError(describeError(insertError)); return; }
     setFolderName(""); setFolderDescription(""); setFolderIngredient(""); setShowFolderForm(false);
     await loadData(organizationId);
-    setSelectedId(data.id as string);
+    openFolder({ id: data.id as string, name: "", description: null, ingredient_id: folderIngredient || null, created_at: "" });
     setMessage("สร้างแฟ้มแล้ว เพิ่มราคาจากแหล่งต่าง ๆ ได้เลย");
   }
 
@@ -467,6 +498,10 @@ export default function PriceComparePage() {
     const qtyValue = Number(packQty);
     if (!sourceName.trim() || !(priceValue > 0) || !(qtyValue > 0) || !observedOn) {
       setError("กรุณากรอก แหล่งที่ซื้อ ราคา ขนาด และวันที่ให้ครบ");
+      return;
+    }
+    if (observedOn > today) {
+      setError("วันที่เห็นราคาต้องไม่เกินวันนี้ ถ้าเป็นราคาโปรที่ยังไม่เริ่ม ให้เลือก \"ราคาโปรโมชัน\" แล้วใส่วันเริ่มโปร");
       return;
     }
     const discountValue = discount === "" ? 0 : Number(discount);
@@ -535,8 +570,7 @@ export default function PriceComparePage() {
     });
     setSaving(false);
     if (insertError) { setError(describeError(insertError)); return; }
-    setPrice(""); setProductName(""); setUrl(""); setNote(""); setDiscount(""); setShipping(""); setMinOrderQty("");
-    setPriceKind("normal"); setPromoStartsOn(""); setPromoEndsOn("");
+    clearQuoteForm();
     await loadData(organizationId);
     setMessage("บันทึกราคาแล้ว");
   }
@@ -654,7 +688,7 @@ export default function PriceComparePage() {
                     <li key={f.id} className="max-w-[85%] shrink-0 xl:max-w-none">
                       <button
                         type="button"
-                        onClick={() => { setSelectedId(f.id); setHistorySource(""); setMessage(""); }}
+                        onClick={() => openFolder(f)}
                         aria-current={f.id === selectedId ? "true" : undefined}
                         className={`flex min-h-11 w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-sm ${f.id === selectedId
                           ? "border-emerald-200 bg-[#e8f2e6] font-semibold text-emerald-950" : "border-[#edf1eb] text-slate-700 hover:border-emerald-200 hover:bg-white"}`}
@@ -680,7 +714,21 @@ export default function PriceComparePage() {
                   <div className="min-w-0">
                     <h2 className="break-words text-xl font-bold text-emerald-950 sm:text-2xl">{selected.name}</h2>
                     {selected.description && <p className="text-sm text-slate-600">{selected.description}</p>}
-                    {linkedIngredient && <p className="mt-1 text-sm text-emerald-900">วัตถุดิบในคลัง · {linkedIngredient.name}</p>}
+                    {canManage ? (
+                      <label className="mt-2 flex flex-wrap items-center gap-2 text-sm text-emerald-900">
+                        วัตถุดิบในคลัง
+                        <select className="min-h-10 max-w-full rounded-lg border border-[#cbd8c7] bg-white px-2 text-sm text-slate-900"
+                          value={selected.ingredient_id ?? ""} disabled={saving}
+                          onChange={(event) => handleLinkFolder(selected, event.target.value)}>
+                          <option value="">— ยังไม่ผูก —</option>
+                          {selected.ingredient_id && !linkedIngredient && <option value={selected.ingredient_id}>วัตถุดิบที่ปิดใช้งาน</option>}
+                          {ingredients.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
+                        </select>
+                      </label>
+                    ) : linkedIngredient && <p className="mt-1 text-sm text-emerald-900">วัตถุดิบในคลัง · {linkedIngredient.name}</p>}
+                    {canManage && !selected.ingredient_id && (
+                      <p className="mt-1 text-xs text-slate-600">ผูกแล้ว ราคาในแฟ้มนี้จะเติมให้เองในใบสั่งซื้อและหน้ารับของ</p>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <a href="#new-price-quote"
@@ -779,7 +827,7 @@ export default function PriceComparePage() {
                     )}
                     {promoOnlySources.length > 0 && (
                       <p className="text-xs text-slate-600">
-                        ยังไม่นำมาเทียบ: {promoOnlySources.join(", ")} — มีแต่ราคาโปรที่หมดแล้วหรือยังไม่เริ่ม จดราคาปกติของแหล่งนี้เพิ่มเพื่อเทียบ
+                        ยังไม่นำมาเทียบ: {promoOnlySources.join(", ")} — มีแต่ราคาโปรที่หมดแล้วหรือยังไม่เริ่ม หรือราคาที่ลงวันที่ล่วงหน้า จดราคาปกติของแหล่งนี้เพิ่มเพื่อเทียบ
                       </p>
                     )}
                   </section>
@@ -911,6 +959,13 @@ export default function PriceComparePage() {
                       <datalist id="price-source-names">
                         {knownSources.map((s) => <option key={s} value={s} />)}
                       </datalist>
+                      {sourceName.trim() && supplierNames.length > 0 && (
+                        <span className={`mt-1 block text-xs font-normal ${matchingSupplier ? "text-emerald-800" : "text-slate-600"}`}>
+                          {matchingSupplier
+                            ? `ตรงกับผู้จำหน่าย "${matchingSupplier}" ราคานี้จะเติมในใบสั่งซื้อให้`
+                            : "ไม่ตรงกับชื่อผู้จำหน่ายในระบบ ใช้เทียบราคาได้ แต่จะไม่เติมในใบสั่งซื้อ"}
+                        </span>
+                      )}
                     </label>
                     <label className="text-sm font-medium text-slate-700">
                       ชื่อสินค้า / ยี่ห้อ
@@ -971,7 +1026,7 @@ export default function PriceComparePage() {
                     )}
                     <fieldset>
                       <legend className="mb-1 text-sm font-medium text-slate-700">วันที่เห็นราคา *</legend>
-                      <ThaiDateInput label="วันที่เห็นราคา" value={observedOn} onChange={setObservedOn} required />
+                      <ThaiDateInput label="วันที่เห็นราคา" value={observedOn} onChange={setPickedDay} yearsForward={0} max={today} required />
                     </fieldset>
                     <label className="text-sm font-medium text-slate-700 md:col-span-2">
                       ลิงก์ (ถ้าเป็นร้านออนไลน์)
@@ -1037,6 +1092,7 @@ export default function PriceComparePage() {
                                 <td role="cell" className="order-2 text-right text-xs whitespace-nowrap text-slate-600 md:px-3 md:py-2 md:text-left md:text-sm">
                                   <time dateTime={q.observed_on}>{thaiDate.format(new Date(`${q.observed_on}T00:00:00Z`))}</time>
                                   {isStale(q) && <span className="block text-xs font-medium text-amber-800">เกิน {STALE_DAYS} วัน</span>}
+                                  {today && q.observed_on > today && <span className="block text-xs font-medium text-amber-800">ลงวันที่ล่วงหน้า ยังไม่นำมาใช้</span>}
                                 </td>
                                 <td role="cell" className="order-1 min-w-0 break-words md:px-3 md:py-2">
                                   <span className="font-semibold text-emerald-950">{q.source_name}</span>

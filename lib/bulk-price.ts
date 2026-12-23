@@ -71,9 +71,12 @@ export function promoStatus(window: PromoWindow, today: string): "upcoming" | "a
 
 /**
  * One recorded price, already converted: price per comparison unit and the minimum to buy (0 = no minimum).
- * `promo` is set when it is a promotion (see promoWindow).
+ * `promo` is set when it is a promotion (see promoWindow). `day` is the day the price was seen and `product` the
+ * brand or pack it is for: two brands seen in one shop on one day are both on the shelf, so the cheaper one counts.
  */
-export type TierInput<Q> = { quote: Q; source: string; perUnit: number; minQty: number; promo?: PromoWindow | null };
+export type TierInput<Q> = {
+  quote: Q; source: string; perUnit: number; minQty: number; promo?: PromoWindow | null; day?: string; product?: string | null;
+};
 export type Tier<Q> = { quote: Q; perUnit: number; minQty: number; promo: PromoWindow | null };
 
 const EPSILON = 1e-9;
@@ -87,10 +90,13 @@ export function roundQty(value: number) {
  * The price list of every source on `today`: for each minimum, the newest normal price recorded, unless a
  * promotion running that day is cheaper. A promotion never hides the normal price: once it ends, or before it
  * starts, the normal price counts again. Without `today` promotions are left out.
+ * Several products seen on that newest day: the cheapest one, each at the price saved last (a correction wins).
+ * A price dated after `today` is a slip of the date picker and does not count until that day.
  * `rows` must be newest first (the page reads them that way). Each list is sorted by minimum, smallest first.
  */
 export function currentTiers<Q>(rows: TierInput<Q>[], today = ""): Tier<Q>[][] {
   const normal = new Map<string, Map<number, Tier<Q>>>();
+  const newest = new Map<string, { day?: string; products: Set<string> }>(); // per source and minimum
   const promos = new Map<string, Map<number, Tier<Q>>>();
   const listOf = (lists: Map<string, Map<number, Tier<Q>>>, source: string) => {
     let tiers = lists.get(source);
@@ -108,8 +114,19 @@ export function currentTiers<Q>(rows: TierInput<Q>[], today = ""): Tier<Q>[][] {
       const held = tiers.get(minQty);
       if (!held || tier.perUnit < held.perUnit) tiers.set(minQty, tier);
     } else {
+      if (today && row.day && row.day > today) continue;
       const tiers = listOf(normal, row.source);
-      if (!tiers.has(minQty)) tiers.set(minQty, tier);
+      const held = tiers.get(minQty);
+      const key = `${row.source}\n${minQty}`;
+      const product = (row.product ?? "").trim().toLowerCase();
+      const seen = newest.get(key);
+      if (!held || !seen) {
+        tiers.set(minQty, tier);
+        newest.set(key, { day: row.day, products: new Set([product]) });
+      } else if (row.day === seen.day && !seen.products.has(product)) {
+        seen.products.add(product);
+        if (tier.perUnit < held.perUnit) tiers.set(minQty, tier);
+      }
     }
   }
   return [...new Set([...normal.keys(), ...promos.keys()])].map((source) => {
@@ -150,7 +167,9 @@ export function nextCheaperTier<Q>(tiers: Tier<Q>[], quantity: number): Tier<Q> 
 }
 
 /** A recorded price with what links it to an ingredient (its folder) and to a supplier (its source name). */
-export type FolderQuote = QuoteAmounts & PromoDates & { folder_id: string; source_name: string; unit_code: string };
+export type FolderQuote = QuoteAmounts & PromoDates & {
+  folder_id: string; source_name: string; unit_code: string; product_name?: string | null;
+};
 
 /**
  * One supplier's price list on `today` per ingredient id, from the folders linked to an ingredient.
@@ -173,7 +192,10 @@ export function supplierTiers<Q extends FolderQuote>(
     const perUnit = quotePerUnit(quote, unit);
     if (!perUnit || perUnit.dimension !== baseUnitOf(ingredientId)?.dimension) continue;
     const list = rows.get(ingredientId) ?? [];
-    list.push({ quote, source, perUnit: perUnit.value, minQty: quoteMinQty(quote, unit), promo: promoWindow(quote) });
+    list.push({
+      quote, source, perUnit: perUnit.value, minQty: quoteMinQty(quote, unit), promo: promoWindow(quote),
+      day: quote.observed_on, product: quote.product_name,
+    });
     rows.set(ingredientId, list);
   }
   return new Map([...rows].map(([ingredientId, list]) => [ingredientId, currentTiers(list, today)[0] ?? []]));

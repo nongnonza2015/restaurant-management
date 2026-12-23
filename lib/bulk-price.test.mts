@@ -22,6 +22,27 @@ test("keeps the newest price per source and minimum, smallest minimum first", ()
   ]);
 });
 
+test("two brands seen in one shop on one day: the cheaper one, and a correction replaces its own brand only", () => {
+  const seen = (id: string, perUnit: number, day: string, product: string | null, minQty = 0) => ({ ...row(id, "makro", perUnit, minQty), day, product });
+  const chosen = (rows: ReturnType<typeof seen>[], today?: string) => currentTiers(rows, today).map((list) => list.map((tier) => tier.quote));
+  assert.deepEqual(chosen([seen("cp", 95, "2026-12-23", "CP 1 กก."), seen("aro", 75, "2026-12-23", "ARO 2 กก.")]), [["aro"]]);
+  assert.deepEqual(chosen([seen("aro", 75, "2026-12-23", "ARO 2 กก."), seen("cp", 95, "2026-12-23", "CP 1 กก.")]), [["aro"]]);
+  // Saved again the same day: the first one was a typing mistake, also when the name is written a little differently.
+  assert.deepEqual(chosen([seen("right", 95, "2026-12-23", "cp 1 กก. "), seen("typo", 9.5, "2026-12-23", "CP 1 กก.")]), [["right"]]);
+  assert.deepEqual(chosen([seen("right", 95, "2026-12-23", null), seen("typo", 9.5, "2026-12-23", "")]), [["right"]]);
+  // An older day never counts, however cheap: its price may be long gone.
+  assert.deepEqual(chosen([seen("now", 95, "2026-12-23", "CP"), seen("old", 60, "2026-12-01", "ARO")]), [["now"]]);
+  // Each minimum has its own newest day.
+  assert.deepEqual(chosen([seen("cp", 95, "2026-12-23", "CP"), seen("aro5", 70, "2026-12-20", "ARO", 5), seen("aro", 75, "2026-12-23", "ARO")]), [["aro", "aro5"]]);
+});
+
+test("a price dated in the future does not beat today's price", () => {
+  const rows = [{ ...row("wrong-year", "makro", 79), day: "2027-12-30" }, { ...row("today", "makro", 99), day: "2027-06-10" }];
+  assert.equal(currentTiers(rows, "2027-06-10")[0][0].quote, "today");
+  assert.equal(currentTiers(rows, "2027-12-30")[0][0].quote, "wrong-year");
+  assert.deepEqual(currentTiers(rows.slice(0, 1), "2027-06-10"), []);
+});
+
 test("5000 g and 5 kg are the same minimum", () => {
   assert.equal(roundQty(5000 * 1 / 1000), 5);
   assert.equal(roundQty(0.1 + 0.2), 0.3);

@@ -50,7 +50,7 @@ export async function readFolderPrices(supabase: SupabaseClient, organizationId:
         .select("id, ingredient_id", { count: "exact" }).eq("organization_id", organizationId)
         .not("ingredient_id", "is", null).order("id").range(from, to)),
       readPriceQuotes<FolderPriceQuote>(supabase, organizationId,
-        "id, folder_id, source_name, price, pack_qty, unit_code, observed_on, created_at"),
+        "id, folder_id, source_name, product_name, price, pack_qty, unit_code, observed_on, created_at"),
     ]);
     return {
       folderIngredient: Object.fromEntries(folders.map((folder) => [folder.id, folder.ingredient_id])) as Record<string, string>,

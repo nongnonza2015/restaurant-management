@@ -20,7 +20,9 @@ import { useBangkokToday } from "@/lib/use-today";
 import {
   autoLotDates, editLotDates, lotDates, lotDateView, MAX_SHELF_DAYS, type LotDateDraft, type LotDateField,
 } from "@/lib/receipt-dates";
-import { formatThaiDate } from "@/lib/format";
+import { addDays, formatThaiDate } from "@/lib/format";
+import { expiryLabel, expiryState, NEAR_EXPIRY_DAYS } from "@/lib/expiry";
+import { startingPurchaseUnit, zeroPriceQuestion } from "@/lib/purchase";
 
 // ==================================================
 // TYPES
@@ -36,7 +38,8 @@ const RPC_ERROR_HINTS: Array<[RegExp, string]> = [
   [/permission to receive stock/i, "บัญชีนี้ไม่มีสิทธิ์รับสินค้า (ต้องเป็น owner / manager / purchasing)"],
   [/Supplier not found/i, "ไม่พบผู้จำหน่ายที่เลือก หรือถูกปิดใช้งาน"],
   [/Every item needs/i, "กรอกข้อมูลไม่ครบ (วัตถุดิบ หน่วย จำนวน ราคา Lot และวันหมดอายุ)"],
-  [/Ingredient not found/i, "ไม่พบวัตถุดิบ หรือวัตถุดิบถูกปิดใช้งาน"],
+  [/Ingredient not found/i, "ไม่พบวัตถุดิบ หรือวัตถุดิบถูกปิดใช้งาน — เปิดใช้งานที่หน้าวัตถุดิบก่อน"],
+  [/Lot codes must be unique/i, "ใบรับเดียวกันใช้เลขล็อตซ้ำกันไม่ได้ เติมอะไรต่อท้ายให้ต่างกัน เช่น 2312-ไก่ กับ 2312-ไข่"],
   [/incompatible with ingredient base unit/i, "หน่วยที่ซื้อเข้ากับหน่วยหลักของวัตถุดิบไม่ได้ (เช่น ลิตร กับ กรัม)"],
   [/Unit conversion is not configured/i, "ยังไม่ได้ตั้งค่าการแปลงหน่วยของวัตถุดิบนี้ — ไปตั้งที่หน้า Unit Conversions หรือเลือกหน่วยหลักแทน"],
   [/Expired inventory/i, "วันหมดอายุเลยมาแล้ว"],
@@ -70,6 +73,7 @@ type Ingredient = {
   base_unit_code: string;
   item_type?: "food" | "packaging";
   shelf_life_days: number | null;
+  is_active: boolean;
 };
 
 // Manufacture date + shelf life = expiry: change one and the others follow (lib/receipt-dates.ts).
@@ -104,7 +108,7 @@ function LotDateFields({ receivedOn, ingredient, draft, required, onChange }: {
       <div>
         <label className="mb-1.5 block text-sm font-medium">วันผลิต</label>
         <ThaiDateInput
-          label="วันผลิต" value={view.manufacture_date} yearsForward={0} showToday
+          label="วันผลิต" value={view.manufacture_date} yearsForward={0} max={receivedOn} showToday
           onChange={(date) => edit("manufacture_date", date)}
         />
         <p className="mt-1 text-xs text-slate-600">
@@ -254,8 +258,10 @@ type ReceivingMode = "normal" | "purchase_order";
 const BASE_LABELS: Record<string, string> = {
   g: "g",
   ml: "ml",
-  pcs: "pcs",
+  pcs: "ชิ้น",
 };
+
+const PO_STATUS_LABELS: Record<string, string> = { approved: "รอรับของ", partially_received: "รับแล้วบางส่วน" };
 
 function makeEmptyLine(
   rowKey: string,
@@ -287,25 +293,11 @@ function formatCurrency(value: number) {
   }).format(value);
 }
 
-function getExpiryStatus(date: string) {
-  const expiry = new Date(date + "T23:59:59");
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-
-  const days = Math.ceil(
-    (expiry.getTime() - today.getTime()) / 86400000
-  );
-
-  if (days < 0) {
-    return { label: "หมดอายุแล้ว", style: "bg-red-50 text-red-700" };
-  }
-
-  if (days <= 7) {
-    return { label: `เหลือ ${days} วัน`, style: "bg-amber-50 text-amber-800" };
-  }
-
-  return { label: "ปกติ", style: "bg-green-50 text-green-700" };
-}
+const EXPIRY_STYLES = {
+  expired: "bg-red-50 text-red-700",
+  near: "bg-amber-50 text-amber-800",
+  ok: "bg-green-50 text-green-700",
+};
 
 // ==================================================
 // MAIN PAGE
@@ -320,8 +312,9 @@ export default function StockReceivingPage() {
   const [organizationId, setOrganizationId] = useState("");
   const [role, setRole] = useState<Role | null>(null);
 
-  // Master data
-  const [ingredients, setIngredients] = useState<Ingredient[]>([]);
+  // Master data. Items that were switched off keep their stock and orders, so they are read too, for their names.
+  const [allIngredients, setAllIngredients] = useState<Ingredient[]>([]);
+  const ingredients = useMemo(() => allIngredients.filter((item) => item.is_active), [allIngredients]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
@@ -335,6 +328,8 @@ export default function StockReceivingPage() {
   // Inventory
   const [balances, setBalances] = useState<Balance[]>([]);
   const [lots, setLots] = useState<Lot[]>([]);
+  // Lots with something left that expired or will within a week, over the whole stock (the list shows 30 lots).
+  const [lotsToCheck, setLotsToCheck] = useState(0);
 
   // Form header
   const [warehouseId, setWarehouseId] = useState("");
@@ -362,6 +357,9 @@ const [poReceiptInputs, setPoReceiptInputs] = useState<
 const [loadingPurchaseOrder, setLoadingPurchaseOrder] =
   useState(false);
 
+// Bumped to read the open orders again: one may have been approved since, or was just received in full.
+const [orderReload, setOrderReload] = useState(0);
+
   // Form items: one receipt can contain multiple lots
   const [lines, setLines] = useState<ReceiptLine[]>([
     makeEmptyLine("line-1"),
@@ -385,7 +383,8 @@ const [loadingPurchaseOrder, setLoadingPurchaseOrder] =
 
   const refreshInventory = useCallback(
     async (orgId: string) => {
-      const [balanceResult, lotResult] = await Promise.all([
+      const checkUntil = addDays(bangkokToday(), NEAR_EXPIRY_DAYS);
+      const [balanceResult, lotResult, checkResult] = await Promise.all([
         supabase
           .from("inventory_balances")
           .select(
@@ -401,24 +400,23 @@ const [loadingPurchaseOrder, setLoadingPurchaseOrder] =
           .eq("organization_id", orgId)
           .order("received_at", { ascending: false })
           .limit(30),
+
+        supabase
+          .from("inventory_lots")
+          .select("id", { count: "exact", head: true })
+          .eq("organization_id", orgId)
+          .gt("remaining_qty_base", 0)
+          .lte("expiry_date", checkUntil),
       ]);
 
-      if (balanceResult.error) {
-        setError(
-          "โหลดสต๊อกคงเหลือไม่สำเร็จ: " +
-            balanceResult.error.message
-        );
-      } else {
-        setBalances((balanceResult.data ?? []) as Balance[]);
-      }
+      if (!balanceResult.error) setBalances((balanceResult.data ?? []) as Balance[]);
+      if (!lotResult.error) setLots((lotResult.data ?? []) as Lot[]);
+      if (!checkResult.error) setLotsToCheck(checkResult.count ?? 0);
 
-      if (lotResult.error) {
-        setError(
-          "โหลดล็อตสินค้าไม่สำเร็จ: " +
-            lotResult.error.message
-        );
-      } else {
-        setLots((lotResult.data ?? []) as Lot[]);
+      // Only the lists below failed. Said that way because this also runs right after a receipt was saved.
+      const failed = balanceResult.error ?? lotResult.error ?? checkResult.error;
+      if (failed) {
+        setError(`โหลดยอดล่าสุดไม่สำเร็จ ของที่บันทึกรับไปแล้วยังอยู่ ไม่ต้องบันทึกซ้ำ ให้โหลดหน้าใหม่ (${failed.message})`);
       }
     },
     [supabase]
@@ -428,7 +426,7 @@ const [loadingPurchaseOrder, setLoadingPurchaseOrder] =
   // INITIALIZE
   // ==================================================
 useEffect(() => {
-  if (!organizationId) return;
+  if (!organizationId || receivingMode !== "purchase_order") return;
 
   let cancelled = false;
 
@@ -461,7 +459,7 @@ useEffect(() => {
   return () => {
     cancelled = true;
   };
-}, [organizationId, supabase]);
+}, [organizationId, supabase, receivingMode, orderReload]);
 
   useEffect(() => {
     let cancelled = false;
@@ -515,9 +513,8 @@ useEffect(() => {
       ] = await Promise.all([
         supabase
           .from("ingredients")
-          .select("id, name, base_unit_code, item_type, shelf_life_days")
+          .select("id, name, base_unit_code, item_type, shelf_life_days, is_active")
           .eq("organization_id", orgId)
-          .eq("is_active", true)
           .order("name"),
 
         supabase
@@ -557,18 +554,7 @@ useEffect(() => {
       if (ingredientResult.error) {
         setError(ingredientResult.error.message);
       } else {
-        const data = (ingredientResult.data ?? []) as Ingredient[];
-        setIngredients(data);
-
-        if (data.length > 0) {
-          setLines([
-            makeEmptyLine(
-              "line-1",
-              data[0].id,
-              data[0].base_unit_code
-            ),
-          ]);
-        }
+        setAllIngredients((ingredientResult.data ?? []) as Ingredient[]);
       }
 
       if (supplierResult.error) {
@@ -617,45 +603,6 @@ useEffect(() => {
   }, [supabase, router, refreshInventory]);
 
 
-  // ==================================================
-  // LOAD PURCHASE ORDERS AVAILABLE FOR RECEIVING
-  // ==================================================
-
-  useEffect(() => {
-    if (!organizationId) return;
-
-    let cancelled = false;
-
-    async function loadPurchaseOrders() {
-      const { data, error: queryError } = await supabase
-        .from("purchase_orders")
-        .select(
-          "id, po_number, supplier_id, warehouse_id, status, expected_delivery_date"
-        )
-        .eq("organization_id", organizationId)
-        .in("status", ["approved", "partially_received"])
-        .order("created_at", { ascending: false });
-
-      if (cancelled) return;
-
-      if (queryError) {
-        setError(
-          "โหลดใบสั่งซื้อไม่สำเร็จ: " + queryError.message
-        );
-        return;
-      }
-
-      setPurchaseOrders((data ?? []) as PurchaseOrder[]);
-    }
-
-    void loadPurchaseOrders();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [organizationId, supabase]);
-
-
   async function handlePurchaseOrderChange(poId: string) {
     setSelectedPurchaseOrderId(poId);
     setPurchaseOrderItems([]);
@@ -663,6 +610,7 @@ useEffect(() => {
     setError("");
 
     if (!poId) {
+      setSupplierId("");
       return;
     }
 
@@ -923,6 +871,27 @@ useEffect(() => {
     );
   }
 
+  /** A new ingredient: its usual purchase unit, and nothing typed for the previous one that no longer fits. */
+  function changeIngredient(line: ReceiptLine, ingredientId: string) {
+    const unitCode = startingPurchaseUnit(
+      getUnitOptions(ingredientId).map((unit) => ({
+        code: unit.code, factor: Number(getLineFactor({ ...line, ingredient_id: ingredientId, purchase_unit_code: unit.code }) ?? 0),
+      })),
+      line.purchase_unit_code
+    );
+
+    updateLine(line.rowKey, {
+      ingredient_id: ingredientId,
+      purchase_unit_code: unitCode,
+      // 5 kg must not turn into 5 g.
+      ...(line.ingredient_id && unitCode !== line.purchase_unit_code ? { purchase_qty: "" } : {}),
+      // A new ingredient follows the price folders again.
+      total_cost: "",
+      cost_mode: "auto",
+      ...autoLotDates,
+    });
+  }
+
   function addLine() {
     if (lines.length >= 30) {
       setError("ใบรับหนึ่งใบเพิ่มได้สูงสุด 30 รายการ");
@@ -931,15 +900,10 @@ useEffect(() => {
 
     setError("");
 
-    const firstIngredient = ingredients[0];
-
+    // Nothing preselected: the first name in the list is easily the wrong ingredient.
     setLines((previous) => [
       ...previous,
-      makeEmptyLine(
-        crypto.randomUUID(),
-        firstIngredient?.id ?? "",
-        firstIngredient?.base_unit_code ?? ""
-      ),
+      makeEmptyLine(crypto.randomUUID()),
     ]);
   }
 
@@ -1164,6 +1128,11 @@ useEffect(() => {
       }
     }
 
+    const free = receivingMode === "normal"
+      ? receiptLines.filter((line) => Number(getLineCost(line)) === 0).map((line) => getIngredientName(line.ingredient_id))
+      : poLines.filter(({ item }) => Number(item.unit_price) === 0).map(({ item }) => getIngredientName(item.ingredient_id));
+    if (free.length && !window.confirm(zeroPriceQuestion(free))) return;
+
     setSaving(true);
 
     try {
@@ -1210,10 +1179,12 @@ useEffect(() => {
         );
 
         setInvoiceNo("");
+        setSupplierId("");
         setReceiptNotes("");
         setSelectedPurchaseOrderId("");
         setPurchaseOrderItems([]);
         setPoReceiptInputs({});
+        setOrderReload((n) => n + 1);
       } else {
         // ================================================
         // NORMAL RECEIVING RPC (KEEP EXISTING FLOW)
@@ -1256,13 +1227,7 @@ useEffect(() => {
         setSupplierId("");
         setReceiptNotes("");
 
-        setLines([
-          makeEmptyLine(
-            "line-reset",
-            ingredients[0]?.id ?? "",
-            ingredients[0]?.base_unit_code ?? ""
-          ),
-        ]);
+        setLines([makeEmptyLine(crypto.randomUUID())]);
       }
 
       pendingReceipt.current = null;
@@ -1282,22 +1247,18 @@ useEffect(() => {
   // SUMMARY VALUES
   // ==================================================
 
-  const totalOnHandItems = balances.length;
+  const totalOnHandItems = new Set(
+    balances.filter((item) => Number(item.on_hand_qty_base) > 0).map((item) => item.ingredient_id)
+  ).size;
 
-  const nearExpiryCount = lots.filter((lot) => {
-    if (Number(lot.remaining_qty_base) <= 0) return false;
-
-    const status = getExpiryStatus(lot.expiry_date);
-
-    return status.label !== "ปกติ";
-  }).length;
-
-  const getIngredientName = (ingredientId: string) =>
-    ingredients.find((item) => item.id === ingredientId)?.name ??
-    "ไม่พบชื่อวัตถุดิบ";
+  const getIngredientName = (ingredientId: string) => {
+    const ingredient = allIngredients.find((item) => item.id === ingredientId);
+    if (!ingredient) return "ไม่พบชื่อวัตถุดิบ";
+    return ingredient.is_active ? ingredient.name : `${ingredient.name} (ปิดใช้งาน)`;
+  };
 
   const getIngredientUnit = (ingredientId: string) => {
-    const ingredient = ingredients.find(
+    const ingredient = allIngredients.find(
       (item) => item.id === ingredientId
     );
 
@@ -1393,15 +1354,15 @@ useEffect(() => {
 
           <SummaryCard
             title="ล็อตที่ต้องตรวจสอบ"
-            value={nearExpiryCount}
-            description="หมดอายุหรือใกล้หมดอายุภายใน 7 วัน"
-            warning={nearExpiryCount > 0}
+            value={lotsToCheck}
+            description={`ยังมีของเหลือ และหมดอายุแล้วหรือจะหมดใน ${NEAR_EXPIRY_DAYS} วัน`}
+            warning={lotsToCheck > 0}
           />
 
           <SummaryCard
-            title="ล็อตที่บันทึกไว้"
+            title="ล็อตที่แสดงด้านล่าง"
             value={lots.length}
-            description="แสดง 30 รายการล่าสุด"
+            description="ล่าสุดไม่เกิน 30 ล็อต"
           />
         </section>
 
@@ -1432,10 +1393,10 @@ useEffect(() => {
         const mode = e.target.value as ReceivingMode;
         setReceivingMode(mode);
 
-        if (mode === "normal") {
-          setSelectedPurchaseOrderId("");
-          setPurchaseOrderItems([]);
-        }
+        // The supplier of an order must not stay behind on the next general receipt.
+        setSupplierId("");
+        setSelectedPurchaseOrderId("");
+        setPurchaseOrderItems([]);
       }}
       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
     >
@@ -1467,7 +1428,7 @@ useEffect(() => {
 
           {purchaseOrders.map((po) => (
             <option key={po.id} value={po.id}>
-              {po.po_number} — {po.status}
+              {po.po_number} · {suppliers.find((item) => item.id === po.supplier_id)?.name ?? "ผู้จำหน่ายที่ปิดใช้งาน"} · {PO_STATUS_LABELS[po.status] ?? po.status}
             </option>
           ))}
         </select>
@@ -1484,6 +1445,13 @@ useEffect(() => {
               ไม่มีใบสั่งซื้อที่อนุมัติแล้วหรือยังรับไม่ครบ
             </p>
           )}
+
+        {!loadingPurchaseOrder && !selectedPurchaseOrderId && (
+          <button type="button" onClick={() => setOrderReload((n) => n + 1)}
+            className="mt-2 min-h-9 text-sm font-medium text-emerald-800 underline underline-offset-2">
+            โหลดรายการใบสั่งซื้อใหม่
+          </button>
+        )}
 
         {!loadingPurchaseOrder &&
           selectedPurchaseOrderId &&
@@ -1514,7 +1482,8 @@ useEffect(() => {
                   value={warehouseId}
                   onChange={(e) => setWarehouseId(e.target.value)}
                   required
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
+                  disabled={receivingMode === "purchase_order"}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100 disabled:bg-slate-100"
                 >
                   <option value="">เลือกคลังสินค้า</option>
 
@@ -1534,9 +1503,10 @@ useEffect(() => {
                 <select
                   value={supplierId}
                   onChange={(e) => setSupplierId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
+                  disabled={receivingMode === "purchase_order"}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm text-slate-900 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100 disabled:bg-slate-100"
                 >
-                  <option value="">ไม่ระบุผู้จำหน่าย</option>
+                  <option value="">{receivingMode === "purchase_order" ? "ตามใบสั่งซื้อที่เลือก" : "ไม่ระบุผู้จำหน่าย"}</option>
 
                   {suppliers.map((item) => (
                     <option key={item.id} value={item.id}>
@@ -1546,7 +1516,7 @@ useEffect(() => {
                 </select>
 
                 <p className="mt-1 text-xs text-slate-400">
-                  เพิ่มผู้จำหน่ายได้ในระบบจัดการ Supplier
+                  {receivingMode === "purchase_order" ? "คลังและผู้จำหน่ายเป็นไปตามใบสั่งซื้อ" : "เพิ่มผู้จำหน่ายได้ที่หน้าผู้จำหน่าย"}
                 </p>
               </div>
 
@@ -1613,7 +1583,7 @@ useEffect(() => {
 
     <div className="space-y-5">
       {purchaseOrderItems.map((item, index) => {
-        const ingredient = ingredients.find(
+        const ingredient = allIngredients.find(
           (i) => i.id === item.ingredient_id
         );
 
@@ -1637,15 +1607,21 @@ useEffect(() => {
           >
             <div className="mb-3">
               <h3 className="font-semibold text-slate-900">
-                {index + 1}. {ingredient?.name ?? "ไม่พบชื่อวัตถุดิบ"}
+                {index + 1}. {getIngredientName(item.ingredient_id)}
               </h3>
+
+              {ingredient && !ingredient.is_active && (
+                <p className="mt-1 text-sm font-medium text-amber-800">
+                  วัตถุดิบนี้ปิดใช้งานอยู่ ต้องเปิดใช้งานที่หน้าวัตถุดิบก่อน จึงจะรับเข้าคลังได้
+                </p>
+              )}
 
               <p className="mt-1 text-sm text-slate-600">
                 จำนวนสั่ง: {item.ordered_qty} {item.purchase_unit_code}
               </p>
 
               <p className="text-sm text-slate-600">
-                รับแล้ว: {item.received_qty_base} หน่วยฐาน
+                รับแล้ว: {formatNumber(Number(item.received_qty_base) / Number(item.conversion_factor))} {item.purchase_unit_code}
               </p>
 
               <p className="font-medium text-emerald-800">
@@ -1662,6 +1638,12 @@ useEffect(() => {
                   </strong>
                 )}
               </p>
+
+              {Number(item.unit_price) === 0 && (
+                <p className="mt-1 text-sm font-medium text-amber-800">
+                  ใบสั่งซื้อนี้ราคา 0 บาท ถ้าไม่ใช่ของแถม ต้นทุนเมนูจะต่ำกว่าจริง ให้รับแบบ &quot;รับสต๊อกทั่วไป&quot; พร้อมราคาตามบิลแทน
+                </p>
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -1803,18 +1785,7 @@ useEffect(() => {
                           required
                           value={line.ingredient_id}
                           onChange={(e) => {
-                            const item = ingredients.find(
-                              (i) => i.id === e.target.value
-                            );
-
-                            updateLine(line.rowKey, {
-                              ingredient_id: e.target.value,
-                              purchase_unit_code:
-                                item?.base_unit_code ?? "",
-                              // A new ingredient follows the price folders again.
-                              cost_mode: "auto",
-                              ...autoLotDates,
-                            });
+                            changeIngredient(line, e.target.value);
                           }}
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
                         >
@@ -1910,6 +1881,7 @@ useEffect(() => {
                               {usesFolderPrice ? "เติมจากแฟ้มเปรียบเทียบราคา" : "แฟ้มเปรียบเทียบราคา"}:{" "}
                               {formatCurrency(hint.tier.perUnit)}/{hint.label}
                               {hint.tier.minQty > 0 && ` (ราคาซื้อตั้งแต่ ${formatNumber(hint.tier.minQty)} ${hint.label})`}
+                              {hint.tier.quote.product_name && ` · ${hint.tier.quote.product_name}`}
                               {" · จด "}{formatThaiDate(hint.tier.quote.observed_on)}
                               {hint.tier.promo && (
                                 <strong className="font-semibold text-rose-700">
@@ -2165,7 +2137,7 @@ useEffect(() => {
 
                 <tbody>
                   {lots.map((lot) => {
-                    const status = getExpiryStatus(lot.expiry_date);
+                    const expiry = expiryState(lot.expiry_date, today);
 
                     return (
                       <tr key={lot.id} className="border-b last:border-0">
@@ -2211,12 +2183,12 @@ useEffect(() => {
                           <span
                             className={
                               "inline-block rounded-full px-2.5 py-1 text-xs font-medium " +
-                              status.style
+                              (Number(lot.remaining_qty_base) <= 0 ? "bg-slate-100 text-slate-600" : EXPIRY_STYLES[expiry])
                             }
                           >
                             {Number(lot.remaining_qty_base) <= 0
                               ? "หมดสต๊อก"
-                              : status.label}
+                              : expiryLabel(lot.expiry_date, today)}
                           </span>
                         </td>
                       </tr>

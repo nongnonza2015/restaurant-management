@@ -10,6 +10,9 @@ import {
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { roundQty } from "@/lib/bulk-price";
+import { expiryState, NEAR_EXPIRY_DAYS } from "@/lib/expiry";
+import { useBangkokToday } from "@/lib/use-today";
 
 // ==========================================
 // TYPES
@@ -60,6 +63,8 @@ type Movement = {
   reference_id: string;
   notes: string | null;
   created_at: string;
+  // Read with the movement: the lot itself may be used up and no longer in the stock list.
+  inventory_lots: { lot_code: string } | null;
 };
 
 type PreviewLot = {
@@ -90,12 +95,6 @@ function moneyFormat(value: number) {
     currency: "THB",
     maximumFractionDigits: 2,
   }).format(value);
-}
-
-function todayBangkok() {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Bangkok",
-  }).format(new Date());
 }
 
 function getMovementLabel(type: string) {
@@ -156,6 +155,7 @@ export default function StockMovementsPage() {
   const [message, setMessage] = useState("");
   const [search, setSearch] = useState("");
   const [movementFilter, setMovementFilter] = useState("ALL");
+  const today = useBangkokToday();
 
   const canIssue =
     role === "owner" ||
@@ -189,29 +189,21 @@ export default function StockMovementsPage() {
           supabase
             .from("stock_movements")
             .select(
-              "id, ingredient_id, warehouse_id, lot_id, movement_type, qty_delta_base, unit_cost_base, reference_type, reference_id, notes, created_at"
+              "id, ingredient_id, warehouse_id, lot_id, movement_type, qty_delta_base, unit_cost_base, reference_type, reference_id, notes, created_at, inventory_lots(lot_code)"
             )
             .eq("organization_id", orgId)
             .order("created_at", { ascending: false })
             .limit(100),
         ]);
 
-      if (balanceResult.error) {
-        setError(balanceResult.error.message);
-      } else {
-        setBalances((balanceResult.data ?? []) as Balance[]);
-      }
+      if (!balanceResult.error) setBalances((balanceResult.data ?? []) as Balance[]);
+      if (!lotResult.error) setLots((lotResult.data ?? []) as Lot[]);
+      if (!movementResult.error) setMovements((movementResult.data ?? []) as unknown as Movement[]);
 
-      if (lotResult.error) {
-        setError(lotResult.error.message);
-      } else {
-        setLots((lotResult.data ?? []) as Lot[]);
-      }
-
-      if (movementResult.error) {
-        setError(movementResult.error.message);
-      } else {
-        setMovements((movementResult.data ?? []) as Movement[]);
+      // Only the lists failed. Said that way because this also runs right after an entry was saved.
+      const failed = balanceResult.error ?? lotResult.error ?? movementResult.error;
+      if (failed) {
+        setError(`โหลดยอดล่าสุดไม่สำเร็จ รายการที่บันทึกไปแล้วยังอยู่ ไม่ต้องบันทึกซ้ำ ให้โหลดหน้าใหม่ (${failed.message})`);
       }
     },
     [supabase]
@@ -417,14 +409,16 @@ export default function StockMovementsPage() {
     }
 
     return selectedLots.filter(
-      (lot) => lot.expiry_date >= todayBangkok()
+      (lot) => lot.expiry_date >= today
     );
-  }, [selectedLots, movementType]);
+  }, [selectedLots, movementType, today]);
 
-  const eligibleQty = eligibleLots.reduce(
+  // Rounded to the three decimals the database keeps: 421.053 + 1000 adds up to 1421.0529999999999 here, and the
+  // last gram could not be written off.
+  const eligibleQty = roundQty(eligibleLots.reduce(
     (sum, lot) => sum + Number(lot.remaining_qty_base),
     0
-  );
+  ));
 
   const requestedQty = Number(quantity);
 
@@ -454,7 +448,7 @@ export default function StockMovementsPage() {
           allocated_qty: take,
         });
 
-        remaining -= take;
+        remaining = roundQty(remaining - take);
       }
     }
 
@@ -563,13 +557,9 @@ export default function StockMovementsPage() {
         (i) => i.id === item.ingredient_id
       );
 
-      const lot = lots.find(
-        (l) => l.id === item.lot_id
-      );
-
       const searchText = [
         ingredient?.name ?? "",
-        lot?.lot_code ?? "",
+        item.inventory_lots?.lot_code ?? "",
         item.notes ?? "",
         item.reference_id,
       ]
@@ -581,27 +571,21 @@ export default function StockMovementsPage() {
         searchText.includes(keyword)
       );
     });
-  }, [movements, ingredients, lots, search, movementFilter]);
+  }, [movements, ingredients, search, movementFilter]);
 
   const totalIngredientsInStock = balances.filter(
     (item) => Number(item.on_hand_qty_base) > 0
   ).length;
 
-  const nearExpiryLots = lots.filter((lot) => {
-    const days = Math.ceil(
-      (new Date(lot.expiry_date + "T23:59:59").getTime() -
-        new Date(todayBangkok() + "T00:00:00").getTime()) /
-        86400000
-    );
-
-    return days >= 0 && days <= 7;
-  }).length;
+  const nearExpiryLots = lots.filter((lot) => expiryState(lot.expiry_date, today) === "near").length;
+  const expiredLots = lots.filter((lot) => expiryState(lot.expiry_date, today) === "expired").length;
 
   const getIngredient = (id: string) =>
     ingredients.find((item) => item.id === id);
 
-  const getLot = (id: string) =>
-    lots.find((item) => item.id === id);
+  /** Items with stock left in the chosen warehouse, also switched-off ones: what is left must still be written off. */
+  const hasStock = (id: string) => balances.some((item) =>
+    item.ingredient_id === id && item.warehouse_id === warehouseId && Number(item.on_hand_qty_base) > 0);
 
   // ========================================
   // LOADING
@@ -686,8 +670,8 @@ export default function StockMovementsPage() {
           <SummaryCard
             title="ล็อตใกล้หมดอายุ"
             value={nearExpiryLots}
-            description="ล็อตที่เหลือสินค้าและหมดอายุภายใน 7 วัน"
-            warning={nearExpiryLots > 0}
+            description={`ยังมีของเหลือ และจะหมดอายุใน ${NEAR_EXPIRY_DAYS} วัน${expiredLots > 0 ? ` · หมดอายุแล้วอีก ${expiredLots} ล็อต` : ""}`}
+            warning={nearExpiryLots + expiredLots > 0}
           />
 
           <SummaryCard
@@ -822,7 +806,7 @@ export default function StockMovementsPage() {
                       <option
                         key={item.id}
                         value={item.id}
-                        disabled={!item.is_active}
+                        disabled={!item.is_active && !hasStock(item.id)}
                       >
                         {item.name}
                         {!item.is_active ? " (ปิดใช้งาน)" : ""}
@@ -931,9 +915,9 @@ export default function StockMovementsPage() {
                     </p>
                   ) : (
                     <div className="mt-3 space-y-2">
-                      {preview.map((item) => (
+                      {preview.map((item, index) => (
                         <div
-                          key={item.lot_code}
+                          key={index}
                           className="flex flex-col justify-between gap-1 rounded-lg bg-slate-50 p-3 sm:flex-row sm:items-center"
                         >
                           <div>
@@ -1096,8 +1080,6 @@ export default function StockMovementsPage() {
                 <tbody>
                   {filteredMovements.map((item) => {
                     const ingredient = getIngredient(item.ingredient_id);
-                    const lot = getLot(item.lot_id);
-
                     const isIncoming =
                       Number(item.qty_delta_base) > 0;
 
@@ -1119,7 +1101,7 @@ export default function StockMovementsPage() {
                         </td>
 
                         <td className="px-3 py-3">
-                          {lot?.lot_code ?? "-"}
+                          {item.inventory_lots?.lot_code ?? "-"}
                         </td>
 
                         <td className="px-3 py-3">

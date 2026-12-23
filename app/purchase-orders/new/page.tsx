@@ -7,6 +7,9 @@ import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
 import { comparisonPerPurchaseUnit, PER_UNIT, purchaseUnitPrice, roundQty, supplierTiers } from "@/lib/bulk-price";
 import { readFolderPrices, type FolderPriceQuote } from "@/lib/price-quotes";
+import {
+  buyQuantity, isLostReply, MAX_ORDER_LINES, readNeeds, startingPurchaseUnit, typedNumber, zeroPriceQuestion,
+} from "@/lib/purchase";
 import { useBangkokToday } from "@/lib/use-today";
 
 type Ingredient = {
@@ -76,15 +79,26 @@ function unitLabel(code: string, units: Unit[]) {
   return UNIT_LABELS[code] ?? code;
 }
 
+// Amount and price start empty: a price of 0 that nobody typed would lower the cost of every menu using the item.
 function newItem(): POItemForm {
   return {
     key: "",
     ingredient_id: "",
     purchase_unit_code: "",
-    ordered_qty: "1",
-    unit_price: "0",
+    ordered_qty: "",
+    unit_price: "",
     price_mode: "auto",
   };
+}
+
+/** The units an ingredient can be ordered in, with the factors create_purchase_order uses. */
+function purchaseUnits(ingredient: Ingredient | undefined, conversions: Conversion[]) {
+  if (!ingredient) return [];
+  return [
+    { code: ingredient.base_unit_code, factor: 1 },
+    ...conversions.filter((entry) => entry.ingredient_id === ingredient.id && entry.unit_code !== ingredient.base_unit_code)
+      .map((entry) => ({ code: entry.unit_code, factor: Number(entry.factor_to_base) })),
+  ];
 }
 
 export default function NewPurchaseOrderPage() {
@@ -96,6 +110,7 @@ export default function NewPurchaseOrderPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [pageError, setPageError] = useState("");
+  const [fromPlan, setFromPlan] = useState("");
 
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
@@ -108,6 +123,7 @@ export default function NewPurchaseOrderPage() {
   const [supplierId, setSupplierId] = useState("");
   const [warehouseId, setWarehouseId] = useState("");
   const [expectedDate, setExpectedDate] = useState("");
+  const [expectedDateComplete, setExpectedDateComplete] = useState(true);
   const [notes, setNotes] = useState("");
   const [items, setItems] = useState<POItemForm[]>([
   { ...newItem(), key: "item-1" },
@@ -220,8 +236,31 @@ export default function NewPurchaseOrderPage() {
         setPriceQuotes(folderPrices.quotes);
       }
 
-      setSupplierId(supplierData[0]?.id ?? "");
-      setWarehouseId(warehouseData[0]?.id ?? "");
+      // A supplier is chosen for the user only when there is one: the first name in a list is easily the wrong one.
+      setSupplierId((current) => current || (supplierData.length === 1 ? supplierData[0].id : ""));
+      setWarehouseId((current) => current || (warehouseData[0]?.id ?? ""));
+
+      // Opened from the prep plan: one line for everything it is short of.
+      const needs = readNeeds(window.location.search);
+      if (needs.length) {
+        const lines = needs.flatMap((need) => {
+          const ingredient = ingredientData.find((entry) => entry.id === need.ingredientId);
+          if (!ingredient) return [];
+          const options = purchaseUnits(ingredient, conversionData);
+          const unit = startingPurchaseUnit(options);
+          const factor = options.find((entry) => entry.code === unit)?.factor ?? 1;
+          return [{
+            ...newItem(), key: crypto.randomUUID(), ingredient_id: ingredient.id,
+            purchase_unit_code: unit, ordered_qty: String(buyQuantity(need.qty, factor)),
+          }];
+        });
+        const left = needs.length - lines.length;
+        if (lines.length) setItems(lines);
+        setFromPlan(`ใส่ของที่ขาดจากแผนเตรียมของให้ ${lines.length} รายการ ปัดขึ้นตามหน่วยซื้อแล้ว เลือกผู้จำหน่าย และลบรายการที่จะซื้อจากที่อื่น${
+          left > 0 ? ` · อีก ${left} รายการปิดใช้งานอยู่ จึงไม่ได้ใส่` : ""}`);
+        // Used once: coming back to this page must not overwrite what was changed here.
+        window.history.replaceState(null, "", window.location.pathname);
+      }
 
       setLoading(false);
     }
@@ -238,16 +277,21 @@ export default function NewPurchaseOrderPage() {
     [units]
   );
 
-  // The selected supplier's current prices per ingredient (normal price and bulk prices), from the price folders
-  // linked to that ingredient whose source name is the supplier's name.
-  const tiersByIngredient = useMemo(() => supplierTiers(
-    suppliers.find((entry) => entry.id === supplierId)?.name ?? "",
-    priceQuotes,
-    folderIngredient,
-    (ingredientId) => unitByCode[ingredients.find((entry) => entry.id === ingredientId)?.base_unit_code ?? ""],
-    (code) => unitByCode[code],
-    today,
-  ), [suppliers, supplierId, priceQuotes, folderIngredient, ingredients, unitByCode, today]);
+  // Every supplier's current prices per ingredient (normal price and bulk prices), from the price folders linked to
+  // that ingredient whose source name is the supplier's name.
+  const tiersBySupplier = useMemo(() => {
+    const baseUnitById = new Map(ingredients.map((entry) => [entry.id, unitByCode[entry.base_unit_code]]));
+    return new Map(suppliers.map((supplier) => [supplier.id, supplierTiers(
+      supplier.name, priceQuotes, folderIngredient, (ingredientId) => baseUnitById.get(ingredientId), (code) => unitByCode[code], today,
+    )]));
+  }, [suppliers, priceQuotes, folderIngredient, ingredients, unitByCode, today]);
+
+  /** Suppliers with a price in the folders for the chosen ingredients, the one that knows most of them first. */
+  const coverage = suppliers.map((supplier) => ({
+    supplier,
+    lines: items.filter((item) => item.ingredient_id && tiersBySupplier.get(supplier.id)?.has(item.ingredient_id)).length,
+  })).filter((entry) => entry.lines > 0).sort((a, b) => b.lines - a.lines);
+  const chosenLines = items.filter((item) => item.ingredient_id).length;
 
   /** How many kg / litres / pieces one purchase unit of the line holds, with the factor create_purchase_order uses. */
   function perPurchaseUnit(item: POItemForm) {
@@ -262,14 +306,28 @@ export default function NewPurchaseOrderPage() {
 
   /** What the price folders say this line costs from the selected supplier, or null when they say nothing. */
   function priceHint(item: POItemForm) {
-    const tiers = tiersByIngredient.get(item.ingredient_id);
     const per = perPurchaseUnit(item);
     const baseUnit = unitByCode[ingredients.find((entry) => entry.id === item.ingredient_id)?.base_unit_code ?? ""];
-    if (!tiers || !per || !baseUnit) return null;
+    if (!per || !baseUnit) return null;
     // Lines of the same ingredient are one purchase, so they reach a bulk minimum together.
     const purchaseQty = items.filter((entry) => entry.ingredient_id === item.ingredient_id)
       .reduce((sum, entry) => sum + Math.max(0, Number(entry.ordered_qty) || 0) * (perPurchaseUnit(entry) ?? 0), 0);
-    return { ...purchaseUnitPrice(tiers, Number(item.ordered_qty), per, purchaseQty), label: PER_UNIT[baseUnit.dimension].label };
+    const priceOf = (id: string) => {
+      const tiers = tiersBySupplier.get(id)?.get(item.ingredient_id);
+      return tiers ? purchaseUnitPrice(tiers, Number(item.ordered_qty), per, purchaseQty) : null;
+    };
+    const own = priceOf(supplierId);
+    // The cheapest other supplier for the same amount.
+    const elsewhere = suppliers.flatMap((supplier) => {
+      const tier = supplier.id === supplierId ? null : priceOf(supplier.id)?.tier;
+      return tier ? [{ name: supplier.name, perUnit: tier.perUnit }] : [];
+    }).sort((a, b) => a.perUnit - b.perUnit)[0];
+    const cheaper = supplierId && elsewhere && (!own?.tier || elsewhere.perUnit < own.tier.perUnit - 0.005) ? elsewhere : null;
+    if (!own && !cheaper) return null;
+    return {
+      ...(own ?? { tier: null, next: null, comparisonQty: 0, unitPrice: null, total: null }),
+      cheaper, label: PER_UNIT[baseUnit.dimension].label,
+    };
   }
 
   const hints = new Map(items.map((item) => [item.key, priceHint(item)]));
@@ -279,7 +337,7 @@ export default function NewPurchaseOrderPage() {
     const suggested = hints.get(item.key)?.unitPrice;
     return item.price_mode === "auto" && suggested !== null && suggested !== undefined
       ? suggested
-      : Number(item.unit_price);
+      : typedNumber(item.unit_price);
   }
 
   const totalAmount = items.reduce((sum, item) => {
@@ -342,9 +400,11 @@ export default function NewPurchaseOrderPage() {
             (entry) => entry.id === value
           );
 
-          updated.purchase_unit_code =
-            ingredient?.base_unit_code ?? "";
-          // A new ingredient follows the price folders again.
+          updated.purchase_unit_code = startingPurchaseUnit(purchaseUnits(ingredient, conversions), item.purchase_unit_code);
+          // The amount was typed for the unit shown at that moment: 5 kg must not turn into 5 g.
+          if (item.ingredient_id && updated.purchase_unit_code !== item.purchase_unit_code) updated.ordered_qty = "";
+          // The price belonged to the other ingredient. A new one follows the price folders again.
+          updated.unit_price = "";
           updated.price_mode = "auto";
         }
 
@@ -365,8 +425,8 @@ export default function NewPurchaseOrderPage() {
   }
 
   function addItem() {
-    if (items.length >= 30) {
-      setPageError("ใบสั่งซื้อมีรายการได้สูงสุด 30 รายการ");
+    if (items.length >= MAX_ORDER_LINES) {
+      setPageError(`ใบสั่งซื้อมีรายการได้สูงสุด ${MAX_ORDER_LINES} รายการ`);
       return;
     }
 
@@ -394,7 +454,7 @@ export default function NewPurchaseOrderPage() {
     setPageError("");
 
     if (!supplierId) {
-      setPageError("กรุณาเลือก Supplier");
+      setPageError("กรุณาเลือกผู้จำหน่าย");
       return;
     }
 
@@ -403,8 +463,13 @@ export default function NewPurchaseOrderPage() {
       return;
     }
 
-    if (items.length < 1 || items.length > 30) {
-      setPageError("ต้องมีรายการวัตถุดิบ 1 ถึง 30 รายการ");
+    if (!expectedDateComplete) {
+      setPageError("วันที่คาดว่าจะได้รับยังเลือกไม่ครบ เลือกทั้งวัน เดือน และปี หรือกดล้าง");
+      return;
+    }
+
+    if (items.length < 1 || items.length > MAX_ORDER_LINES) {
+      setPageError(`ต้องมีรายการวัตถุดิบ 1 ถึง ${MAX_ORDER_LINES} รายการ`);
       return;
     }
 
@@ -421,11 +486,16 @@ export default function NewPurchaseOrderPage() {
         return;
       }
 
-      const qty = Number(item.ordered_qty);
+      const qty = typedNumber(item.ordered_qty);
       const price = effectivePrice(item);
 
       if (!Number.isFinite(qty) || qty <= 0) {
         setPageError(`จำนวนในรายการที่ ${index + 1} ต้องมากกว่า 0`);
+        return;
+      }
+
+      if (Number.isNaN(price)) {
+        setPageError(`กรุณากรอกราคาในรายการที่ ${index + 1} ผู้จำหน่ายนี้ยังไม่มีราคาในแฟ้มเปรียบเทียบราคา`);
         return;
       }
 
@@ -434,6 +504,10 @@ export default function NewPurchaseOrderPage() {
         return;
       }
     }
+
+    const free = items.filter((item) => effectivePrice(item) === 0)
+      .map((item) => ingredients.find((entry) => entry.id === item.ingredient_id)?.name ?? "");
+    if (free.length && !window.confirm(zeroPriceQuestion(free))) return;
 
     setSaving(true);
 
@@ -458,7 +532,9 @@ export default function NewPurchaseOrderPage() {
     setSaving(false);
 
     if (error) {
-      setPageError("สร้างใบสั่งซื้อไม่สำเร็จ: " + error.message);
+      setPageError(isLostReply(error)
+        ? "การเชื่อมต่อขาดระหว่างบันทึก ใบสั่งซื้ออาจถูกสร้างไปแล้ว กรุณาเปิดหน้ารายการใบสั่งซื้อตรวจก่อนกดบันทึกอีกครั้ง"
+        : "สร้างใบสั่งซื้อไม่สำเร็จ: " + error.message);
       return;
     }
 
@@ -467,11 +543,13 @@ export default function NewPurchaseOrderPage() {
       po_number?: string;
     };
 
-    alert(
-      `สร้างใบสั่งซื้อสำเร็จ${result?.po_number ? `: ${result.po_number}` : ""}`
-    );
+    // Emptied at once, so a second press while the list opens cannot make the same order again.
+    setItems([{ ...newItem(), key: crypto.randomUUID() }]);
+    setExpectedDate("");
+    setNotes("");
+    setFromPlan("");
 
-    router.push("/purchase-orders");
+    router.push(`/purchase-orders?created=${encodeURIComponent(result?.po_number ?? "")}`);
   }
 
   if (loading) {
@@ -512,9 +590,15 @@ export default function NewPurchaseOrderPage() {
 
       {(suppliers.length === 0 || warehouses.length === 0) && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-          {!suppliers.length && "ยังไม่มี Supplier ที่ใช้งานได้ "}
+          {!suppliers.length && "ยังไม่มีผู้จำหน่ายที่ใช้งานได้ "}
           {!warehouses.length && "ยังไม่มีคลังสินค้าที่ใช้งานได้"}
         </div>
+      )}
+
+      {fromPlan && (
+        <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+          {fromPlan}
+        </p>
       )}
 
       <section className="rounded-xl border bg-white p-4 shadow-sm md:p-6">
@@ -523,23 +607,36 @@ export default function NewPurchaseOrderPage() {
         </h2>
 
         <div className="grid gap-4 md:grid-cols-2">
-          <label className="block">
-            <span className="mb-1 block text-sm font-medium">
-              Supplier *
-            </span>
-            <select
-              value={supplierId}
-              onChange={(event) => setSupplierId(event.target.value)}
-              className="w-full rounded-lg border p-2.5"
-            >
-              <option value="">เลือก Supplier</option>
-              {suppliers.map((supplier) => (
-                <option key={supplier.id} value={supplier.id}>
-                  {supplier.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div>
+            <label className="block">
+              <span className="mb-1 block text-sm font-medium">
+                ผู้จำหน่าย *
+              </span>
+              <select
+                value={supplierId}
+                onChange={(event) => setSupplierId(event.target.value)}
+                className="w-full rounded-lg border p-2.5"
+              >
+                <option value="">เลือกผู้จำหน่าย</option>
+                {suppliers.map((supplier) => (
+                  <option key={supplier.id} value={supplier.id}>
+                    {supplier.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {!supplierId && coverage.length > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                <span>มีราคาในแฟ้ม:</span>
+                {coverage.slice(0, 4).map(({ supplier, lines }) => (
+                  <button key={supplier.id} type="button" onClick={() => setSupplierId(supplier.id)}
+                    className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 font-medium text-emerald-900 hover:bg-emerald-100">
+                    {supplier.name} {lines}/{chosenLines} รายการ
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           <label className="block">
             <span className="mb-1 block text-sm font-medium">
@@ -569,7 +666,10 @@ export default function NewPurchaseOrderPage() {
               yearsBack={0}
               yearsForward={2}
               showToday
-              onChange={setExpectedDate}
+              onChange={(value, complete) => {
+                setExpectedDate(value);
+                setExpectedDateComplete(complete);
+              }}
             />
           </div>
 
@@ -602,7 +702,7 @@ export default function NewPurchaseOrderPage() {
           <button
             type="button"
             onClick={addItem}
-            disabled={items.length >= 30}
+            disabled={items.length >= MAX_ORDER_LINES}
             className="rounded-lg border px-4 py-2 text-sm font-medium hover:bg-gray-50 disabled:opacity-50"
           >
             + เพิ่มรายการ
@@ -707,7 +807,7 @@ export default function NewPurchaseOrderPage() {
                         ingredient.base_unit_code &&
                       item.purchase_unit_code && (
                         <p className="mt-1 text-xs text-emerald-800">
-                          ตั้งค่า conversion แล้ว
+                          แปลงเป็นหน่วยฐานให้ตอนรับของ
                         </p>
                       )}
                   </label>
@@ -721,6 +821,7 @@ export default function NewPurchaseOrderPage() {
                       min="0.001"
                       step="0.001"
                       value={item.ordered_qty}
+                      placeholder="เช่น 5"
                       onChange={(event) =>
                         updateItem(
                           item.key,
@@ -741,6 +842,7 @@ export default function NewPurchaseOrderPage() {
                       min="0"
                       step="any"
                       value={usesFolderPrice ? String(hint?.unitPrice) : item.unit_price}
+                      placeholder="กรอกราคา"
                       onChange={(event) =>
                         updateItem(
                           item.key,
@@ -758,6 +860,7 @@ export default function NewPurchaseOrderPage() {
                             {usesFolderPrice ? "ใช้ราคาจากแฟ้มเปรียบเทียบราคา" : "แฟ้มเปรียบเทียบราคา"}:{" "}
                             {bahtFormat.format(hint.tier.perUnit)}/{hint.label}
                             {hint.tier.minQty > 0 && ` (ราคาซื้อตั้งแต่ ${qtyFormat.format(hint.tier.minQty)} ${hint.label})`}
+                            {hint.tier.quote.product_name && ` · ${hint.tier.quote.product_name}`}
                             {" · จด "}{quoteDate.format(new Date(`${hint.tier.quote.observed_on}T00:00:00Z`))}
                             {hint.tier.promo && (
                               <strong className="font-semibold text-rose-700">
@@ -780,6 +883,11 @@ export default function NewPurchaseOrderPage() {
                             {hint.tier
                               ? `ซื้อรวมตั้งแต่ ${qtyFormat.format(hint.next.minQty)} ${hint.label} (เพิ่มอีก ${qtyFormat.format(roundQty(hint.next.minQty - hint.comparisonQty))} ${hint.label}) จะได้ ${bahtFormat.format(hint.next.perUnit)}/${hint.label}`
                               : `ผู้จำหน่ายนี้ขาย ${bahtFormat.format(hint.next.perUnit)}/${hint.label} เมื่อซื้อตั้งแต่ ${qtyFormat.format(hint.next.minQty)} ${hint.label} กรอกราคาเองถ้าซื้อน้อยกว่านี้`}
+                          </span>
+                        )}
+                        {hint.cheaper && (
+                          <span className="block text-slate-600">
+                            {hint.tier ? "ที่อื่นถูกกว่า" : "มีราคาที่อื่น"}: {hint.cheaper.name} {bahtFormat.format(hint.cheaper.perUnit)}/{hint.label}
                           </span>
                         )}
                       </span>
@@ -834,7 +942,7 @@ export default function NewPurchaseOrderPage() {
           }
           className="rounded-lg bg-emerald-800 px-6 py-3 font-medium text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {saving ? "กำลังบันทึก..." : "บันทึก Draft"}
+          {saving ? "กำลังบันทึก…" : "บันทึกฉบับร่าง"}
         </button>
       </section>
       </div>

@@ -1,12 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 // Date picker that shows Thai month names and Buddhist-era (พ.ศ.) years,
 // while `value` / `onChange` stay as ISO "YYYY-MM-DD" (ค.ศ.) strings, which
 // is what the database and the rest of the code expect.
 //
-// Emits "" until day, month and year are all chosen.
+// Emits "" until day, month and year are all chosen. A date with a part missing, or later than `max`, says so and
+// stops the form it is in from being sent, so it is never dropped without a word. Outside a form, look at the second
+// argument of onChange.
 
 const THAI_MONTHS = [
   "มกราคม",
@@ -69,12 +71,15 @@ function bangkokToday(): Parts {
 
 type Props = {
   value: string;
-  onChange: (value: string) => void;
+  /** `complete` is false while some but not all of day, month and year are chosen. */
+  onChange: (value: string, complete: boolean) => void;
   required?: boolean;
   /** Years before this year to offer (default 5). */
   yearsBack?: number;
   /** Years after this year to offer (default 5). */
   yearsForward?: number;
+  /** Last day allowed (ISO), e.g. today for something that already happened. */
+  max?: string;
   /** Show a "วันนี้" shortcut button. */
   showToday?: boolean;
   disabled?: boolean;
@@ -91,6 +96,7 @@ export function ThaiDateInput({
   required = false,
   yearsBack = 5,
   yearsForward = 5,
+  max = "",
   showToday = false,
   disabled = false,
   label = "วันที่",
@@ -114,7 +120,7 @@ export function ThaiDateInput({
     const iso = toIso(next);
     setDraft(next);
     setLastValue(iso);
-    onChange(iso);
+    onChange(iso, iso !== "" || !(next.d || next.m || next.y));
   }
 
   const thisYear = bangkokYear();
@@ -132,11 +138,19 @@ export function ThaiDateInput({
     draft.m && draft.y ? daysInMonth(Number(draft.y), Number(draft.m)) : 31;
 
   const hasAny = Boolean(draft.d || draft.m || draft.y);
+  const chosen = toIso(draft);
+  const problem = hasAny && !chosen
+    ? "เลือกให้ครบทั้งวัน เดือน และปี"
+    : max && chosen > max ? "วันที่นี้ยังมาไม่ถึง" : "";
+
+  const daySelect = useRef<HTMLSelectElement>(null);
+  useEffect(() => { daySelect.current?.setCustomValidity(problem); }, [problem]);
 
   return (
     <div>
       <div className="grid grid-cols-[1fr_1.6fr_1.2fr] gap-2">
         <select
+          ref={daySelect}
           aria-label={`${label} — วัน`}
           required={required}
           disabled={disabled}
@@ -184,6 +198,10 @@ export function ThaiDateInput({
           ))}
         </select>
       </div>
+
+      {problem && !disabled && (
+        <p className={`mt-1.5 text-xs ${chosen ? "font-medium text-red-700" : "text-slate-600"}`}>{problem}</p>
+      )}
 
       {(showToday || (!required && hasAny)) && !disabled && (
         <div className="mt-1.5 flex gap-3 text-xs">
