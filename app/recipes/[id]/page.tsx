@@ -402,8 +402,11 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
   const grossProfit = price !== null ? price - costPerServing : null;
 
   const nutritionTotals = NUTRIENTS.map((nutrient) => {
-    const total = nutrition.reduce((sum, line) => sum + Number(line[nutrient.key] ?? 0), 0);
-    return { ...nutrient, perServing: total / servings * nutritionBasis };
+    // Nobody typed this nutrient: "no data", not zero. Typed for some ingredients only: at least this much.
+    const known = nutrition.filter((line) => line[nutrient.key] !== null);
+    const total = known.reduce((sum, line) => sum + Number(line[nutrient.key]), 0);
+    const perServing = known.length === 0 ? null : total / servings * nutritionBasis;
+    return { ...nutrient, perServing, partial: known.length > 0 && known.length < nutrition.length };
   });
   const missingNutrition = nutrition.filter((line) => !line.has_nutrition_data);
 
@@ -753,8 +756,11 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
                     <div key={item.key} className="rounded-lg bg-slate-50 p-4">
                       <p className="text-xs text-slate-500">{item.label}</p>
                       <p className="mt-1 text-xl font-bold text-slate-900">
-                        {num(item.perServing, item.unit === "kcal" ? 0 : 1)}{" "}
-                        <span className="text-sm font-normal text-slate-500">{item.unit}</span>
+                        {item.perServing === null ? <span className="text-base font-medium text-slate-500">ไม่มีข้อมูล</span> : <>
+                          {item.partial && <span className="text-xs font-normal text-slate-500">อย่างน้อย </span>}
+                          {num(item.perServing, item.unit === "kcal" ? 0 : 1)}{" "}
+                          <span className="text-sm font-normal text-slate-500">{item.unit}</span>
+                        </>}
                       </p>
                     </div>
                   ))}
@@ -767,7 +773,10 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
                     <div key={item.key} className="rounded-lg border border-slate-100 p-3">
                       <p className="text-xs text-slate-500">{item.label}</p>
                       <p className="mt-1 font-semibold text-slate-900">
-                        {num(item.perServing, 1)} <span className="text-xs font-normal text-slate-500">{item.unit}</span>
+                        {item.perServing === null ? <span className="font-normal text-slate-500">ไม่มีข้อมูล</span> : <>
+                          {item.partial && <span className="text-xs font-normal text-slate-500">อย่างน้อย </span>}
+                          {num(item.perServing, 1)} <span className="text-xs font-normal text-slate-500">{item.unit}</span>
+                        </>}
                       </p>
                     </div>
                   ))}

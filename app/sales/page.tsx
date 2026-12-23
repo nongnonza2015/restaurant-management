@@ -9,7 +9,8 @@ import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
 import { matchPastedLines, parseOrderText } from "@/lib/line-order-text";
 import { readActivePricePromotions } from "@/lib/menu-price-promotions";
-import { useBangkokToday } from "@/lib/use-today";
+import { NewDayNotice } from "@/components/new-day-notice";
+import { useBangkokToday, useOpeningDay } from "@/lib/use-today";
 import {
   CHANNEL_LABELS,
   FINANCE_MIGRATION_HINT,
@@ -35,7 +36,7 @@ type Summary = {
   payout_batch_id?: string | null;
   net_received: number;
   food_cost: number;
-  gp_percent: number;
+  gp_percent: number | null; // null: the app's GP was not set when the day was saved
   note: string | null;
 };
 
@@ -49,15 +50,15 @@ const summaryColumns = "id, channel, sale_date, order_count, gross_amount, shop_
 
 function describeRpcError(error: { code?: string; message: string }, channel?: SalesChannel) {
   if (isMissingFinanceTable(error)) return FINANCE_MIGRATION_HINT;
+  if (/accounting period is closed/i.test(error.message)) {
+    return "วันที่นี้อยู่ในงวดบัญชีที่ปิดแล้ว แก้ไขไม่ได้ — เจ้าของร้านเปิดงวดได้ที่หน้าบัญชีและสถิติ";
+  }
   // Before 202612090012 the database does not know the walk-in channel and calls it an invalid sale.
   if (channel === WALK_IN_CHANNEL && (/Invalid daily sales/i.test(error.message) || error.code === "23514")) {
     return WALK_IN_MIGRATION_HINT;
   }
   if (/confirmed payout/i.test(error.message)) {
     return "วันนี้ถูกจับคู่กับยอดโอนจากแอปแล้ว แก้ไขไม่ได้ — ลบการจับคู่ที่หน้ายอดโอนจากแอปก่อน";
-  }
-  if (/accounting period is closed/i.test(error.message)) {
-    return "วันที่นี้อยู่ในงวดบัญชีที่ปิดแล้ว แก้ไขไม่ได้ — เจ้าของร้านเปิดงวดได้ที่หน้าบัญชีและสถิติ";
   }
   if (error.code === "42703" && error.message.includes("has_missing_cost")) {
     return "กรุณาติดตั้ง migration 202612090006_sales_history.sql ก่อนแก้ไขยอดขายเดิม";
@@ -69,6 +70,11 @@ function describeRpcError(error: { code?: string; message: string }, channel?: S
   if (/Invalid daily sales/i.test(error.message)) return "ข้อมูลไม่ถูกต้อง (วันที่ต้องไม่อยู่ในอนาคต และตัวเลขต้องไม่ติดลบ)";
   if (/Invalid sales item/i.test(error.message)) return "จำนวนจานต้องเป็นจำนวนเต็มบวก และราคาต้องไม่ติดลบ";
   return error.message;
+}
+
+/** A day saved as "open, but nobody ordered": stored with 0 baht received, because a day without any figure is a cleared day. */
+function isEmptyDay(day: Summary) {
+  return day.payout_amount !== null && Number(day.payout_amount) === 0 && Number(day.gross_amount) === 0 && Number(day.order_count) === 0;
 }
 
 export default function SalesPage() {
@@ -84,7 +90,8 @@ export default function SalesPage() {
 
   const today = useBangkokToday();
   const [pickedDate, setSaleDate] = useState("");
-  const saleDate = pickedDate || today;
+  const openedOn = useOpeningDay();
+  const saleDate = pickedDate || openedOn;
   const [channel, setChannel] = useState<SalesChannel>("lineman");
   const [lines, setLines] = useState<Record<string, Line>>({});
   const [orderCount, setOrderCount] = useState("");
@@ -92,6 +99,9 @@ export default function SalesPage() {
   const [payout, setPayout] = useState("");
   const [note, setNote] = useState("");
   const [existing, setExisting] = useState<Summary | null>(null);
+  const emptyDay = existing !== null && isEmptyDay(existing);
+  // No GP to work with: neither in the settings nor kept with the day that is being changed.
+  const gpMissing = isAppChannel(channel) && gpByChannel[channel] === undefined && (existing?.gp_percent ?? null) === null;
   const [savedItems, setSavedItems] = useState<Record<string, SavedItem>>({});
   const [loadedDay, setLoadedDay] = useState("");
   const [saveVersion, setSaveVersion] = useState(0);
@@ -233,7 +243,8 @@ export default function SalesPage() {
       setExisting(summary);
       setOrderCount(summary ? String(summary.order_count) : "");
       setShopDiscount(summary && Number(summary.shop_discount) > 0 ? String(Number(summary.shop_discount)) : "");
-      setPayout(summary?.payout_amount !== null && summary?.payout_amount !== undefined ? String(Number(summary.payout_amount)) : "");
+      // The 0 of an empty day is not a transfer: left in the box it would turn dishes added later into 0 baht.
+      setPayout(summary && summary.payout_amount !== null && !isEmptyDay(summary) ? String(Number(summary.payout_amount)) : "");
       setNote(summary?.note ?? "");
       setError((current) => current === promoLoadError ? "" : current);
       setLoadedDay(dayKey);
@@ -285,7 +296,8 @@ export default function SalesPage() {
     const parsed = parseOrderText(text);
     const { matched, unknown } = matchPastedLines(parsed.lines, dayMenus);
     if (!matched.length && !unknown.length) {
-      setPasteReport({ added: false, lines: ["ไม่พบรายการอาหารในข้อความ ให้วางข้อความสั่งซื้อที่ลูกค้าส่งมา (บรรทัดที่ขึ้นต้นด้วย • หรือ ขอสั่ง … กล่อง)"] });
+      setPasteReport({ added: false, lines: ["ไม่พบรายการอาหารในข้อความ ให้วางข้อความสั่งซื้อที่ลูกค้าส่งมา (บรรทัดที่ขึ้นต้นด้วย • หรือ ขอสั่ง … กล่อง)",
+        ...parsed.unread.map((line) => `อ่านไม่ออก: ${line}`)] });
       return;
     }
     // The same text twice for the same day and channel is most likely a mistake, even after saving.
@@ -318,7 +330,26 @@ export default function SalesPage() {
     }
     if (parsed.samples) report.push(`มี ${parsed.samples} ข้อความจากเมนูและราคาตัวอย่าง ตรวจว่าเป็นการขายจริงก่อนบันทึก`);
     if (parsed.deliveryFees) report.push(`ค่าส่งที่ลูกค้าจ่ายรวม ${parsed.deliveryFees} บาท ไม่นับรวมในยอดขายอาหาร`);
+    if (parsed.replaced.length) {
+      report.push(`นับครั้งเดียว: ${parsed.replaced.map((line) => `${line.name} × ${line.quantity}`).join(", ")} เพราะลูกค้าสั่งในแชทแล้วไปสั่งจบบนเว็บ ถ้าเป็นคนละออเดอร์ให้บวกเพิ่มเอง`);
+    }
+    if (parsed.unread.length) report.push(`อ่านบรรทัดนี้ไม่ออก ให้กรอกเอง: ${parsed.unread.join(" / ")}`);
     setPasteReport({ added: true, lines: report });
+  }
+
+  /** Records that the shop was open but sold nothing, so averages per day count this day too. */
+  async function saveEmptyDay() {
+    if (!dayReady || saving || existing) return;
+    setError(""); setMessage(""); setSaving(true);
+    const { error: e } = await supabase.rpc("save_daily_sales", {
+      p_organization_id: organizationId, p_channel: channel, p_sale_date: saleDate, p_order_count: 0,
+      p_shop_discount: 0, p_payout_amount: 0, p_note: note.trim() || null, p_items: [],
+    });
+    setSaving(false);
+    if (e) { setError(describeRpcError(e, channel)); return; }
+    await loadRecent(organizationId);
+    setSaveVersion((version) => version + 1);
+    setMessage(`บันทึกแล้วว่า ${CHANNEL_LABELS[channel]} วันที่ ${thaiDate.format(new Date(`${saleDate}T00:00:00Z`))} เปิดร้านแต่ไม่มีออเดอร์`);
   }
 
   async function handleSave(event: FormEvent) {
@@ -336,7 +367,7 @@ export default function SalesPage() {
       if (line.price === "" || !(price >= 0)) { setError(`กรุณาใส่ราคาของ ${menu.recipe_name}`); return; }
       items.push({ recipe_id: menu.recipe_id, quantity: qty, unit_price: price });
     }
-    if (isAppChannel(channel) && !existing && gpByChannel[channel] === undefined && payout === "" && items.length > 0) {
+    if (gpMissing && payout === "" && items.length > 0) {
       setError(`ยังไม่ได้ตั้ง GP ของ ${CHANNEL_LABELS[channel]} ระบบจะคิดเป็น 0% ซึ่งทำให้กำไรสูงเกินจริง — ตั้ง GP ที่หน้าตั้งค่าแอปขายก่อน (ถ้าแอปนี้ไม่หัก GP จริง ให้กรอก 0) หรือกรอก "ยอดที่แอปโอนให้จริง"`);
       return;
     }
@@ -369,7 +400,6 @@ export default function SalesPage() {
   // Not `input`: its w-full would stretch the stepper and push the price field off a phone screen.
   const quantityInput = "w-16 rounded-lg border border-slate-300 bg-white px-2 py-2 text-center text-base tabular-nums sm:w-20";
   const isWalkIn = channel === WALK_IN_CHANNEL;
-  const gpMissing = isAppChannel(channel) && gpByChannel[channel] === undefined;
 
   return (
     <main className="lablarr-workspace min-h-screen p-4 md:p-8">
@@ -391,11 +421,14 @@ export default function SalesPage() {
             {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
             {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p>}
 
+            {!pickedDate && openedOn && openedOn !== today && (
+              <NewDayNotice date={thaiDate.format(new Date(`${openedOn}T00:00:00Z`))} today={today} onChange={(day) => { setSaleDate(day); setPasteReport(null); }} />
+            )}
             <form onSubmit={handleSave} className="space-y-6">
               <section className="lablarr-panel flex flex-wrap items-end gap-4 rounded-2xl p-4 md:p-5">
                 <fieldset>
                   <legend className="mb-1.5 text-sm font-medium text-slate-700">วันที่ขาย</legend>
-                  <ThaiDateInput label="วันที่ขาย" value={saleDate} onChange={(value) => { setSaleDate(value); setPasteReport(null); }} required yearsForward={0} showToday disabled={saving} />
+                  <ThaiDateInput label="วันที่ขาย" value={saleDate} onChange={(value) => { setSaleDate(value); setPasteReport(null); }} required yearsForward={0} max={today} showToday disabled={saving} />
                 </fieldset>
                 <div role="group" aria-label="เลือกช่องทางขาย" className="grid w-full grid-cols-2 gap-1 rounded-xl bg-[#eef3e9] p-1 sm:flex sm:w-auto">
                   {SALES_CHANNELS.map((ch) => (
@@ -413,9 +446,8 @@ export default function SalesPage() {
                     </button>
                   ))}
                 </div>
-                {dayReady && existing && <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-900">มีข้อมูลของวันที่เลือกแล้ว</span>}
+                {dayReady && existing && <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-900">{emptyDay ? "บันทึกไว้ว่าไม่มีออเดอร์" : "มีข้อมูลของวันที่เลือกแล้ว"}</span>}
                 {!dayReady && saleDate && !error && <span role="status" className="text-sm text-slate-600">กำลังโหลดยอดขายของวันที่เลือก…</span>}
-                {saleDate && today && saleDate > today && <span className="text-sm text-red-700">วันที่อยู่ในอนาคต</span>}
               </section>
 
               {confirmedDay && (
@@ -431,7 +463,7 @@ export default function SalesPage() {
                   ถ้ามีค่าธรรมเนียมบัตร/QR ตั้งได้ที่ <Link href="/sales-channels" className="font-semibold underline">ตั้งค่า GP / ราคาในแอป</Link>
                 </p>
               )}
-              {gpMissing && !existing && (
+              {gpMissing && !confirmedDay && (
                 <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
                   ยังไม่ได้ตั้ง GP ของ {CHANNEL_LABELS[channel]} — <Link href="/sales-channels" className="font-semibold underline">ตั้งค่าที่นี่</Link>{" "}
                   (กรอก 0 ถ้าแอปนี้ไม่หัก GP หรือกรอก &quot;ยอดที่แอปโอนให้จริง&quot; ด้านล่าง)
@@ -562,6 +594,12 @@ export default function SalesPage() {
                 <button type="submit" disabled={!dayReady || saving || !saleDate || (Boolean(today) && saleDate > today)}
                   className="w-full rounded-lg bg-emerald-700 px-5 py-3 text-base font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 sm:w-auto">
                   {saving ? "กำลังบันทึก…" : `บันทึกยอดขาย ${CHANNEL_LABELS[channel]}`}
+                </button>
+              )}
+              {dayReady && !existing && !gpMissing && totals.plates === 0 && !Number(orderCount) && !Number(shopDiscount) && payout === "" && (
+                <button type="button" onClick={saveEmptyDay} disabled={saving || !saleDate || (Boolean(today) && saleDate > today)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-5 py-3 text-base font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 sm:ml-3 sm:w-auto">
+                  เปิดร้านแต่ไม่มีออเดอร์
                 </button>
               )}
               </fieldset>

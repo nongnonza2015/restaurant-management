@@ -6,7 +6,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Pencil, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import { useBangkokToday } from "@/lib/use-today";
+import { NewDayNotice } from "@/components/new-day-notice";
+import { useBangkokToday, useOpeningDay } from "@/lib/use-today";
 import { ThaiDateInput } from "@/components/thai-date-input";
 import {
   EXPENSE_CATEGORIES,
@@ -56,11 +57,12 @@ export default function ExpensesPage() {
   const [allowed, setAllowed] = useState(true);
   const today = useBangkokToday();
   const [pickedMonth, setMonth] = useState(""); // YYYY-MM
-  const month = pickedMonth || today.slice(0, 7);
+  const openedOn = useOpeningDay();
+  const month = pickedMonth || openedOn.slice(0, 7);
   const [expenses, setExpenses] = useState<Expense[]>([]);
 
   const [pickedDate, setExpenseDate] = useState("");
-  const expenseDate = pickedDate || today;
+  const expenseDate = pickedDate || openedOn;
   const [description, setDescription] = useState("");
   // Until a category is picked, the words in the description choose it. Nothing is preselected, so a bill
   // cannot end up in the first category of the list by accident.
@@ -210,6 +212,9 @@ export default function ExpensesPage() {
             {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
             {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p>}
 
+            {!pickedDate && openedOn && openedOn !== today && (
+              <NewDayNotice date={thaiDate.format(new Date(`${openedOn}T00:00:00Z`))} today={today} onChange={setExpenseDate} />
+            )}
             <form ref={form} onSubmit={handleSave}
               className={`scroll-mt-20 space-y-3 rounded-xl border bg-white p-5 shadow-sm ${editing ? "border-amber-400" : "border-slate-200"}`}>
               <h2 className="text-lg font-semibold text-slate-900">{editing ? `แก้ไข “${editing.description}”` : "เพิ่มรายจ่าย"}</h2>

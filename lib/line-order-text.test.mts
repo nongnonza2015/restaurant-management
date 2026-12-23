@@ -86,5 +86,82 @@ test("names are matched loosely, unknown names are listed, and chatter is ignore
   const { matched, unknown } = matchPastedLines(parsed.lines, recipes);
   assert.deepEqual(matched.map(({ menu: item, quantity }) => [item.recipe_name, quantity]), [["ข้าวกะเพราไก่สับ ไข่ดาว", 2]]);
   assert.deepEqual(unknown, [{ name: "ข้าวมันไก่", quantity: 1 }]);
-  assert.deepEqual(parseOrderText(""), { orders: 0, lines: [], deliveryFees: 0, samples: 0 });
+  assert.deepEqual(parseOrderText(""), { orders: 0, lines: [], deliveryFees: 0, samples: 0, replaced: [], unread: [] });
+});
+
+test("an order started in the chat and finished on the website is counted once", () => {
+  const dish = menu.find((item) => item.id === "fried-rice-chicken")!;
+  const text = [
+    formatOrderRequest(dish, 3), "ได้รับรายการ ข้าวผัดไก่ 3 กล่อง รวม 237 บาท", "ค่าส่ง 40 บาทต่อออเดอร์ สั่งครบ 5 กล่องส่งฟรี", "",
+    website({ "fried-rice-chicken": 3, "kaprao-chicken": 2 }),
+  ].join("\n");
+  const parsed = parseOrderText(text);
+  assert.equal(parsed.orders, 1);
+  assert.equal(parsed.lines.reduce((sum, line) => sum + (line.subtotal ?? 0), 0), 407);
+  assert.equal(parsed.lines.reduce((sum, line) => sum + line.quantity, 0), 5);
+  assert.deepEqual(parsed.replaced.map((line) => [line.name, line.quantity]), [["ข้าวผัดไก่", 3]]);
+
+  const other = parseOrderText([formatOrderRequest(dish, 3), "", website({ "kaprao-chicken": 2 })].join("\n"));
+  assert.equal(other.orders, 2, "a different dish on the website is another order");
+  const after = parseOrderText([website({ "fried-rice-chicken": 3 }), "", formatOrderRequest(dish, 3)].join("\n"));
+  assert.equal(after.orders, 2, "asked for again after the website order: another order");
+});
+
+test("several chat orders finished in one website order are counted once, box by box", () => {
+  const rice = menu.find((item) => item.id === "fried-rice-chicken")!, kaprao = menu.find((item) => item.id === "kaprao-chicken")!;
+  const read = (...messages: string[]) => {
+    const { orders, lines, deliveryFees } = parseOrderText(messages.join("\n\n"));
+    return { orders, boxes: lines.reduce((sum, line) => sum + line.quantity, 0), deliveryFees };
+  };
+  const [askRice, askKaprao] = [formatOrderRequest(rice, 2), formatOrderRequest(kaprao, 1)];
+  assert.deepEqual(read(askRice, askKaprao, website({ "fried-rice-chicken": 2, "kaprao-chicken": 1 })), { orders: 1, boxes: 3, deliveryFees: 40 });
+  assert.deepEqual(read(askKaprao, askKaprao, website({ "kaprao-chicken": 2 })), { orders: 1, boxes: 2, deliveryFees: 40 });
+  // One box on the website stands for one box in the chat: the second one is still wanted.
+  assert.deepEqual(read(askKaprao, askKaprao, website({ "kaprao-chicken": 1 })), { orders: 2, boxes: 2, deliveryFees: 40 });
+});
+
+test("orders typed with polite words are read, and what cannot be read is reported", () => {
+  for (const end of ["ค่ะ", "ครับ", " นะคะ", " นะครับ.", "ค่ะ!", " หน่อยค่ะ"]) {
+    const parsed = parseOrderText(`ขอสั่ง ข้าวผัดไก่ 3 กล่อง${end}`);
+    assert.deepEqual(parsed.lines, [{ name: "ข้าวผัดไก่", quantity: 3, subtotal: null }], end);
+  }
+  assert.deepEqual(parseOrderText("ขอสั่ง ข้าวผัดไก่ 3 กล่อง ส่งตอนเที่ยงได้ไหม").unread, ["ขอสั่ง ข้าวผัดไก่ 3 กล่อง ส่งตอนเที่ยงได้ไหม"]);
+  assert.deepEqual(parseOrderText("ขอสั่งด่วนเลยนะ").unread, []);
+  const edited = parseOrderText("สนใจสั่งอาหารจากร้านลับแล\n• ข้าวผัดไก่ × 3 กล่อง — 237 บาท\n• ข้าวผัดกุ้ง × 1 กล่อง รวม 115 บาท");
+  assert.deepEqual(edited.unread, ["• ข้าวผัดไก่ × 3 กล่อง — 237 บาท"], "a changed line of an order is reported, not dropped");
+  assert.equal(edited.lines.length, 1);
+});
+
+test("every dish of a request typed over several lines is counted or reported", () => {
+  const boxes = (text: string) => parseOrderText(text).lines.map((line) => `${line.name} ${line.quantity}`);
+  const two = parseOrderText("ขอสั่ง ข้าวผัดกุ้ง 2 กล่อง\nข้าวผัดไก่ 1 กล่องค่ะ");
+  assert.equal(two.orders, 1);
+  assert.deepEqual(two.lines.map((line) => [line.name, line.quantity]), [["ข้าวผัดกุ้ง", 2], ["ข้าวผัดไก่", 1]]);
+  assert.deepEqual(boxes("ขอสั่งอาหารหน่อยค่ะ\nข้าวผัดกุ้ง 2 กล่อง\nข้าวผัดไก่ 1 กล่อง"), ["ข้าวผัดกุ้ง 2", "ข้าวผัดไก่ 1"]);
+  assert.deepEqual(boxes('10:21\tคุณเอ\t"ขอสั่ง ข้าวผัดกุ้ง 2 กล่อง\nข้าวผัดไก่ 1 กล่อง"'), ["ข้าวผัดกุ้ง 2", "ข้าวผัดไก่ 1"], "a saved chat quotes it");
+  assert.deepEqual(parseOrderText("ขอสั่ง ข้าวผัดกุ้ง 2 กล่อง\nข้าวผัดไก่ไม่เผ็ด 1 ที่").unread, ["ข้าวผัดไก่ไม่เผ็ด 1 ที่"]);
+  // An unreadable first line does not hide the dishes below it.
+  const rest = parseOrderText("ขอสั่ง ข้าวผัดกุ้ง 2 กล่อง ไม่เผ็ด\nข้าวผัดไก่ 1 กล่อง");
+  assert.deepEqual([rest.orders, rest.unread.length, rest.lines.map((line) => line.name)], [1, 1, ["ข้าวผัดไก่"]]);
+  // Finished on the website, both dishes are the same boxes.
+  const website = "สนใจสั่งอาหารจากร้านลับแล\n• ข้าวผัดกุ้ง × 2 กล่อง รวม 178 บาท\n• ข้าวผัดไก่ × 1 กล่อง รวม 79 บาท\nยอดรวม 257 บาท";
+  const finished = parseOrderText(`ขอสั่ง ข้าวผัดกุ้ง 2 กล่อง\nข้าวผัดไก่ 1 กล่อง\n\n${website}`);
+  assert.deepEqual([finished.orders, finished.lines.length, finished.replaced.length, finished.unread], [1, 2, 2, []]);
+});
+
+test("what is not part of the request is not taken for a dish", () => {
+  const quiet = (text: string) => {
+    const { lines, unread } = parseOrderText(text);
+    return [lines.length, unread];
+  };
+  // The bot's answer and its hints, a total, the address, and talk after an empty line.
+  assert.deepEqual(quiet("ขอสั่ง ข้าวผัดไก่ 3 กล่อง\nได้รับรายการ ข้าวผัดไก่ 3 กล่อง รวม 237 บาท\nค่าส่ง 40 บาท\nครบ 5 กล่องส่งฟรี"), [1, []]);
+  assert.deepEqual(quiet("ขอสั่ง ข้าวผัดไก่ 3 กล่อง\nรวม 3 กล่อง\nส่งที่ตึก 2 ชั้น 4"), [1, []]);
+  assert.deepEqual(quiet("ขอสั่ง ข้าวผัดไก่ 3 กล่อง\n\nพรุ่งนี้ขอ 20 กล่อง"), [1, []]);
+});
+
+test("the answer to a question about the delivery fee is not an order's fee", () => {
+  const answer = "ค่าส่ง 40 บาทต่อออเดอร์ สั่งครบ 5 กล่องส่งฟรี";
+  assert.equal(parseOrderText([answer, "", website({ "kaprao-pork": 1 }), "", answer].join("\n")).deliveryFees, 40);
+  assert.equal(parseOrderText([website({ "kaprao-pork": 1 }), answer].join("\n")).deliveryFees, 40);
 });
