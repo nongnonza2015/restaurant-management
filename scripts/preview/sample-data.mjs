@@ -138,6 +138,9 @@ export async function createSampleShop(db, { until, empty } = {}) {
   const [lot] = await rows("SELECT id, remaining_qty_base::float8 AS qty FROM public.inventory_lots WHERE ingredient_id = $1 AND remaining_qty_base > 0", [items.egg]);
   await call("record_stock_count", { p_lot_id: lot.id, p_expected_qty: lot.qty, p_counted_qty: lot.qty - 2, p_reason: "นับจริง แตก 2 ฟอง", p_request_id: randomUUID() });
 
+  // Chicken bought in a hurry at the market costs more than usual: the dashboard warns about it.
+  await as("purchasing");
+  await receive("market", KITCHEN_STORE, [["chicken", 2, "kg", 196, 5]]);
   const partial = idOf(await order("purchasing", "store", day(today, 1), [["rice", 10, "kg", 43], ["oil", 5, "l", 69]]));
   await call("submit_purchase_order", { p_purchase_order_id: partial });
   await as("owner");

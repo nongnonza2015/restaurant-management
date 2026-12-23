@@ -2,7 +2,7 @@ import Link from "next/link";
 import Image from "next/image";
 import {
   ArrowRight, ArrowUpRight, Banknote, Bike, CalendarClock, CircleCheck, ClipboardList, Landmark,
-  Lightbulb, Lock, PackageOpen, PackagePlus, PackageSearch, ShoppingCart, TrendingDown, UtensilsCrossed,
+  Lightbulb, Lock, PackageOpen, PackagePlus, PackageSearch, ShoppingCart, TrendingDown, TrendingUp, UtensilsCrossed,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { redirect } from "next/navigation";
@@ -14,6 +14,7 @@ import { addDays } from "@/lib/format";
 import { createClient } from "@/lib/supabase/server";
 import { hasEnvVars } from "@/lib/utils";
 import { readAll } from "@/lib/read-all";
+import { readPriceRises } from "@/lib/price-rise-data";
 import { readActivePricePromotions } from "@/lib/menu-price-promotions";
 import {
   APP_CHANNELS,
@@ -37,6 +38,10 @@ const thaiDate = new Intl.DateTimeFormat("th-TH", {
 });
 const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
 const percent = new Intl.NumberFormat("th-TH", { style: "percent", maximumFractionDigits: 1 });
+
+/** Grams and millilitres cost fractions of a baht, so those are shown per kilogram and litre. */
+const unitPrice = (cost: number, unit: string) => unit === "g" ? `${baht.format(cost * 1000)}/กก.`
+  : unit === "ml" ? `${baht.format(cost * 1000)}/ลิตร` : `${baht.format(cost)}/${unit === "pcs" ? "ชิ้น" : unit}`;
 
 async function readAlerts(supabase: Awaited<ReturnType<typeof createClient>>, organizationId: string) {
   const today = bangkokDate.format(new Date());
@@ -138,6 +143,7 @@ function settle<T>(promise: Promise<T>): Promise<Loaded<T>> {
   return promise.then((value) => ({ ok: true as const, value }), () => ({ ok: false as const }));
 }
 type MoneyData = Awaited<ReturnType<typeof readMoney>>;
+type RiseData = Awaited<ReturnType<typeof readPriceRises>>;
 type StockData = Awaited<ReturnType<typeof readAlerts>>;
 
 const num = (v: unknown) => Number(v) || 0;
@@ -192,7 +198,12 @@ async function readMoney(supabase: Supabase, organizationId: string, role: Role)
   if (thisMonth.error || lastMonth.error || recent.error) throw new Error("finance read failed");
 
   const totals = (thisMonth.data as { totals: ReportTotals }).totals;
-  const before = (lastMonth.data as { totals: ReportTotals }).totals;
+  // Today counts only once its sales are recorded: until the evening it would look like a day without customers.
+  const daySales = (report: unknown) => (report as { daily_sales: { label: string; value: number }[] }).daily_sales;
+  const comparedThrough = daySales(thisMonth.data).some((d) => d.label === today) ? today : yesterday;
+  const lastMonthThrough = comparedThrough >= monthStart ? sameDayLastMonth(comparedThrough) : null;
+  const lastMonthSales = daySales(lastMonth.data).filter((d) => lastMonthThrough !== null && d.label <= lastMonthThrough)
+    .reduce((sum, d) => sum + num(d.value), 0);
   const recentRows = (recent.data ?? []) as { channel: SalesChannel; sale_date: string; gross_amount: number; order_count: number }[];
   const yesterdayRows = recentRows.filter((r) => r.sale_date === yesterday);
   // Only the delivery apps are nagged about: a quiet day at the counter is normal, a missing app day is not.
@@ -252,8 +263,9 @@ async function readMoney(supabase: Supabase, organizationId: string, role: Role)
     yesterdayOrders: yesterdayRows.reduce((sum, r) => sum + num(r.order_count), 0),
     yesterdayRecorded: yesterdayRows.length > 0,
     monthSales: num(totals.gross_sales),
-    lastMonthSales: num(before.gross_sales),
-    lastMonthEnd,
+    lastMonthSales,
+    lastMonthEnd: lastMonthThrough ?? lastMonthEnd,
+    comparable: lastMonthThrough !== null,
     monthProfit: num(totals.net_received) - num(totals.food_cost) - num(totals.expenses),
     monthExpenses: num(totals.expenses),
     // Null when the year-to-date read failed, so a failed read never looks like "far from the limit".
@@ -316,7 +328,7 @@ async function MoneySummary({ result }: { result: Promise<Loaded<MoneyData>> }) 
           label="ยอดขายเดือนนี้"
           value={baht.format(money.monthSales)}
           hint={change === null
-            ? "เดือนที่แล้วยังไม่มีข้อมูลให้เทียบ"
+            ? money.comparable ? "เดือนที่แล้วยังไม่มีข้อมูลให้เทียบ" : "วันแรกของเดือน จะเทียบกับเดือนที่แล้วเมื่อลงยอดของวันนี้"
             : `${change === 0 ? "เท่าเดิม" : `${change > 0 ? "เพิ่ม" : "ลด"} ${percent.format(Math.abs(change))}`} เทียบเดือนที่แล้วถึงวันที่ ${Number(money.lastMonthEnd.slice(8))} (${baht.format(money.lastMonthSales)})`}
           tone={change === null || change === 0 ? "plain" : change > 0 ? "good" : "bad"}
         />
@@ -447,8 +459,10 @@ function QuickLinks({ role }: { role: Role }) {
 type Todo = { key: string; label: string; detail?: string; count: number | string; href: string; icon: LucideIcon };
 
 /** One glance at everything that needs a decision today, linking to where it is handled. */
-async function TodayStrip({ money, stock }: { money: Promise<Loaded<MoneyData>> | null; stock: Promise<Loaded<StockData>> }) {
-  const [moneyResult, stockResult] = await Promise.all([money, stock]);
+async function TodayStrip({ money, stock, rises }: {
+  money: Promise<Loaded<MoneyData>> | null; stock: Promise<Loaded<StockData>>; rises: Promise<Loaded<RiseData>> | null;
+}) {
+  const [moneyResult, stockResult, riseResult] = await Promise.all([money, stock, rises]);
   const todos: Todo[] = [];
 
   if (moneyResult?.ok && moneyResult.value.kind === "ok") {
@@ -486,6 +500,12 @@ async function TodayStrip({ money, stock }: { money: Promise<Loaded<MoneyData>> 
       todos.push({ key: "incomplete", icon: ClipboardList, href: "/recipes", count: m.incomplete.length, label: "เมนูที่ต้นทุนหรือราคายังไม่ครบ" });
     }
   }
+  if (riseResult?.ok && riseResult.value.rises.length > 0) {
+    todos.push({
+      key: "rises", icon: TrendingUp, href: "#price-rises", count: riseResult.value.rises.length,
+      label: "วัตถุดิบขึ้นราคาเกิน 10%", detail: riseResult.value.rises.map((rise) => rise.name).join(", "),
+    });
+  }
   if (stockResult.ok) {
     if (stockResult.value.lowStock.length > 0) {
       todos.push({ key: "low", icon: PackageSearch, href: "/inventory", count: stockResult.value.lowStock.length, label: "วัตถุดิบใกล้หมด" });
@@ -496,7 +516,7 @@ async function TodayStrip({ money, stock }: { money: Promise<Loaded<MoneyData>> 
   }
 
   // Only say "all clear" when every source this person can see actually loaded.
-  const everythingLoaded = stockResult.ok && (money === null || (moneyResult?.ok === true && moneyResult.value.kind === "ok"));
+  const everythingLoaded = stockResult.ok && (rises === null || riseResult?.ok === true) && (money === null || (moneyResult?.ok === true && moneyResult.value.kind === "ok"));
   if (todos.length === 0) {
     return everythingLoaded ? (
       <p role="status" className="lablarr-panel flex items-center gap-3 rounded-2xl bg-[#f1f7eb] p-4 text-sm font-medium text-emerald-900 sm:p-5">
@@ -552,12 +572,13 @@ async function DashboardAlerts() {
 
   // Start every read now so the sections load side by side, not one after another.
   const money = canSeeMoney ? settle(readMoney(supabase, membership.organization_id, role)) : null;
+  const rises = canSeeMoney ? settle(readPriceRises(supabase, membership.organization_id, bangkokDate.format(new Date()))) : null;
   const stock = settle(readAlerts(supabase, membership.organization_id));
 
   return (
     <div className="space-y-6 md:space-y-8">
       <Suspense fallback={<LoadingTiles label="กำลังรวบรวมสิ่งที่ต้องดูวันนี้…" count={3} />}>
-        <TodayStrip money={money} stock={stock} />
+        <TodayStrip money={money} stock={stock} rises={rises} />
       </Suspense>
       {canSeeMoney && <Suspense fallback={null}><MenuSetOffer /></Suspense>}
       <QuickLinks role={role} />
@@ -566,9 +587,56 @@ async function DashboardAlerts() {
           <MoneySummary result={money} />
         </Suspense>
       )}
+      {rises && <Suspense fallback={null}><PriceRises result={rises} /></Suspense>}
       <Suspense fallback={<LoadingPanel label="กำลังโหลดรายการแจ้งเตือนสต็อก…" rows={2} />}>
         <StockSummary result={stock} />
       </Suspense>
+    </div>
+  );
+}
+
+const MENUS_SHOWN = 4;
+
+/** Ingredients whose last purchase was well above the usual price, and what each dish earns less. */
+async function PriceRises({ result }: { result: Promise<Loaded<RiseData>> }) {
+  const loaded = await result;
+  if (!loaded.ok) return <p role="alert" className="text-sm text-red-700">ตรวจราคาวัตถุดิบที่ขึ้นไม่สำเร็จ กรุณาลองใหม่</p>;
+  const { rises, partial } = loaded.value;
+  if (rises.length === 0) return null;
+  return (
+    <div id="price-rises" className="scroll-mt-20">
+      <AlertSection
+        title="วัตถุดิบที่ขึ้นราคา"
+        description="ราคาที่ซื้อครั้งล่าสุดสูงกว่าราคาเฉลี่ย 30 วันก่อนหน้าเกิน 10% ถ้ายังซื้อราคานี้ต่อ กำไรต่อจานจะลดลงตามนี้"
+        count={rises.length}
+        empty=""
+        icon={TrendingUp}
+      >
+        {rises.slice(0, 10).map((rise) => (
+          <li key={rise.ingredientId} className="py-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <p className="font-medium text-slate-900">{rise.name}</p>
+              <p className="text-sm font-semibold text-red-700">ขึ้น {percent.format(rise.rise)}</p>
+            </div>
+            <p className="text-sm text-slate-600">
+              ซื้อเมื่อ {thaiDate.format(new Date(`${rise.receivedOn}T00:00:00+07:00`))} ราคา {unitPrice(rise.latest, rise.unit)} · {rise.comparedWith === "average" ? "เฉลี่ยเดิม" : "ครั้งก่อน"} {unitPrice(rise.usual, rise.unit)}
+            </p>
+            <p className="mt-1 text-sm text-slate-700">
+              {rise.menus.length === 0 ? "ยังไม่มีเมนูที่เปิดขายใช้วัตถุดิบนี้" : (
+                <>
+                  กำไรต่อจานลดลง: {rise.menus.slice(0, MENUS_SHOWN).map((menu) => `${menu.name} ${baht.format(menu.lost)}`).join(" · ")}
+                  {rise.menus.length > MENUS_SHOWN && ` และอีก ${rise.menus.length - MENUS_SHOWN} เมนู`}
+                </>
+              )}
+            </p>
+          </li>
+        ))}
+        {partial && <li className="py-3 text-sm text-amber-900">บางเมนูโหลดสูตรไม่สำเร็จ รายชื่อเมนูที่กระทบจึงอาจไม่ครบ</li>}
+        <li className="flex flex-wrap gap-x-4 text-sm font-semibold text-emerald-800">
+          <Link href="/sales-channels" className="inline-flex min-h-11 items-center underline underline-offset-2">ไปปรับราคาขาย</Link>
+          <Link href="/price-compare" className="inline-flex min-h-11 items-center underline underline-offset-2">เทียบราคาแหล่งซื้อ</Link>
+        </li>
+      </AlertSection>
     </div>
   );
 }
