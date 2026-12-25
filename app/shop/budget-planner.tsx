@@ -91,7 +91,7 @@ export default function BudgetPlanner({ cart, onApply, onClose }: {
                   <Image src={`/lablarr/shop/${item.id}.webp`} alt="" width={52} height={52} />
                   <div className="flex-1">
                     <strong>{item.name}</strong>
-                    <p className={s.muted}>{quantity} กล่อง
+                    <p className={s.muted}>{quantity} {item.extra ? "ที่" : "กล่อง"}
                       {cart[item.id] > 0 && ` (เดิม ${cart[item.id]})`}
                     </p>
                   </div>

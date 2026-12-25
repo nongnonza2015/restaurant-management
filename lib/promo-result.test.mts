@@ -87,3 +87,16 @@ test("two apps on one day are one day", () => {
   assert.deepEqual([result.before.salesDays, result.during.salesDays, result.matchedDays], [7, 3, 3]);
   assert.equal(result.extraProfit, 0);
 });
+
+test("the same sales on the same weekdays are no loss, however the satang add up", () => {
+  for (const [net, costs] of [[70, [30.04, 31.01, 32]], [79, [30.04, 31.05, 32]], [100, [30.01, 31.01, 32]]] as const) {
+    const day = (iso: string, i: number) => ({
+      channel: "grab", sale_date: iso, gross_amount: 100, net_received: net, food_cost: costs[i % 3], shop_discount: 0, order_count: 1,
+    });
+    const rows = [-7, -6, -5, 0, 1, 2].map((days, i) => day(shiftDays(weekend.start_date, days), i));
+    const same = measurePromotion(weekend, rows, [], "2026-12-20");
+    assert.ok(same.status === "finished");
+    assert.equal(same.enough, true);
+    assert.ok(Object.is(same.result, 0), `${same.result}: shown as "ไม่คุ้ม" when it is below zero`);
+  }
+});

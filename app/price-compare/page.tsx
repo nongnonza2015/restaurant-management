@@ -698,8 +698,9 @@ export default function PriceComparePage() {
                       <button
                         type="button"
                         onClick={() => openFolder(f)}
+                        disabled={saving} // what is typed in another folder meanwhile would be cleared when the save ends
                         aria-current={f.id === selectedId ? "true" : undefined}
-                        className={`flex min-h-11 w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-sm ${f.id === selectedId
+                        className={`flex min-h-11 w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-sm disabled:opacity-50 ${f.id === selectedId
                           ? "border-emerald-200 bg-[#e8f2e6] font-semibold text-emerald-950" : "border-[#edf1eb] text-slate-700 hover:border-emerald-200 hover:bg-white"}`}
                       >
                         <FolderOpen className="size-4 shrink-0" aria-hidden="true" />

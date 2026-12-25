@@ -15,10 +15,12 @@ import {
   isAppChannel,
   WALK_IN_MIGRATION_HINT,
 } from "@/lib/finance";
-import { hasUnsaved } from "@/lib/unsaved";
+import { mergeUnsaved } from "@/lib/unsaved";
 import { PromotionPrices } from "./promotion-prices";
 
 type Menu = { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null; has_estimated_cost?: boolean };
+
+type Settings = { gp: Record<SalesChannel, string>; prices: Record<string, string> };
 
 const emptyGp = () => Object.fromEntries(SALES_CHANNELS.map((c) => [c, ""])) as Record<SalesChannel, string>;
 
@@ -36,14 +38,19 @@ export default function SalesChannelsPage() {
   const [menus, setMenus] = useState<Menu[]>([]);
   const [gp, setGp] = useState<Record<SalesChannel, string>>(emptyGp);
   const [prices, setPrices] = useState<Record<string, string>>({}); // key `${channel}:${recipeId}`
-  const [saved, setSaved] = useState<{ gp: typeof gp; prices: typeof prices } | null>(null);
+  const [saved, setSaved] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
   // The settings are read again whenever the page is shown again; what is typed and not saved must survive that.
-  const holdsUnsaved = useEffectEvent(() => saved !== null && hasUnsaved({ gp, prices }, saved));
+  const showSettings = useEffectEvent((latest: Settings) => {
+    const next = saved ? mergeUnsaved({ gp, prices }, saved, latest) : latest;
+    setGp(next.gp);
+    setPrices(next.prices);
+    setSaved(latest);
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -91,11 +98,7 @@ export default function SalesChannelsPage() {
       // After a failed read the boxes keep what they had: saved while empty, they would wipe the GP and the prices.
       if (!settingsResult.error && !priceResult.error && !menuResult.error) {
         setMenus((menuResult.data ?? []) as Menu[]);
-        if (!holdsUnsaved()) {
-          setGp(nextGp);
-          setPrices(nextPrices);
-          setSaved({ gp: nextGp, prices: nextPrices });
-        }
+        showSettings({ gp: nextGp, prices: nextPrices });
       }
       setLoading(false);
     }

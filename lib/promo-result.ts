@@ -8,6 +8,8 @@ export type PromoDay = {
 export type MarketingCost = { expense_date: string; amount: number };
 
 const n = (value: unknown) => Number(value) || 0;
+/** To the satang: a sum of 0.1s that ends at -0.00000000000001 is no loss. */
+const satang = (value: number) => Math.round(value * 100) / 100 + 0;
 
 export function shiftDays(iso: string, days: number) {
   return new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
@@ -75,12 +77,12 @@ export function measurePromotion(promo: PromoPeriod, sales: readonly PromoDay[],
   const duringDays = during.dates.length, beforeDays = before.dates.length;
   const adSpend = marketing.filter((row) => row.expense_date >= promo.start_date && row.expense_date <= end)
     .reduce((all, row) => all + n(row.amount), 0);
-  const extraProfit = during.profit - expected.profit;
+  const extraProfit = satang(during.profit - expected.profit);
   return {
     status: promo.end_date < today ? ("finished" as const) : ("running" as const),
     days, beforeFrom, beforeTo, expected, matchedDays, adSpend, extraProfit,
     during: { ...during, salesDays: duringDays }, before: { ...before, salesDays: beforeDays },
-    result: extraProfit - adSpend,
+    result: satang(extraProfit - adSpend),
     enough: duringDays > 0 && beforeDays > 0 && beforeDays * 2 >= duringDays && matchedDays * 2 >= duringDays,
   };
 }

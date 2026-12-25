@@ -80,9 +80,15 @@ export function changeQuantity(cart: Cart, id: string, delta: number): Cart {
   return next;
 }
 
-/** Adds several dishes at once, such as a set, each capped at MAX_QUANTITY. */
-export function addToCart(cart: Cart, items: readonly (readonly [id: string, quantity: number])[]): Cart {
-  return items.reduce((next, [id, quantity]) => changeQuantity(next, id, quantity), cart);
+/** A set, saved order or LINE order must fit in full. Never silently drop part of it. */
+export function addToCart(cart: Cart, items: readonly (readonly [id: string, quantity: number])[]): Cart | null {
+  const next = { ...cart };
+  for (const [id, quantity] of items) {
+    const total = (next[id] ?? 0) + quantity;
+    if (!validQuantity(quantity) || !validQuantity(total)) return null;
+    next[id] = total;
+  }
+  return next;
 }
 
 /** A cart written into a link, e.g. /shop?cart=kaprao-chicken:2,add-egg:1 (LINE opens the website with it). */
@@ -91,17 +97,21 @@ export function cartParam(cart: Cart) {
     .map(([id, quantity]) => `${id}:${quantity}`).join(",");
 }
 
-/** The cart from a link: only dishes on the current menu, 1 to 99 of each, extras only with a box. */
+/**
+ * The cart from a link: dishes on the current menu, 1 to 99 of each, extras only with a box. {} when any part of it
+ * cannot be used: an order without one of its dishes must not look complete.
+ */
 export function parseCartParam(raw: string | null, menu: readonly Product[]): Cart {
   const ids = new Set(menu.map((item) => item.id));
-  const cart: Cart = {};
-  for (const part of (raw ?? "").split(",").slice(0, 50)) {
+  const items: [string, number][] = [];
+  const parts = raw ? raw.split(",", 51) : [];
+  if (parts.length > 50) return {};
+  for (const part of parts) {
     const match = /^([a-z0-9-]{1,40}):(\d{1,2})$/.exec(part.trim());
-    if (!match || !ids.has(match[1])) continue;
-    const quantity = Math.min(MAX_QUANTITY, (cart[match[1]] ?? 0) + Number(match[2]));
-    if (quantity >= 1) cart[match[1]] = quantity;
+    if (!match || !ids.has(match[1])) return {};
+    items.push([match[1], Number(match[2])]);
   }
-  return dropLonelyExtras(cart, menu);
+  return dropLonelyExtras(addToCart({}, items) ?? {}, menu);
 }
 
 /**
@@ -225,6 +235,17 @@ export function openSlots(slots: readonly string[], day: string, today: string, 
 /** The next ORDER_DAYS days to choose from. Today drops out once its last slot has started. */
 export function orderDays(today: string, now: string, slots: readonly string[], count = ORDER_DAYS) {
   return deliveryDays(today, count + 1).filter(day => openSlots(slots, day.value, today, now).length).slice(0, count);
+}
+
+/** A missing day is optional. An expired choice needs the customer to decide again before sharing. */
+export function deliverySelection(slots: readonly string[], day: string, slot: string, today: string, now: string) {
+  const days = orderDays(today, now, slots);
+  const date = days.find(option => option.value === day);
+  const available = openSlots(slots, day, today, now);
+  const expiredDay = day !== "" && !date;
+  const expired = expiredDay || (slot !== "" && !available.includes(slot));
+  const when = expired ? null : [date?.label, slot && `ช่วง ${slot}`].filter(Boolean).join(" ");
+  return { days, available, expiredDay, when };
 }
 
 /**

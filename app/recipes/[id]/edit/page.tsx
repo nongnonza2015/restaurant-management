@@ -7,7 +7,7 @@ import { useParams, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import type { RecipeUnit } from "@/lib/recipe-units";
 import type { PackagingUse } from "@/lib/service-modes";
-import { hasUnsaved } from "@/lib/unsaved";
+import { hasUnsaved, mergeUnsaved } from "@/lib/unsaved";
 import {
   describeRecipeError,
   loadSubrecipeOptions,
@@ -110,6 +110,26 @@ function EditRecipeContent() {
   const form: RecipeForm = { name, recipeCode, category, description, yieldAmount, yieldUnit, isActive, items, components };
   // The recipe is read again whenever the page is shown again; what is typed and not saved must survive that.
   const holdsUnsaved = useEffectEvent(() => loadedForm?.recipeId === recipeId && hasUnsaved(form, loadedForm.form));
+  const showRecipe = useEffectEvent((latest: RecipeForm) => {
+    // An ingredient added here may be in the recipe by now: saved with a lost answer, or on another phone. With the key
+    // that it has in the database it is one row, not two.
+    const typed = {
+      ...form,
+      items: form.items.map((row) => row.ingredient_id && !form.items.some(({ key }) => key === row.ingredient_id) ? { ...row, key: row.ingredient_id } : row),
+      components: form.components.map((row) => row.child_recipe_id && !form.components.some(({ key }) => key === row.child_recipe_id) ? { ...row, key: row.child_recipe_id } : row),
+    };
+    const next = loadedForm?.recipeId === recipeId ? mergeUnsaved(typed, loadedForm.form, latest) : latest;
+    setName(next.name);
+    setRecipeCode(next.recipeCode);
+    setCategory(next.category);
+    setDescription(next.description);
+    setYieldAmount(next.yieldAmount);
+    setYieldUnit(next.yieldUnit);
+    setIsActive(next.isActive);
+    setItems(next.items);
+    setComponents(next.components);
+    setLoadedForm({ recipeId, form: latest });
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -187,7 +207,7 @@ function EditRecipeContent() {
       setIngredients((ingredientResult.data ?? []) as Ingredient[]);
 
       const rows = (itemResult.data ?? []).map((item) => ({
-        key: newKey(),
+        key: item.ingredient_id as string, // the same at every read, see mergeUnsaved
         ingredient_id: item.ingredient_id as string,
         quantity_base: String(item.quantity_base),
         notes: (item.notes as string | null) ?? "",
@@ -205,33 +225,21 @@ function EditRecipeContent() {
       setSubrecipes([...options.values()].sort((first, second) => first.name.localeCompare(second.name, "th")));
 
       setError("");
-      if (!holdsUnsaved()) {
-        const next: RecipeForm = {
-          name: recipe.name,
-          recipeCode: recipe.recipe_code ?? "",
-          category: recipe.category ?? "",
-          description: recipe.description ?? "",
-          yieldAmount: String(recipe.yield_servings),
-          yieldUnit: recipe.yield_unit_code ?? "serving",
-          isActive: recipe.is_active,
-          items: rows,
-          components: linked.map((component) => ({
-            key: component.child_recipe_id,
-            child_recipe_id: component.child_recipe_id,
-            quantity: String(component.quantity),
-          })),
-        };
-        setName(next.name);
-        setRecipeCode(next.recipeCode);
-        setCategory(next.category);
-        setDescription(next.description);
-        setYieldAmount(next.yieldAmount);
-        setYieldUnit(next.yieldUnit);
-        setIsActive(next.isActive);
-        setItems(next.items);
-        setComponents(next.components);
-        setLoadedForm({ recipeId, form: next });
-      }
+      showRecipe({
+        name: recipe.name,
+        recipeCode: recipe.recipe_code ?? "",
+        category: recipe.category ?? "",
+        description: recipe.description ?? "",
+        yieldAmount: String(recipe.yield_servings),
+        yieldUnit: recipe.yield_unit_code ?? "serving",
+        isActive: recipe.is_active,
+        items: rows,
+        components: linked.map((component) => ({
+          key: component.child_recipe_id,
+          child_recipe_id: component.child_recipe_id,
+          quantity: String(component.quantity),
+        })),
+      });
       setRecipeLoad({ recipeId, error: null });
     }
 
@@ -333,7 +341,7 @@ function EditRecipeContent() {
       return;
     }
 
-    setLoadedForm(null); // saved, so the next visit reads it again
+    setLoadedForm({ recipeId, form }); // saved, so the next visit shows it as it is by then
     router.push(`/recipes/${recipeId}`);
   }
 

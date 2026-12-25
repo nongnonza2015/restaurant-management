@@ -5,7 +5,7 @@ import { boxes, deliverySlots, EXTRAS, menu, zones } from "../app/shop/catalog.t
 import { faq } from "../app/shop/faq.ts";
 import { OCCASIONS, SETS, setSummary } from "../app/shop/sets.ts";
 import { isMenu, rawQuantities, recipeNutrition } from "./menu-set.ts";
-import { addToCart, cartParam, DELIVERY_FEE, FREE_DELIVERY_BOXES, ORDER_DAYS, parseCartParam, summarize } from "./shop-cart.ts";
+import { addToCart, cartParam, DELIVERY_FEE, deliverySelection, FREE_DELIVERY_BOXES, ORDER_DAYS, parseCartParam, summarize } from "./shop-cart.ts";
 import { STARTER_MENU } from "./starter-menu.ts";
 
 const recipes = STARTER_MENU.recipes.filter(isMenu);
@@ -91,13 +91,47 @@ test("the numbers a set claims match its dishes", () => {
 test("a set goes into the cart in one tap, and a cart survives a link from LINE", () => {
   const week = SETS.find((set) => set.id === "week")!;
   const cart = addToCart({ "kaprao-chicken": 1 }, week.dishes);
+  assert.ok(cart);
   assert.equal(cart["kaprao-chicken"], 2);
   assert.equal(summarize(menu, cart).count, 6);
   const withEgg = { ...cart, "add-egg": 2 };
   assert.deepEqual(parseCartParam(cartParam(withEgg), menu), withEgg);
   assert.deepEqual(parseCartParam("add-egg:2", menu), {}, "an extra alone is dropped");
-  assert.deepEqual(parseCartParam("kaprao-pork:2, kaprao-pork:1,unknown:3,larb-pork:0,curry-pork:100,<b>:1", menu), { "kaprao-pork": 3 });
+  assert.deepEqual(parseCartParam("kaprao-pork:2, kaprao-pork:1", menu), { "kaprao-pork": 3 });
   assert.deepEqual(parseCartParam(null, menu), {});
+});
+
+test("the cart takes the whole set or LINE order, never just the dishes that fit", () => {
+  const current = { "fried-rice-chicken": 98 };
+  const incoming = parseCartParam("fried-rice-shrimp:1,fried-rice-chicken:2", menu);
+  assert.equal(addToCart(current, Object.entries(incoming)), null);
+  assert.deepEqual(current, { "fried-rice-chicken": 98 });
+  const elders = SETS.find((set) => set.id === "elders")!;
+  const full = addToCart(current, elders.dishes);
+  assert.ok(full);
+  assert.equal(summarize(menu, full).count, 101);
+  assert.equal(addToCart(full, elders.dishes), null);
+  assert.equal(addToCart(current, [["fried-rice-chicken", 1], ["fried-rice-chicken", 1]]), null);
+  assert.equal(addToCart({ ...current, "add-egg": 99 }, [["fried-rice-shrimp", 1], ["add-egg", 1]]), null);
+  assert.deepEqual(parseCartParam("fried-rice-chicken:98,fried-rice-chicken:2", menu), {});
+  assert.deepEqual(parseCartParam(Array(51).fill("fried-rice-chicken:1").join(","), menu), {});
+  for (const invalid of ["old-dish:1", "add-egg:0", "kaprao-chicken:100", "<b>:1", ""]) {
+    assert.deepEqual(parseCartParam(`fried-rice-shrimp:1,${invalid}`, menu), {}, invalid);
+  }
+});
+
+test("a delivery left open past its start or past midnight cannot turn into an undated request", () => {
+  const today = "2026-12-25", tomorrow = "2026-12-26";
+  const request = (day: string, slot: string, now: string, date = today) =>
+    deliverySelection(deliverySlots, day, slot, date, now).when;
+  assert.equal(request(today, "17:00–19:00", "16:59"), "วันนี้ ศ. 25 ธ.ค. ช่วง 17:00–19:00");
+  assert.equal(request(today, "17:00–19:00", "17:00"), null);
+  assert.equal(request(today, "", "17:00"), null);
+  assert.equal(request(today, "11:00–12:00", "11:00"), null);
+  assert.equal(request(today, "11:00–12:00", "00:01", tomorrow), null);
+  assert.equal(request(tomorrow, "11:00–12:00", "00:01", tomorrow), "วันนี้ ส. 26 ธ.ค. ช่วง 11:00–12:00");
+  assert.equal(request("", "11:00–12:00", "17:00"), "ช่วง 11:00–12:00");
+  assert.equal(request("", "", "17:00"), "");
 });
 
 test("the public storefront and the LINE bot never load the staff recipe file", () => {

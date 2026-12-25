@@ -3,10 +3,21 @@
 import { useState, useSyncExternalStore } from "react";
 
 const bangkokDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Bangkok" });
-const everyHalfMinute = (onChange: () => void) => {
-  const timer = window.setInterval(onChange, 30_000);
-  return () => window.clearInterval(timer);
-};
+const bangkokTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+/** Calls back when a minute begins and when the tab is shown again: days and delivery slots end on the minute. */
+function everyMinute(onChange: () => void) {
+  let timer = 0;
+  const wait = () => {
+    timer = window.setTimeout(() => { onChange(); wait(); }, 60_000 - Date.now() % 60_000);
+  };
+  wait();
+  document.addEventListener("visibilitychange", onChange);
+  return () => {
+    window.clearTimeout(timer);
+    document.removeEventListener("visibilitychange", onChange);
+  };
+}
 
 /**
  * Today's date in Bangkok as YYYY-MM-DD, or "" while the page is rendered on the server. Moves on at midnight while
@@ -17,7 +28,7 @@ const everyHalfMinute = (onChange: () => void) => {
  * after hydration without either. Pages that need a default date use `input || today`.
  */
 export function useBangkokToday() {
-  return useSyncExternalStore(everyHalfMinute, () => bangkokDate.format(new Date()), () => "");
+  return useSyncExternalStore(everyMinute, () => bangkokDate.format(new Date()), () => "");
 }
 
 /**
@@ -31,9 +42,7 @@ export function useOpeningDay() {
   return openedOn;
 }
 
-const bangkokTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-
 /** The time in Bangkok as HH:MM, kept current while the page is open, or "" on the server. */
 export function useBangkokTime() {
-  return useSyncExternalStore(everyHalfMinute, () => bangkokTime.format(new Date()), () => "");
+  return useSyncExternalStore(everyMinute, () => bangkokTime.format(new Date()), () => "");
 }

@@ -77,9 +77,10 @@ function createAuth(db, users) {
       ...(factors.length && { factors }),
     };
   };
-  /** New tokens for a session. Its refresh token from before stops working. */
+  /** New tokens for a session. Its refresh token still works until the next ones are issued. */
   const issue = async (session) => {
     const now = seconds(), { id, user, aal, amr } = session;
+    session.lastRefreshToken = session.refreshToken;
     session.refreshToken = randomUUID();
     sessions.set(id, session);
     return {
@@ -150,7 +151,8 @@ function createAuth(db, users) {
       return { status: 200, body: await issue({ id: randomUUID(), user: found, aal: "aal1", amr: [{ method: "password", timestamp: seconds() }] }) };
     }
     if (method === "POST" && path === "token" && query.get("grant_type") === "refresh_token") {
-      const found = [...sessions.values()].find((item) => item.refreshToken === body?.refresh_token);
+      // The one before the current token is accepted too: the answer with the current one may never have arrived.
+      const found = [...sessions.values()].find((item) => [item.refreshToken, item.lastRefreshToken].includes(body?.refresh_token ?? ""));
       return found ? { status: 200, body: await issue(found) } : refuse(400, "refresh_token_not_found", "Invalid Refresh Token: Refresh Token Not Found");
     }
     if (method === "GET" && path === "settings") return { status: 200, body: { external: { email: true }, disable_signup: true, mailer_autoconfirm: false } };
@@ -399,6 +401,7 @@ function statusOf(code, signedIn) {
   if (code === "23503" || code === "23505") return 409;
   if (code === "42883" || code === "42P01") return 404;
   if (code === "25006") return 405;
+  if (/^PT[45]\d\d$/.test(code)) return Number(code.slice(2)); // chosen by the function that raised it
   return /^(08|09|2D|38|39|3B|40|53|54|55|57|58|F0|HV|XX)/.test(code) ? 500 : 400;
 }
 

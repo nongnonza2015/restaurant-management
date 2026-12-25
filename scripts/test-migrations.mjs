@@ -765,6 +765,64 @@ await db.query("SELECT public.delete_payout_batch($1, $2)", [org, r.batch_id]);
 check("undoing a transfer works for a day without a GP", near((await gpDay("grab", "2024-05-04")).net, -5), JSON.stringify(await gpDay("grab", "2024-05-04")));
 r = (await save("walkin", "2024-05-03", null, 2)).rows[0].r;
 check("the walk-in channel still needs no GP", near(r.net_received, 200) && Number((await gpDay("walkin", "2024-05-03")).gp) === 0, JSON.stringify(r));
+
+console.log("== a day that was saved somewhere else in the meantime (202612250002)");
+await db.exec(read("202612250002_sales_saved_elsewhere.sql"));
+await db.exec(read("202612250002_sales_saved_elsewhere.sql"));
+check("202612250002 runs twice without error", true);
+const dayNow = async (date, channel = "walkin") => (await db.query(
+  `SELECT s.updated_at::text AS version, s.gross_amount::float8 AS gross, s.note,
+     (SELECT sum(i.quantity)::int FROM public.daily_sales_items i WHERE i.summary_id = s.id) AS boxes
+   FROM public.daily_sales_summaries s WHERE s.channel = $1 AND s.sale_date = $2`, [channel, date])).rows[0];
+/** What a phone sends: its figures, and the version of the day its form was filled from. */
+const saveFrom = async (version, date, qty, { channel = "walkin", note = null } = {}) => {
+  await new Promise((done) => setTimeout(done, 5)); // two saves within a millisecond would get the same time here
+  return db.query("SELECT public.save_daily_sales_if_unchanged($1, $2, $3, 1, 0, NULL, $4, $5::jsonb, $6)", [org, channel, date, note,
+    JSON.stringify(qty ? [{ recipe_id: menu, quantity: qty, unit_price: 100 }] : []), version]);
+};
+const elsewhere = (error) => error?.code === "PT409";
+await save("walkin", "2024-06-01", null, 1);
+await save("walkin", "2024-06-01", null, 5);
+await save("walkin", "2024-06-01", null, 1);
+check("(baseline) save_daily_sales from a screen that is out of date puts 1 box over the 5 saved since", (await dayNow("2024-06-01")).boxes === 1);
+await db.exec("DELETE FROM public.daily_sales_summaries WHERE sale_date = '2024-06-01'");
+
+await saveFrom(null, "2024-06-01", 1);
+const opened = (await dayNow("2024-06-01")).version; // both phones show 1 box
+await saveFrom(opened, "2024-06-01", 5);
+const second = await dayNow("2024-06-01");
+e = await fails(() => saveFrom(opened, "2024-06-01", 1, { note: "rain" }));
+check("the second phone is told, and what the first one saved stays as it is",
+  elsewhere(e) && JSON.stringify(await dayNow("2024-06-01")) === JSON.stringify(second) && second.boxes === 5, `${e?.code} ${e?.message}`);
+await saveFrom(second.version, "2024-06-01", 6);
+check("after it has seen those figures it can save", (await dayNow("2024-06-01")).boxes === 6);
+
+e = await fails(() => saveFrom(null, "2024-06-01", 2));
+check("a day that was still empty when it was opened is not replaced either", elsewhere(e) && (await dayNow("2024-06-01")).boxes === 6, e?.message);
+const before = (await dayNow("2024-06-01")).version;
+await db.exec("DELETE FROM public.daily_sales_summaries WHERE sale_date = '2024-06-01'");
+e = await fails(() => saveFrom(before, "2024-06-01", 3));
+check("a day that was deleted in the meantime does not come back by itself", elsewhere(e) && (await dayNow("2024-06-01")) === undefined, e?.message);
+await saveFrom(null, "2024-06-01", 3);
+check("but it can be saved again as a new day", (await dayNow("2024-06-01")).boxes === 3);
+
+await settings([{ channel: "grab", gp_percent: 30 }]);
+await saveFrom(null, "2024-06-02", 2, { channel: "grab" });
+const estimated = (await dayNow("2024-06-02", "grab")).version;
+await new Promise((done) => setTimeout(done, 5));
+r = (await reconcile("grab", "2024-06-02", "2024-06-02", "2024-06-03", 130)).rows[0].r;
+e = await fails(() => saveFrom(estimated, "2024-06-02", 2, { channel: "grab" }));
+check("a transfer confirmed in the meantime counts as a change too", elsewhere(e), e?.message);
+await db.query("SELECT public.delete_payout_batch($1, $2)", [org, r.batch_id]);
+
+await db.exec("SET app.role = 'kitchen'");
+e = await fails(() => saveFrom(null, "2024-06-03", 1));
+check("only owners and managers can save", e?.code === "42501", e?.message);
+await db.exec("SET app.role = 'owner'; SET ROLE anon");
+e = await fails(() => saveFrom(null, "2024-06-03", 1));
+await db.exec("RESET ROLE");
+check("anon cannot call it", e?.code === "42501", e?.message);
+
 await db.exec(`DELETE FROM public.accounting_locks; DELETE FROM public.daily_sales_summaries WHERE sale_date < '2025-01-01'; DELETE FROM public.sales_channel_settings`);
 await db.exec(`DROP FUNCTION public.get_recipe_total_cost(uuid, text)`);
 await db.exec(read("202612190002_true_cost_and_menu_set.sql")); // put the real cost function back for the audit

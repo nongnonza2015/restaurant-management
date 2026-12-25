@@ -232,11 +232,14 @@ export default function ProductionPage() {
         );
       }
 
-      const warehouseData = (warehouseResult.data ?? []) as Warehouse[];
-      setWarehouses(warehouseData);
-      setWarehouseId((current) => keepChoice(current, warehouseData));
-
-      setRecipes((recipeResult.data ?? []) as Recipe[]);
+      // After a failed read the lists stay as they were. An empty one would forget the chosen warehouse, and the next
+      // read would take the first one in its place: stock leaves the wrong warehouse.
+      if (!warehouseResult.error) {
+        const warehouseData = (warehouseResult.data ?? []) as Warehouse[];
+        setWarehouses(warehouseData);
+        setWarehouseId((current) => keepChoice(current, warehouseData));
+      }
+      if (!recipeResult.error) setRecipes((recipeResult.data ?? []) as Recipe[]);
 
       await loadBatches(orgId);
 

@@ -6,10 +6,11 @@ import { ShieldAlert, ShieldCheck, Smartphone } from "lucide-react";
 import { authMessage, isSignedOut } from "@/lib/auth-messages";
 import { SHOP_NAME_EN } from "@/lib/brand";
 import { isMissingFeature } from "@/lib/finance";
+import { focusOnMount } from "@/lib/focus";
 import { formatThaiDateTime } from "@/lib/format";
 import { qrImage, readAccount, suggestAppName, type LinkedApp } from "@/lib/second-step";
 import { createClient } from "@/lib/supabase/client";
-import { focusOnMount, LinkSteps, quietButton, type NewApp } from "./link-steps";
+import { LinkSteps, quietButton, type NewApp } from "./link-steps";
 
 /** `enforced`: does the database ask for the code as well? null = that could not be checked. */
 type Status = { apps: LinkedApp[]; enforced: boolean | null };
@@ -27,6 +28,15 @@ async function readStatus() {
   }
 }
 
+/** Removes an app. This sign-in may have been confirmed with it, so it gets a new token that says what is left. */
+async function unlink(factorId: string) {
+  const { auth } = createClient();
+  const { error } = await auth.mfa.unenroll({ factorId });
+  if (error) throw error;
+  await auth.refreshSession();
+}
+
+const REPLACED = "การผูกครั้งนี้ใช้ไม่ได้แล้ว เพราะมีการผูกแอปจากหน้าต่างอื่น ถ้ายังต้องการผูกเครื่องนี้ ให้เริ่มใหม่";
 const suggestedName = (apps: readonly LinkedApp[]) => suggestAppName(apps.map((app) => app.friendly_name));
 
 export default function SecurityPage() {
@@ -86,27 +96,36 @@ export default function SecurityPage() {
     }
   }
 
-  /** Ends the steps with the new status in place, so that the page never shows the old one in between. */
-  async function endLinking() {
+  /**
+   * Ends the steps with the new status in place, so that the page never shows the old one in between. Returns whether
+   * the app is linked, as the service says; null when it could not be asked (`show` tells that).
+   */
+  async function endLinking(app: NewApp) {
     const now = await readStatus();
     setNewApp(null); setName(null);
     show(now);
+    return now.account && now.account.apps.some(({ id }) => id === app.id);
   }
 
-  async function finishLinking() {
-    await endLinking();
-    setMessage("ผูกแอปแล้ว ครั้งหน้าที่เข้าสู่ระบบต้องกรอกรหัสจากแอปด้วย");
+  async function finishLinking(app: NewApp) {
+    const linked = await endLinking(app);
+    if (linked === false) setError(REPLACED);
+    else setMessage("ผูกแอปแล้ว ครั้งหน้าที่เข้าสู่ระบบต้องกรอกรหัสจากแอปด้วย");
   }
 
-  async function linkingReplaced() {
-    await endLinking();
-    setError("การผูกครั้งนี้ใช้ไม่ได้แล้ว เพราะมีการผูกแอปจากหน้าต่างอื่น ถ้ายังต้องการผูกเครื่องนี้ ให้เริ่มใหม่");
+  async function linkingReplaced(app: NewApp) {
+    await endLinking(app);
+    setError(REPLACED);
   }
 
   async function giveUp(app: NewApp) {
-    setNewApp(null); setError("");
-    setMessage("ยกเลิกแล้ว ยังไม่ได้ผูกเครื่องนี้");
-    await createClient().auth.mfa.unenroll({ factorId: app.id });
+    quiet();
+    await unlink(app.id).catch(() => null);
+    // The code may have been accepted before, with an answer that never arrived. Whoever is told that nothing was
+    // linked deletes the account from the phone, and cannot sign in again.
+    const linked = await endLinking(app);
+    if (linked) setError("ยกเลิกไม่ทัน เครื่องนี้ผูกกับบัญชีแล้ว อย่าเพิ่งลบบัญชีออกจากแอปในโทรศัพท์ ถ้าไม่ต้องการใช้ ให้กดลบในรายการ");
+    else if (linked === false) setMessage("ยกเลิกแล้ว ยังไม่ได้ผูกเครื่องนี้");
   }
 
   async function retry() {
@@ -121,11 +140,7 @@ export default function SecurityPage() {
       : `ลบ "${label}"?\nรหัสจากเครื่องนี้จะใช้ไม่ได้อีก และอาจต้องกรอกรหัสจากเครื่องที่เหลือทันที`)) return;
     setWorking(true); quiet();
     try {
-      const { auth } = createClient();
-      const { error: refused } = await auth.mfa.unenroll({ factorId: app.id });
-      if (refused) throw refused;
-      // The sign-in was confirmed with an app that is gone now: get a token that says so.
-      await auth.refreshSession();
+      await unlink(app.id);
       setMessage(`ลบ "${label}" แล้ว`);
     } catch (problem) {
       setError(authMessage(problem, "ลบไม่สำเร็จ กรุณาลองใหม่"));
@@ -204,7 +219,8 @@ export default function SecurityPage() {
             )}
 
             {newApp ? (
-              <LinkSteps key={newApp.id} app={newApp} onDone={finishLinking} onGone={linkingReplaced} onCancel={() => giveUp(newApp)} />
+              <LinkSteps key={newApp.id} app={newApp} onDone={() => finishLinking(newApp)} onGone={() => linkingReplaced(newApp)}
+                onCancel={() => giveUp(newApp)} />
             ) : (
               <div className="flex flex-wrap items-end gap-3">
                 <label className="min-w-0 flex-1 basis-56 text-sm font-medium text-slate-800">

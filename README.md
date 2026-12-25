@@ -33,7 +33,7 @@ npm run dev                  # http://localhost:3000
 | `npm run typecheck` | TypeScript — รันหลัง `npm run build` ครั้งแรก เพราะไฟล์ชนิดของเส้นทางถูกสร้างตอน build |
 | `npm test` | `npm run test:unit` ทดสอบฟังก์ชันช่วย (`lib/*.test.mts`) แล้ว `npm run test:sql` ทดสอบ migration ด้านเงิน สิทธิ์ ประวัติการแก้ไข และสคริปต์ตรวจความปลอดภัยใน Postgres จำลอง (`scripts/test-migrations.mjs`) |
 
-GitHub Actions (`.github/workflows/ci.yml`) รันทั้งหมดนี้ทุก push · `backup.yml` สำรองฐานข้อมูลทุกคืน · `db-audit.yml` ตรวจ RLS/สิทธิ์/การติดตั้ง migration ของฐานจริงทุกวันจันทร์ (อ่านอย่างเดียว) — ทั้งสองงานต้องมี secret `SUPABASE_DB_URL`
+GitHub Actions (`.github/workflows/ci.yml`) รันทั้งหมดนี้ทุก push · `backup.yml` สำรองฐานข้อมูลทุกคืนแล้วลองกู้ไฟล์ที่ได้ · `db-audit.yml` ตรวจ RLS/สิทธิ์/การติดตั้ง migration ของฐานจริงทุกวันจันทร์ (อ่านอย่างเดียว) — ทั้งสองงานต้องมี secret `SUPABASE_DB_URL`
 
 ## ฐานข้อมูล
 
@@ -53,5 +53,6 @@ components/     ส่วนประกอบร่วม (sidebar, กรา�
 lib/            ค่าคงที่และฟังก์ชันช่วย (finance, format, audit, prep-demand, recipe-units, brand, use-today) + Supabase client
 supabase/migrations/   SQL ทั้งหมดที่รันแล้วและที่รอรัน
 scripts/        ร้านตัวอย่าง (preview) · ทดสอบ migration ด้วย PGlite · audit-security.sql (ตรวจฐานจริง) · summarize-audit.mjs
+                backup-database.sh / restore-backup.sh / restore-drill.sh (สำรอง กู้ และซ้อมกู้)
 docs/           คู่มือและ handover
 ```

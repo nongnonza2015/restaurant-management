@@ -17,7 +17,7 @@ import {
   ASSUMED_VOLUME, BASIS_LABELS, boxesToCover, breakEvenPrice, EXTRAS_CATEGORY, measuredVolume, monthlyBills, netPrice, spend,
   trueCost, type Volume,
 } from "@/lib/true-cost";
-import { hasUnsaved } from "@/lib/unsaved";
+import { mergeUnsaved } from "@/lib/unsaved";
 import { CostItems, type Item } from "./cost-items";
 
 type MenuRow = {
@@ -82,7 +82,10 @@ export default function TrueCostPage() {
   }, [supabase]);
 
   // The settings are read again whenever the page is shown again; what is typed and not saved must survive that.
-  const holdsUnsaved = useEffectEvent(() => hasUnsaved(settings, savedSettings));
+  const showSettings = useEffectEvent((latest: Settings) => {
+    setSettings(mergeUnsaved(settings, savedSettings, latest));
+    setSavedSettings(latest);
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -121,15 +124,13 @@ export default function TrueCostPage() {
       }).sort((a, b) => Number(a.isExtra) - Number(b.isExtra) || a.code.localeCompare(b.code, "th")));
       setPrices(Object.fromEntries((priceRows.data ?? []).map((row) => [`${row.channel}:${row.recipe_id}`, Number(row.price)])));
       setGp(Object.fromEntries((channels.data ?? []).map((row) => [row.channel, Number(row.gp_percent)])));
-      if (setting.data && !holdsUnsaved()) {
+      if (setting.data) {
         const { boxes_per_month: month, boxes_per_order: order, waste_percent: waste } = setting.data;
-        const next: Settings = {
+        showSettings({
           boxes_per_month: month === null ? "" : String(month),
           boxes_per_order: order === null ? "" : String(Number(order)),
           waste_percent: String(Number(waste)),
-        };
-        setSettings(next);
-        setSavedSettings(next);
+        });
       }
       // Sales only refine the averages, so the page still works when they cannot be read.
       const sold = finance.error ? null : finance.data as FinanceReport;

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -11,17 +11,22 @@ import { matchPastedLines, parseOrderText } from "@/lib/line-order-text";
 import { readActivePricePromotions } from "@/lib/menu-price-promotions";
 import { NewDayNotice } from "@/components/new-day-notice";
 import { useBangkokToday, useOpeningDay } from "@/lib/use-today";
-import { hasUnsaved } from "@/lib/unsaved";
+import { focusOnMount } from "@/lib/focus";
+import { dayDifferences, type SalesDay, type SalesLine } from "@/lib/sales-day";
+import { hasUnsaved, mergeUnsaved } from "@/lib/unsaved";
 import {
   CHANNEL_LABELS,
   FINANCE_MIGRATION_HINT,
   SALES_CHANNELS,
   isAppChannel,
+  isMissingFeature,
   isMissingFinanceTable,
   type SalesChannel,
   WALK_IN_CHANNEL,
   WALK_IN_MIGRATION_HINT,
 } from "@/lib/finance";
+import { isLostReply } from "@/lib/purchase";
+import { SavedElsewhere } from "./saved-elsewhere";
 
 type Menu = { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null; has_estimated_cost?: boolean; archived?: boolean };
 type SavedItem = Pick<Menu, "recipe_id" | "recipe_name" | "cost_per_serving"> & { quantity: number; unit_price: number; has_missing_cost: boolean };
@@ -39,18 +44,23 @@ type Summary = {
   food_cost: number;
   gp_percent: number | null; // null: the app's GP was not set when the day was saved
   note: string | null;
+  updated_at: string; // the version of the day: saving is refused when it has changed since
 };
 
-type Line = { quantity: string; price: string; promotionalPrice?: boolean };
-type DayForm = { lines: Record<string, Line>; orderCount: string; shopDiscount: string; payout: string; note: string };
+/** A day as the database has it, and the form that shows it. `promoPrices`: of dishes that are not saved in it yet. */
+type ReadDay = { summary: Summary | null; saved: Record<string, SavedItem>; promoPrices: Record<string, number>; day: SalesDay };
+
+const SAVED_ELSEWHERE = "PT409"; // raised by save_daily_sales_if_unchanged
 
 const promoLoadError = "โหลดราคาโปรโมชันไม่สำเร็จ กรุณาโหลดหน้าใหม่";
 const shopLoadError = "โหลดข้อมูลร้านไม่สำเร็จ กรุณาตรวจอินเทอร์เน็ต แล้วเปิดหน้านี้อีกครั้ง";
+const salesLoadError = "โหลดยอดขายไม่สำเร็จ กรุณาตรวจอินเทอร์เน็ต แล้วเปิดหน้านี้อีกครั้ง";
 
 const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
 const thaiDate = new Intl.DateTimeFormat("th-TH", { weekday: "short", day: "numeric", month: "short", year: "2-digit", timeZone: "UTC" });
-const summaryColumns = "id, channel, sale_date, order_count, gross_amount, shop_discount, payout_amount, net_received, food_cost, gp_percent, note";
+const summaryColumns = "id, channel, sale_date, order_count, gross_amount, shop_discount, payout_amount, net_received, food_cost, gp_percent, note, updated_at";
 
+/** `channel`: only for an error from saving. */
 function describeRpcError(error: { code?: string; message: string }, channel?: SalesChannel) {
   if (isMissingFinanceTable(error)) return FINANCE_MIGRATION_HINT;
   if (/accounting period is closed/i.test(error.message)) {
@@ -70,6 +80,12 @@ function describeRpcError(error: { code?: string; message: string }, channel?: S
   if (/GP is not set/i.test(error.message)) {
     return "ยังไม่ได้ตั้ง GP ของแอปนี้ ตั้งที่หน้าตั้งค่า GP / ราคาในแอปก่อน หรือกรอก \"ยอดที่แอปโอนให้จริง\"";
   }
+  if (/Menu is inactive|Menu not found/i.test(error.message)) {
+    return "มีเมนูที่ปิดขายหรือลบไปแล้วอยู่ในรายการ ล้างจำนวนของเมนูที่มีคำว่า ปิดขายแล้ว แล้วบันทึกอีกครั้ง";
+  }
+  if (/failed to fetch|networkerror|load failed/i.test(error.message)) {
+    return channel ? "เชื่อมต่อไม่ได้ จึงไม่รู้ว่าบันทึกแล้วหรือยัง ตัวเลขที่กรอกยังอยู่ ให้กดบันทึกอีกครั้งเมื่อต่ออินเทอร์เน็ตได้" : salesLoadError;
+  }
   if (/Invalid daily sales/i.test(error.message)) return "ข้อมูลไม่ถูกต้อง (วันที่ต้องไม่อยู่ในอนาคต และตัวเลขต้องไม่ติดลบ)";
   if (/Invalid sales item/i.test(error.message)) return "จำนวนจานต้องเป็นจำนวนเต็มบวก และราคาต้องไม่ติดลบ";
   return error.message;
@@ -78,11 +94,6 @@ function describeRpcError(error: { code?: string; message: string }, channel?: S
 /** A day saved as "open, but nobody ordered": stored with 0 baht received, because a day without any figure is a cleared day. */
 function isEmptyDay(day: Summary) {
   return day.payout_amount !== null && Number(day.payout_amount) === 0 && Number(day.gross_amount) === 0 && Number(day.order_count) === 0;
-}
-
-/** What the user types for a day. Where a price came from (a promotion or not) is not typed, so it is left out. */
-function typedPart(day: DayForm) {
-  return { ...day, lines: Object.fromEntries(Object.entries(day.lines).map(([id, { quantity, price }]) => [id, { quantity, price }])) };
 }
 
 export default function SalesPage() {
@@ -101,7 +112,7 @@ export default function SalesPage() {
   const openedOn = useOpeningDay();
   const saleDate = pickedDate || openedOn;
   const [channel, setChannel] = useState<SalesChannel>("lineman");
-  const [lines, setLines] = useState<Record<string, Line>>({});
+  const [lines, setLines] = useState<Record<string, SalesLine>>({});
   const [orderCount, setOrderCount] = useState("");
   const [shopDiscount, setShopDiscount] = useState("");
   const [payout, setPayout] = useState("");
@@ -112,7 +123,11 @@ export default function SalesPage() {
   const gpMissing = isAppChannel(channel) && gpByChannel[channel] === undefined && (existing?.gp_percent ?? null) === null;
   const [savedItems, setSavedItems] = useState<Record<string, SavedItem>>({});
   const [loadedDay, setLoadedDay] = useState("");
-  const [loadedForm, setLoadedForm] = useState<DayForm | null>(null); // the day as last read from the database
+  const [promoPrices, setPromoPrices] = useState<Record<string, number>>({});
+  const [loadedForm, setLoadedForm] = useState<SalesDay | null>(null); // the day as last read from the database
+  const [savedElsewhere, setSavedElsewhere] = useState<{ dayKey: string; at: string | null; same: string[] } | null>(null);
+  /** Figures that were sent, but the answer never came: the database may hold them. */
+  const unanswered = useRef<{ dayKey: string; day: SalesDay }[]>([]);
   const [saveVersion, setSaveVersion] = useState(0);
   // Order messages pasted from LINE for the walk-in channel (lib/line-order-text.ts).
   const [pasteText, setPasteText] = useState("");
@@ -126,14 +141,19 @@ export default function SalesPage() {
   const [message, setMessage] = useState("");
   const dayKey = `${organizationId}:${channel}:${saleDate}:${saveVersion}`;
   const dayReady = setupReady && loadedDay === dayKey;
-  const unsaved = dayReady && loadedForm !== null
-    && hasUnsaved(typedPart({ lines, orderCount, shopDiscount, payout, note }), typedPart(loadedForm));
+  const form: SalesDay = { lines, orderCount, shopDiscount, payout, note };
+  const unsaved = dayReady && loadedForm !== null && hasUnsaved(form, loadedForm);
   const confirmedDay = dayReady && existing?.payout_batch_id ? existing : null;
-  const dayMenus = useMemo<Menu[]>(() => [
-    ...menus,
-    ...Object.values(savedItems).filter((item) => !menus.some((menu) => menu.recipe_id === item.recipe_id))
-      .map((item) => ({ ...item, selling_price: null, archived: true })),
-  ], [menus, savedItems]);
+  const dayMenus = useMemo<Menu[]>(() => {
+    // Dishes that were closed since: saved with this day, or typed before they were closed.
+    const typed = Object.entries(lines).filter(([id, line]) => Number(line.quantity) > 0 && !savedItems[id])
+      .map(([recipe_id, line]) => ({ recipe_id, recipe_name: line.name, cost_per_serving: null }));
+    return [
+      ...menus,
+      ...[...Object.values(savedItems), ...typed].filter((item) => !menus.some((menu) => menu.recipe_id === item.recipe_id))
+        .map((item) => ({ ...item, selling_price: null, archived: true })),
+    ];
+  }, [menus, savedItems, lines]);
 
   const defaultPrice = useCallback((ch: SalesChannel, menu: Menu) => {
     const own = channelPrices[`${ch}:${menu.recipe_id}`];
@@ -198,93 +218,98 @@ export default function SalesPage() {
     return () => { cancelled = true; };
   }, [supabase, router, loadRecent]);
 
-  // The day is read again whenever the page is shown again; what is typed and not saved must survive that.
-  const holdsUnsaved = useEffectEvent(() => unsaved);
-
   // ---------- load the chosen day/app ----------
-  useEffect(() => {
-    if (!organizationId || !saleDate || loading || !setupReady) return;
-    let cancelled = false;
+  /** The chosen day as it is in the database now. Throws what the user should read. */
+  const readDay = useCallback(async (): Promise<ReadDay> => {
+    const readSummary = (columns: string) => supabase.from("daily_sales_summaries")
+      .select(columns).eq("organization_id", organizationId).eq("channel", channel).eq("sale_date", saleDate)
+      .maybeSingle().overrideTypes<Summary, { merge: false }>();
+    let { data: summary, error: e } = await readSummary(`${summaryColumns}, payout_batch_id`);
+    // Sales still work on databases that have not installed payout reconciliation yet.
+    if (e && (e.code === "42703" || e.code === "PGRST204") && e.message.includes("payout_batch_id")) {
+      ({ data: summary, error: e } = await readSummary(summaryColumns));
+    }
+    if (e) throw new Error(describeRpcError(e));
 
-    async function loadDay() {
-      const readSummary = (columns: string) => supabase.from("daily_sales_summaries")
-        .select(columns).eq("organization_id", organizationId).eq("channel", channel).eq("sale_date", saleDate)
-        .maybeSingle().overrideTypes<Summary, { merge: false }>();
-      let { data: summary, error: e } = await readSummary(`${summaryColumns}, payout_batch_id`);
-      if (cancelled) return;
-      // Sales still work on databases that have not installed payout reconciliation yet.
-      if (e && (e.code === "42703" || e.code === "PGRST204") && e.message.includes("payout_batch_id")) {
-        ({ data: summary, error: e } = await readSummary(summaryColumns));
-      }
-      if (cancelled) return;
-      if (e) { setError(describeRpcError(e)); return; }
+    const saved: Record<string, SavedItem> = {};
+    if (summary) {
+      const { data: items, error: itemError } = await supabase.from("daily_sales_items")
+        .select("recipe_id, recipe_name, quantity, unit_price, cost_per_serving, has_missing_cost")
+        .eq("organization_id", organizationId).eq("summary_id", summary.id);
+      if (itemError) throw new Error(describeRpcError(itemError));
+      for (const item of (items ?? []) as SavedItem[]) saved[item.recipe_id] = item;
+    }
 
-      const saved: Record<string, SavedItem> = {};
-      if (summary) {
-        const { data: items, error: itemError } = await supabase.from("daily_sales_items")
-          .select("recipe_id, recipe_name, quantity, unit_price, cost_per_serving, has_missing_cost")
-          .eq("organization_id", organizationId).eq("summary_id", summary.id);
-        if (cancelled) return;
-        if (itemError) { setError(describeRpcError(itemError)); return; }
-        for (const item of (items ?? []) as SavedItem[]) saved[item.recipe_id] = item;
-      }
-
-      const promoPrices = new Map<string, number>();
-      if (!summary?.payout_batch_id && menus.some((menu) => !saved[menu.recipe_id])) {
-        try {
-          const prices = await readActivePricePromotions(supabase, organizationId, saleDate, channel);
-          if (cancelled) return;
-          for (const row of prices) promoPrices.set(row.recipe_id, row.price);
-        } catch {
-          if (cancelled) return;
-          setError(promoLoadError);
-          return;
+    const promoPrices: Record<string, number> = {};
+    if (!summary?.payout_batch_id && menus.some((menu) => !saved[menu.recipe_id])) {
+      try {
+        for (const row of await readActivePricePromotions(supabase, organizationId, saleDate, channel)) {
+          if (!saved[row.recipe_id]) promoPrices[row.recipe_id] = row.price;
         }
+      } catch {
+        throw new Error(promoLoadError);
       }
+    }
 
-      const next: Record<string, Line> = {};
-      for (const menu of menus) {
-        const s = saved[menu.recipe_id];
-        const promoPrice = promoPrices.get(menu.recipe_id);
-        const price = s ? Number(s.unit_price) : promoPrice ?? defaultPrice(channel, menu);
-        next[menu.recipe_id] = {
-          quantity: s ? String(s.quantity) : "",
-          price: price === null ? "" : String(price),
-          promotionalPrice: !s && promoPrice !== undefined,
-        };
-      }
-      for (const item of Object.values(saved)) {
-        next[item.recipe_id] = { quantity: String(item.quantity), price: String(item.unit_price) };
-      }
-      setError((current) => current === promoLoadError ? "" : current);
-      if (holdsUnsaved()) {
-        // Only dishes added since then get their row; everything else stays as it was typed.
-        setLines((current) => ({ ...next, ...current }));
-        setLoadedForm((current) => current && { ...current, lines: { ...next, ...current.lines } });
-        return;
-      }
-      const day: DayForm = {
-        lines: next,
+    const dayLines: Record<string, SalesLine> = {};
+    for (const menu of menus) {
+      const price = promoPrices[menu.recipe_id] ?? defaultPrice(channel, menu);
+      dayLines[menu.recipe_id] = { name: menu.recipe_name, quantity: "", price: price === null ? "" : String(price) };
+    }
+    for (const item of Object.values(saved)) {
+      dayLines[item.recipe_id] = { name: item.recipe_name, quantity: String(item.quantity), price: String(Number(item.unit_price)) };
+    }
+    return {
+      summary, saved, promoPrices,
+      day: {
+        lines: dayLines,
         orderCount: summary ? String(summary.order_count) : "",
         shopDiscount: summary && Number(summary.shop_discount) > 0 ? String(Number(summary.shop_discount)) : "",
         // The 0 of an empty day is not a transfer: left in the box it would turn dishes added later into 0 baht.
         payout: summary && summary.payout_amount !== null && !isEmptyDay(summary) ? String(Number(summary.payout_amount)) : "",
         note: summary?.note ?? "",
-      };
-      setSavedItems(saved);
-      setExisting(summary);
-      setLines(day.lines);
-      setOrderCount(day.orderCount);
-      setShopDiscount(day.shopDiscount);
-      setPayout(day.payout);
-      setNote(day.note);
-      setLoadedForm(day);
-      setLoadedDay(dayKey);
-    }
+      },
+    };
+  }, [supabase, organizationId, channel, saleDate, menus, defaultPrice]);
 
-    loadDay();
+  function fillForm(day: SalesDay) {
+    setLines(day.lines); setOrderCount(day.orderCount); setShopDiscount(day.shopDiscount); setPayout(day.payout); setNote(day.note);
+  }
+
+  /** Shows a day that was read. Figures typed here and not saved yet stay; all others become the ones just read. */
+  function showDay({ summary, saved, promoPrices: promos, day }: ReadDay) {
+    const confirmed = Boolean(summary?.payout_batch_id); // cannot be changed, so there is nothing to keep
+    const next = unsaved && loadedForm && !confirmed ? mergeUnsaved(form, loadedForm, day) : day;
+    // Typed here and saved there with the same result, like one more box on each phone: only people know whether that
+    // is one order or two.
+    const there = loadedForm ? dayDifferences(loadedForm, day) : [];
+    const same = next === day || !loadedForm ? [] : dayDifferences(loadedForm, form)
+      .filter((row) => there.some((other) => other.label === row.label && other.typed === row.typed)).map((row) => `${row.label} ${row.typed}`);
+    const asks = dayDifferences(day, next).length > 0 || same.length > 0;
+    if (!asks) setSavedElsewhere(null);
+    else if (summary?.updated_at !== existing?.updated_at) setSavedElsewhere({ dayKey, at: summary?.updated_at ?? null, same });
+    if (unsaved && confirmed) setError("ยอดขายของวันที่เลือกจับคู่เงินโอนไปแล้ว ตัวเลขที่กรอกค้างไว้จึงไม่ได้บันทึก");
+    else setError((current) => [promoLoadError, salesLoadError].includes(current) ? "" : current);
+    setSavedItems(saved);
+    setExisting(summary);
+    setPromoPrices(promos);
+    fillForm(next);
+    setLoadedForm(day);
+    setLoadedDay(dayKey);
+    return asks;
+  }
+
+  // The day is read again whenever the page is shown again, and after saving (dayKey).
+  const showRead = useEffectEvent((read: ReadDay) => { showDay(read); });
+  useEffect(() => {
+    if (!organizationId || !saleDate || loading || !setupReady) return;
+    let cancelled = false;
+    readDay().then(
+      (read) => { if (!cancelled) showRead(read); },
+      (problem: Error) => { if (!cancelled) setError(problem.message); },
+    );
     return () => { cancelled = true; };
-  }, [organizationId, saleDate, channel, menus, loading, supabase, defaultPrice, dayKey, setupReady]);
+  }, [organizationId, saleDate, loading, setupReady, readDay, dayKey]);
 
   // ---------- live totals ----------
   const totals = useMemo(() => {
@@ -322,13 +347,15 @@ export default function SalesPage() {
     return true;
   }
 
-  function setQty(recipeId: string, value: string) {
-    setLines((l) => ({ ...l, [recipeId]: { ...l[recipeId], quantity: value } }));
+  function setLine(menu: Menu, change: Partial<SalesLine>) {
+    setLines((current) => ({
+      ...current, [menu.recipe_id]: { ...(current[menu.recipe_id] ?? { name: menu.recipe_name, quantity: "", price: "" }), ...change },
+    }));
   }
 
-  function bump(recipeId: string, delta: number) {
-    const current = Number(lines[recipeId]?.quantity) || 0;
-    setQty(recipeId, String(Math.max(0, current + delta) || ""));
+  function bump(menu: Menu, delta: number) {
+    const current = Number(lines[menu.recipe_id]?.quantity) || 0;
+    setLine(menu, { quantity: String(Math.max(0, current + delta) || "") });
   }
 
   // Adds the boxes in order messages pasted from the LINE chat (website orders, chat orders, set orders).
@@ -349,7 +376,7 @@ export default function SalesPage() {
     const report: string[] = [];
     const next = { ...lines };
     for (const { menu, quantity, unitPrice } of matched) {
-      const line = next[menu.recipe_id] ?? { quantity: "", price: "" };
+      const line = next[menu.recipe_id] ?? { name: menu.recipe_name, quantity: "", price: "" };
       const keepPrice = line.price !== "";
       if (keepPrice && unitPrice !== null && Number(line.price) !== unitPrice) {
         report.push(`${menu.recipe_name}: ราคาในข้อความ ${unitPrice} บาท ไม่ตรงกับราคาที่ตั้งไว้ ${line.price} บาท ระบบยังใช้ราคาเดิม แก้ได้ในช่องราคา`);
@@ -358,7 +385,6 @@ export default function SalesPage() {
         ...line,
         quantity: String((Number(line.quantity) || 0) + quantity),
         price: keepPrice || unitPrice === null ? line.price : String(unitPrice),
-        promotionalPrice: keepPrice ? line.promotionalPrice : false,
       };
     }
     setLines(next);
@@ -379,19 +405,47 @@ export default function SalesPage() {
     setPasteReport({ added: true, lines: report });
   }
 
+  /** Saves the day, unless it is not at `version` any more: it was saved somewhere else in between (SAVED_ELSEWHERE). */
+  async function saveDay(figures: { orderCount: number; shopDiscount: number; payout: number | null; items: object[] }, version = existing?.updated_at ?? null) {
+    const args = {
+      p_organization_id: organizationId, p_channel: channel, p_sale_date: saleDate, p_order_count: figures.orderCount,
+      p_shop_discount: figures.shopDiscount, p_payout_amount: figures.payout, p_note: note.trim() || null, p_items: figures.items,
+    };
+    const result = await supabase.rpc("save_daily_sales_if_unchanged", { ...args, p_loaded_version: version });
+    // A database without 202612250002 saves as it always did: the last one wins.
+    return isMissingFeature(result.error) ? supabase.rpc("save_daily_sales", args) : result;
+  }
+
+  /** The day as it was saved somewhere else, or null with a message when it cannot be read. */
+  async function readNewest() {
+    try {
+      return await readDay();
+    } catch {
+      setError("ยังไม่ได้บันทึก เพราะมีการบันทึกวันนี้จากหน้าต่างหรือเครื่องอื่นก่อน และโหลดตัวเลขนั้นไม่สำเร็จ กดบันทึกอีกครั้งเมื่อต่ออินเทอร์เน็ตได้");
+      return null;
+    }
+  }
+
+  async function afterSaving(done: string) {
+    setSaveVersion((version) => version + 1); // first, so the saved figures do not count as unsaved
+    setMessage(done);
+    await loadRecent(organizationId);
+  }
+
   /** Records that the shop was open but sold nothing, so averages per day count this day too. */
   async function saveEmptyDay() {
     if (!dayReady || saving || existing) return;
     setError(""); setMessage(""); setSaving(true);
-    const { error: e } = await supabase.rpc("save_daily_sales", {
-      p_organization_id: organizationId, p_channel: channel, p_sale_date: saleDate, p_order_count: 0,
-      p_shop_discount: 0, p_payout_amount: 0, p_note: note.trim() || null, p_items: [],
-    });
+    const { error: e } = await saveDay({ orderCount: 0, shopDiscount: 0, payout: 0, items: [] });
+    const newest = e?.code === SAVED_ELSEWHERE ? await readNewest() : null;
     setSaving(false);
-    if (e) { setError(describeRpcError(e, channel)); return; }
-    setSaveVersion((version) => version + 1); // first, so the saved figures do not count as unsaved
-    setMessage(`บันทึกแล้วว่า ${CHANNEL_LABELS[channel]} วันที่ ${thaiDate.format(new Date(`${saleDate}T00:00:00Z`))} เปิดร้านแต่ไม่มีออเดอร์`);
-    await loadRecent(organizationId);
+    if (newest && !(newest.summary && isEmptyDay(newest.summary))) {
+      showDay(newest);
+      setError("ไม่ได้บันทึกว่าไม่มีออเดอร์ เพราะมีการบันทึกยอดขายของวันนี้จากหน้าต่างหรือเครื่องอื่นแล้ว ตัวเลขล่าสุดอยู่ในหน้านี้");
+      return loadRecent(organizationId);
+    }
+    if (e && !newest) { if (e.code !== SAVED_ELSEWHERE) setError(describeRpcError(e, channel)); return; }
+    await afterSaving(`บันทึกแล้วว่า ${CHANNEL_LABELS[channel]} วันที่ ${thaiDate.format(new Date(`${saleDate}T00:00:00Z`))} เปิดร้านแต่ไม่มีออเดอร์`);
   }
 
   async function handleSave(event: FormEvent) {
@@ -417,25 +471,37 @@ export default function SalesPage() {
       && !window.confirm("ลบยอดขายที่บันทึกไว้สำหรับวันและช่องทางนี้หรือไม่?")) return;
 
     setSaving(true);
-    const { data, error: e } = await supabase.rpc("save_daily_sales", {
-      p_organization_id: organizationId,
-      p_channel: channel,
-      p_sale_date: saleDate,
-      p_order_count: Math.max(0, Math.round(Number(orderCount) || 0)),
-      p_shop_discount: Number(shopDiscount) || 0,
-      p_payout_amount: payout === "" ? null : Number(payout),
-      p_note: note.trim() || null,
-      p_items: items,
-    });
+    const figures = {
+      orderCount: Math.max(0, Math.round(Number(orderCount) || 0)), shopDiscount: Number(shopDiscount) || 0,
+      payout: payout === "" ? null : Number(payout), items,
+    };
+    let { data, error: e } = await saveDay(figures);
+    let newest = e?.code === SAVED_ELSEWHERE ? await readNewest() : null;
+    let already = false;
+    // An earlier press went through and only its answer got lost: the day is what this page sent, so go on from there.
+    if (newest && unanswered.current.some((sent) => sent.dayKey === dayKey && dayDifferences(newest!.day, sent.day).length === 0)) {
+      already = dayDifferences(newest.day, form).length === 0;
+      if (!already) {
+        ({ data, error: e } = await saveDay(figures, newest.summary?.updated_at ?? null));
+        newest = e?.code === SAVED_ELSEWHERE ? await readNewest() : null;
+      }
+    }
     setSaving(false);
-    if (e) { setError(describeRpcError(e, channel)); return; }
+    if (newest && !already) {
+      if (!showDay(newest)) setMessage("ยอดขายของวันนี้ถูกบันทึกจากหน้าต่างหรือเครื่องอื่นก่อน แสดงตัวเลขล่าสุดให้แล้ว ไม่มีอะไรต้องบันทึกเพิ่ม");
+      return loadRecent(organizationId);
+    }
+    if (e && !already) {
+      if (isLostReply(e)) unanswered.current.push({ dayKey, day: form });
+      if (e.code !== SAVED_ELSEWHERE) setError(describeRpcError(e, channel));
+      return;
+    }
 
-    const cleared = (data as { cleared?: boolean } | null)?.cleared;
-    setSaveVersion((version) => version + 1); // first, so the saved figures do not count as unsaved
-    setMessage(cleared
+    unanswered.current = [];
+    const cleared = already ? !newest?.summary : (data as { cleared?: boolean } | null)?.cleared;
+    await afterSaving(cleared
       ? "ลบยอดขายของวันนี้ออกแล้ว"
       : `บันทึกยอดขาย ${CHANNEL_LABELS[channel]} วันที่ ${thaiDate.format(new Date(`${saleDate}T00:00:00Z`))} แล้ว`);
-    await loadRecent(organizationId);
   }
 
   const input = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums";
@@ -460,8 +526,8 @@ export default function SalesPage() {
           <p role="status" className="text-sm text-slate-600">กำลังโหลด…</p>
         ) : (
           <>
-            {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-            {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p>}
+            {error && <p ref={focusOnMount} tabIndex={-1} role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700 outline-none">{error}</p>}
+            {message && <p ref={focusOnMount} tabIndex={-1} role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800 outline-none">{message}</p>}
 
             {!pickedDate && openedOn && openedOn !== today && (
               <NewDayNotice date={thaiDate.format(new Date(`${openedOn}T00:00:00Z`))} today={today} onChange={(day) => openDay(day, channel)} />
@@ -552,20 +618,20 @@ export default function SalesPage() {
                           <span className="col-span-full font-medium text-slate-900 lg:col-span-1">
                             {menu.recipe_name}
                             {menu.archived && <span className="ml-2 text-xs font-normal text-slate-500">ปิดขายแล้ว</span>}
-                            {dayReady && line.promotionalPrice && <span className="ml-2 text-xs font-medium text-emerald-800">ใช้ราคาโปรโมชัน</span>}
+                            {dayReady && line.price !== "" && Number(line.price) === promoPrices[menu.recipe_id] && <span className="ml-2 text-xs font-medium text-emerald-800">ใช้ราคาโปรโมชัน</span>}
                           </span>
                           <div className="flex items-center gap-1">
-                            <button type="button" onClick={() => bump(menu.recipe_id, -1)} aria-label={`ลด ${menu.recipe_name}`}
+                            <button type="button" onClick={() => bump(menu, -1)} aria-label={`ลด ${menu.recipe_name}`}
                               className="rounded-md border border-slate-300 p-2 hover:bg-slate-50"><Minus className="h-4 w-4" /></button>
                             <input
                               className={quantityInput}
                               type="number" inputMode="numeric" min="0" step="1"
                               aria-label={`จำนวน ${menu.recipe_name}`}
                               value={line.quantity}
-                              onChange={(e) => setQty(menu.recipe_id, e.target.value)}
+                              onChange={(e) => setLine(menu, { quantity: e.target.value })}
                               placeholder="0"
                             />
-                            <button type="button" onClick={() => bump(menu.recipe_id, 1)} aria-label={`เพิ่ม ${menu.recipe_name}`}
+                            <button type="button" onClick={() => bump(menu, 1)} aria-label={`เพิ่ม ${menu.recipe_name}`}
                               className="rounded-md border border-slate-300 p-2 hover:bg-slate-50"><Plus className="h-4 w-4" /></button>
                           </div>
                           <label className="flex items-center gap-1 text-sm text-slate-600">
@@ -575,7 +641,7 @@ export default function SalesPage() {
                               type="number" inputMode="decimal" min="0" step="0.01"
                               aria-label={`ราคา ${menu.recipe_name}`}
                               value={line.price}
-                              onChange={(e) => setLines((l) => ({ ...l, [menu.recipe_id]: { ...line, price: e.target.value, promotionalPrice: false } }))}
+                              onChange={(e) => setLine(menu, { price: e.target.value })}
                             />
                           </label>
                           <span className="col-span-full text-right text-sm tabular-nums text-slate-700 lg:col-span-1">
@@ -631,6 +697,11 @@ export default function SalesPage() {
                   </div>
                 ))}
               </section>
+
+              {dayReady && loadedForm && savedElsewhere?.dayKey === dayKey && (
+                <SavedElsewhere key={savedElsewhere.at} at={savedElsewhere.at} same={savedElsewhere.same} rows={dayDifferences(loadedForm, form)}
+                  onUseSaved={() => { fillForm(loadedForm); setSavedElsewhere(null); }} />
+              )}
 
               {!confirmedDay && (
                 <button type="submit" disabled={!dayReady || saving || !saleDate || (Boolean(today) && saleDate > today)}

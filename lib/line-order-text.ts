@@ -4,9 +4,10 @@
 //     and extras without "กล่อง":                                      "• เพิ่มไข่ดาว / ไข่ต้ม × 1 รวม 15 บาท"
 //   - a chat order from the LINE OA (formatOrderRequest in lib/line-oa.ts): "ขอสั่ง ข้าวผัดไก่ 3 กล่อง"
 //     and more dishes typed on the lines right below it:                   "ข้าวผัดกุ้ง 1 กล่อง"
-//     (typed after the bot has answered, they are reported: the shop may only be repeating the order)
+//     (typed after the bot has answered or below "สรุปออเดอร์", they are reported: it may only be the order repeated)
 //   - the bot's reply to a set ordered in the chat, which uses the same "•" lines
-// Everything else (greetings, addresses, notes, the bot's other replies) is ignored. Pure, no imports: node --test.
+// Everything else (greetings, addresses, notes, the bot's other replies) is ignored, but a menu of the shop with a
+// number is never dropped in silence. Pure, no imports: node --test.
 
 export type PastedLine = { name: string; quantity: number; subtotal: number | null };
 
@@ -53,8 +54,10 @@ const SOME_BOXES = new RegExp(`\\d\\s*(?:กล่อง|ชุด|จาน|ห
 const NOT_A_DISH = /^(?:เอา|สรุป)?\s*(?:(?:ยอด)?รวม(?=\s|\d|ทั้ง|เป็น)|ทั้งหมด|ทั้งสิ้น)|ค่าส่ง|ส่งฟรี|ตั้งแต่|ได้รับรายการ/;
 // "ขอสั่งทั้งหมด 4 กล่อง" adds up the dishes around it.
 const ASKED_TOTAL = /ขอสั่ง\s*(?:รวม)?(?:ทั้งหมด|ทั้งสิ้น)\s*\d+\s*กล่อง/;
-// Another message of a saved chat: "10:22\tคุณเอ\t...".
-const SENT_AT = /^\d{1,2}:\d{2}\s/;
+// Another message of a saved chat: "10:22\tคุณเอ\t...". Without tabs the sender cannot be told from the message.
+const SENT_AT = /^\d{1,2}:\d{2}\s(?:[^\t]*\t)?"?/;
+// Somebody reads the order back: "สรุปออเดอร์ค่ะ", "ทวนรายการนะคะ", "รับออเดอร์ค่ะ".
+const READ_BACK = new RegExp(`^(?:ขอ)?(?:(?:สรุป|ทวน|ยืนยัน)(?:ออเดอร์|ออร์เดอร์|รายการ)?|รับ(?:ออเดอร์|ออร์เดอร์|รายการ))(?:\\s*(?:${POLITE}))*[\\s:.]*`);
 const WEBSITE_HEADER = "สนใจสั่งอาหารจากร้าน";
 // The bot's single-dish answer repeats the customer's "ขอสั่ง" line, so it is not an order of its own.
 const BOT_DISH_REPLY = /ได้รับรายการ .+ \d+ กล่อง รวม /;
@@ -77,8 +80,8 @@ export function parseOrderText(text: string, menuNames: readonly string[] = []):
   const known = new Set(menuNames.map(normalizeMenuName).filter(Boolean));
   // "ข้าวผัดกุ้ง 2 ไม่เผ็ด": a menu with a small number, but not a price.
   const namesMenu = (line: string) => {
-    const said = normalizeMenuName(line.replace(SENT_AT, ""));
-    return /(?<!\d)\d{1,2}(?!\d)/.test(said) && !said.includes("บาท") && [...known].some((name) => said.includes(name));
+    const words = normalizeMenuName(line.replace(/^\d{1,2}[.)]\s*/, ""));
+    return /(?<!\d)\d{1,2}(?!\d)/.test(words) && !words.includes("บาท") && [...known].some((name) => words.includes(name));
   };
   const orders: Order[] = [];
   const unread: string[] = [];
@@ -86,11 +89,26 @@ export function parseOrderText(text: string, menuNames: readonly string[] = []):
   let open: Order | null = null; // takes the "•" lines that follow
   let feeFor: Order | null = null; // the order whose delivery fee has not been read yet
   let request: { order: Order | null } | null = null; // below a "ขอสั่ง" line: the order its next dishes belong to
-  let answered = false; // below the bot's answer to an order
+  let answered = false; // below an answer to an order: what is named there may be the same dishes once more
+  let readBack: Map<string, number> | null = null; // below "สรุปออเดอร์": the boxes that were counted for that order
   const start = (from: Order["from"], lines: PastedLine[] = []) => {
     const order: Order = { from, lines, fee: null };
     orders.push(order);
     return order;
+  };
+  const boxesOf = (order: Order) => {
+    const boxes = new Map<string, number>();
+    for (const line of order.lines) {
+      const name = normalizeMenuName(line.name);
+      boxes.set(name, (boxes.get(name) ?? 0) + line.quantity);
+    }
+    return boxes;
+  };
+  /** Is this line of a read-back an order that was counted? Each one stands for one line only. */
+  const isCounted = (dish: string, quantity: number) => {
+    const name = normalizeMenuName(dish), same = readBack?.get(name) === quantity;
+    if (same) readBack!.delete(name);
+    return same;
   };
   for (const raw of thaiDigits(text).split(/\r?\n/)) {
     // A saved chat wraps a message of several lines in quotes.
@@ -108,13 +126,18 @@ export function parseOrderText(text: string, menuNames: readonly string[] = []):
       continue;
     }
     if (line.includes(WEBSITE_HEADER) || BOT_SET_REPLY.test(line)) {
-      request = null;
+      request = readBack = null;
       open = feeFor = start(line.includes(WEBSITE_HEADER) ? "website" : "bot");
       answered = open.from === "bot";
       continue;
     }
     const bullet = BULLET.exec(line);
-    if (bullet) {
+    if (bullet && readBack) {
+      if (!isCounted(bullet[1], Number(bullet[2]))) unread.push(line);
+      continue;
+    }
+    // The shop's own tools write the price. Without it, inside a request or below an answer, it is a dish typed as a list.
+    if (bullet && (open || bullet[3] || !(request || answered))) {
       const quantity = Number(bullet[2]);
       if (quantity < 1) continue;
       // Lines pasted without their first line still make one order.
@@ -127,12 +150,13 @@ export function parseOrderText(text: string, menuNames: readonly string[] = []):
       continue;
     }
     if (ASKED_TOTAL.test(line)) {
+      if (namesMenu(line)) unread.push(line);
       request ??= { order: null };
       continue;
     }
     const chat = CHAT_ORDER.exec(line);
     if (chat && Number(chat[2]) >= 1) {
-      open = feeFor = null;
+      open = feeFor = readBack = null;
       answered = false;
       request = { order: start("chat", [{ name: chat[1], quantity: Number(chat[2]), subtotal: null }]) };
       continue;
@@ -140,22 +164,39 @@ export function parseOrderText(text: string, menuNames: readonly string[] = []):
     if (line.includes("ขอสั่ง")) {
       if (/ขอสั่ง.*\d/.test(line)) unread.push(line);
       request = { order: null };
+      readBack = null;
       answered = false;
       continue;
     }
-    if ((request || answered) && !NOT_A_DISH.test(line)) {
-      const dish = SENT_AT.test(line) ? null : readDish(line);
-      const isMenu = dish !== null && known.has(normalizeMenuName(dish.name));
-      if (request && dish && (isMenu || dish.sure)) {
-        request.order ??= start("chat");
-        request.order.lines.push({ name: dish.name, quantity: dish.quantity, subtotal: null });
-        continue;
-      }
-      const looksOrdered = request ? SOME_BOXES.test(line) || (dish !== null && !NOT_FOOD.test(line)) : dish?.sure;
-      if (looksOrdered || isMenu || namesMenu(line)) {
-        unread.push(line);
-        continue;
-      }
+    let said = line.replace(SENT_AT, "");
+    if (said !== line) readBack = null; // the message that was read back has ended
+    if (said !== line && request) {
+      // Somebody else, or the same person later: no longer the list below "ขอสั่ง".
+      request = null;
+      answered = true;
+    }
+    if (READ_BACK.test(said)) {
+      readBack = orders.length ? boxesOf(orders.at(-1)!) : new Map();
+      open = request = null;
+      answered = true;
+      said = said.replace(READ_BACK, "");
+    }
+    const dish = readDish(said);
+    const isMenu = dish !== null && known.has(normalizeMenuName(dish.name));
+    const isTerm = NOT_A_DISH.test(said);
+    if (request && dish && !isTerm && (isMenu || dish.sure)) {
+      request.order ??= start("chat");
+      request.order.lines.push({ name: dish.name, quantity: dish.quantity, subtotal: null });
+      continue;
+    }
+    const looksOrdered = request ? SOME_BOXES.test(said) || (dish !== null && !NOT_FOOD.test(said)) : answered && dish?.sure;
+    if ((looksOrdered && !isTerm) || namesMenu(said)) {
+      if (!dish || !isCounted(dish.name, dish.quantity)) unread.push(line);
+      continue;
+    }
+    if (bullet) {
+      unread.push(line);
+      continue;
     }
     // Only the first fee after an order is its own: the bot also answers "ค่าส่งเท่าไหร่" with a line like this.
     const fee = FEE.exec(line);
@@ -170,14 +211,6 @@ export function parseOrderText(text: string, menuNames: readonly string[] = []):
   // in the website's message, so the chat orders before it are not extra ones. A website order can finish several chat
   // orders, but each of its boxes stands for one chat box only.
   const replaced: PastedLine[] = [];
-  const boxesOf = (order: Order) => {
-    const boxes = new Map<string, number>();
-    for (const line of order.lines) {
-      const name = normalizeMenuName(line.name);
-      boxes.set(name, (boxes.get(name) ?? 0) + line.quantity);
-    }
-    return boxes;
-  };
   const onWebsite = new Map(orders.filter((order) => order.from === "website").map((order) => [order, boxesOf(order)]));
   const kept = orders.filter((order, index) => {
     if ((order.from !== "chat" && order.from !== "bot") || order.lines.length === 0) return true;

@@ -10,7 +10,7 @@ import { readCode, sendCode } from "@/lib/second-step";
 import { createClient } from "@/lib/supabase/client";
 
 /** Asks for the six digits an authenticator app shows. A code from any of the given apps will do. */
-export function SecondStepForm({ factorIds, button, autoFocus, onDone, onGone }: {
+export function SecondStepForm({ factorIds, button, autoFocus, onDone, onGone, onCancel }: {
   factorIds: readonly string[];
   button: string;
   autoFocus?: boolean;
@@ -18,12 +18,14 @@ export function SecondStepForm({ factorIds, button, autoFocus, onDone, onGone }:
   onDone: () => void | Promise<void>;
   /** None of the apps is linked any more: removed in another window or on another computer. */
   onGone: () => void | Promise<void>;
+  /** Adds a cancel button. It waits while a code is being checked: by then it may be too late to cancel. */
+  onCancel?: () => Promise<void>;
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState<{ text: string; signedOut?: boolean } | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [busy, setBusy] = useState<"code" | "cancel" | null>(null);
 
   const handleSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -32,7 +34,7 @@ export function SecondStepForm({ factorIds, button, autoFocus, onDone, onGone }:
       setError({ text: "กรอกตัวเลข 6 หลักที่แอปแสดงอยู่" });
       return;
     }
-    setIsLoading(true);
+    setBusy("code");
     setError(null);
     try {
       const problem = await sendCode(createClient().auth, factorIds, code);
@@ -45,7 +47,7 @@ export function SecondStepForm({ factorIds, button, autoFocus, onDone, onGone }:
         ? { text: "การเข้าสู่ระบบในเครื่องนี้ถูกปิดแล้ว อาจเพราะเพิ่งกรอกรหัสในเครื่องอื่น", signedOut: true }
         : { text: authMessage(problem, "ตรวจรหัสไม่สำเร็จ กรุณาลองใหม่") });
       setText("");
-      setIsLoading(false);
+      setBusy(null);
       input.current?.focus();
     }
   };
@@ -75,9 +77,15 @@ export function SecondStepForm({ factorIds, button, autoFocus, onDone, onGone }:
           {error.signedOut && <>{" "}<Link href="/auth/login" className="font-semibold underline underline-offset-4">เข้าสู่ระบบใหม่</Link></>}
         </p>
       )}
-      <Button type="submit" className="min-h-11 w-full rounded-xl bg-emerald-800 hover:bg-emerald-900" disabled={isLoading}>
-        {isLoading ? "กำลังตรวจรหัส…" : button}
+      <Button type="submit" className="min-h-11 w-full rounded-xl bg-emerald-800 hover:bg-emerald-900" disabled={busy !== null}>
+        {busy === "code" ? "กำลังตรวจรหัส…" : button}
       </Button>
+      {onCancel && (
+        <Button type="button" variant="outline" disabled={busy !== null} onClick={() => { setBusy("cancel"); void onCancel(); }}
+          className="min-h-11 w-full rounded-xl border-[#dce5d5] bg-[#fffefa] text-emerald-950 hover:bg-[#e8f2e6]">
+          {busy === "cancel" ? "กำลังยกเลิก…" : "ยกเลิก"}
+        </Button>
+      )}
     </form>
   );
 }

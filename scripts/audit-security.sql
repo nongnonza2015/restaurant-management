@@ -38,7 +38,8 @@ expected_functions(name, migration) AS (
         ('get_sales_quantities', '202612090015_sales_quantities_for_prep.sql'),
         ('delete_unused_item', '202612190001_delete_unused_items.sql'),
         ('import_menu_set', '202612190002_true_cost_and_menu_set.sql'),
-        ('close_purchase_order', '202612230001_orders_gp_and_costs.sql')
+        ('close_purchase_order', '202612230001_orders_gp_and_costs.sql'),
+        ('save_daily_sales_if_unchanged', '202612250002_sales_saved_elsewhere.sql')
 ),
 results AS (
 

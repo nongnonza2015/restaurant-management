@@ -1,4 +1,6 @@
-# Nightly encrypted backup of the Supabase database (the free plan has no backups).
+# Nightly encrypted backup of the Supabase database (the free plan has no backups), and a drill: the file just made is
+# restored into a throw-away database on the GitHub computer. When only "restore-drill" is red, the backup was made and
+# kept, but the steps to restore it do not work any more.
 #
 # Setup (once): GitHub repo → Settings → Secrets and variables → Actions → New repository secret
 #   SUPABASE_DB_URL     Supabase → Connect → "Session pooler" connection string, with the real
@@ -7,7 +9,7 @@
 #   BACKUP_PASSPHRASE   A long password used to encrypt the file. Keep a copy somewhere safe:
 #                       without it the backup cannot be opened.
 #
-# Restore steps are in docs/HANDOVER.md, section "สำรองและกู้ข้อมูล".
+# Restore: scripts/restore-backup.sh. What to do before and after is in docs/HANDOVER.md, "สำรองและกู้ข้อมูล".
 
 name: Database backup
 
@@ -28,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@v4
+
       - name: Check secrets
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
@@ -49,30 +53,8 @@ jobs:
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
-        run: |
-          set -euo pipefail
-          umask 077
-          stamp=$(TZ=Asia/Bangkok date +%Y-%m-%d_%H%M)
-          mkdir -p out work
-          PG=/usr/lib/postgresql/17/bin
-          # Shop schemas: structure, data and privileges.
-          "$PG/pg_dump" "$SUPABASE_DB_URL" \
-            --schema=public --schema=private --format=custom --file=work/app.dump
-          "$PG/pg_restore" --list work/app.dump > work/app.list
-          if ! grep -Eq '^[0-9]+; [0-9]+ [0-9]+ ACL ' work/app.list; then
-            echo "::error::The application dump has no object privileges to restore."
-            exit 1
-          fi
-          # Login accounts (needed because rows reference auth.users).
-          "$PG/pg_dump" "$SUPABASE_DB_URL" --data-only \
-            --table=auth.users --table=auth.identities --format=custom --file=work/auth.dump
-          tar -C work -czf "work/lablarr-db-$stamp.tar.gz" app.dump auth.dump
-          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 \
-            --symmetric --cipher-algo AES256 \
-            --output "out/lablarr-db-$stamp.tar.gz.gpg" "work/lablarr-db-$stamp.tar.gz" \
-            3<<<"$BACKUP_PASSPHRASE"
-          rm -rf work
-          ls -lh out
+          PG_BIN: /usr/lib/postgresql/17/bin
+        run: bash scripts/backup-database.sh out
 
       - name: Keep for 30 days
         uses: actions/upload-artifact@v4
@@ -81,3 +63,28 @@ jobs:
           path: out/*.gpg
           retention-days: 30
           if-no-files-found: error
+
+  restore-drill:
+    needs: backup
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: lablarr-db-backup
+          path: out
+
+      - name: Install PostgreSQL 17
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-17
+
+      - name: Restore the backup into a throw-away database
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          PG_BIN: /usr/lib/postgresql/17/bin
+        run: bash scripts/restore-drill.sh out/*.gpg

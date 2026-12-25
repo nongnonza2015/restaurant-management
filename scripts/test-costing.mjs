@@ -349,6 +349,7 @@ const writes = [
   call("submit_purchase_order", drafted), call("approve_purchase_order", submitted), call("close_purchase_order", drafted),
   call("receive_purchase_order_stock", approved, null, null, key(), [{ ...lot, purchase_order_item_id: orderLine }]),
   call("save_daily_sales", ORG, "walkin", "2026-12-18", 1, 0, null, null, []),
+  call("save_daily_sales_if_unchanged", ORG, "walkin", "2026-12-18", 1, 0, null, null, [], null),
   call("set_recipe_selling_price", kaprao, 1), call("set_accounting_lock", ORG, "2026-10-31"),
   ["insert into suppliers", () => db.query("INSERT INTO public.suppliers (organization_id, name) VALUES ($1, 'x')", [ORG])],
   ["insert into expenses", () => spend("other")],

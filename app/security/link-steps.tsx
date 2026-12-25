@@ -3,21 +3,19 @@
 import { useState } from "react";
 import Image from "next/image";
 import { SecondStepForm } from "@/components/second-step-form";
+import { focusOnMount } from "@/lib/focus";
 
 /** An app that is being linked. It counts only after its first code. */
 export type NewApp = { id: string; qr: string; secret: string; uri: string };
 
 export const quietButton = "inline-flex min-h-11 items-center justify-center rounded-xl border border-[#dce5d5] bg-[#fffefa] px-4 text-sm font-semibold text-emerald-950 hover:bg-[#e8f2e6] disabled:opacity-50";
 
-/** For something that appears in place of the button that was pressed: the keyboard and screen readers go on from there. */
-export const focusOnMount = (element: HTMLElement | null) => element?.focus();
-
 /** The three steps from an empty phone to a linked app. */
 export function LinkSteps({ app, onDone, onGone, onCancel }: {
   app: NewApp;
   onDone: () => Promise<void>;
   onGone: () => Promise<void>;
-  onCancel: () => void;
+  onCancel: () => Promise<void>;
 }) {
   const [copied, setCopied] = useState("");
 
@@ -59,11 +57,10 @@ export function LinkSteps({ app, onDone, onGone, onCancel }: {
           <h3 className="font-semibold text-emerald-950">3. กรอกรหัสที่แอปแสดง</h3>
           <p className="mb-3">เมื่อยืนยันแล้ว เครื่องอื่นที่เข้าสู่ระบบด้วยบัญชีนี้อยู่ต้องเข้าใหม่พร้อมรหัส</p>
           <div className="max-w-sm">
-            <SecondStepForm factorIds={[app.id]} button="ยืนยันและเปิดใช้" onDone={onDone} onGone={onGone} />
+            <SecondStepForm factorIds={[app.id]} button="ยืนยันและเปิดใช้" onDone={onDone} onGone={onGone} onCancel={onCancel} />
           </div>
         </li>
       </ol>
-      <button type="button" onClick={onCancel} className={quietButton}>ยกเลิก</button>
     </div>
   );
 }

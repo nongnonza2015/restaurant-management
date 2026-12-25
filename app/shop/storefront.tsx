@@ -11,7 +11,7 @@ import { SHOP_NAME } from "@/lib/brand";
 import type { LineShop } from "@/lib/line-oa";
 import {
   addToCart, type Cart, changeQuantity, DELIVERY_FEE, DELIVERY_TERMS, dropLonelyExtras, FREE_DELIVERY_BOXES, formatOrder,
-  hasBox, lineOrderUrl, matchesDish, MAX_QUANTITY, openSlots, ORDER_DAYS, orderDays, parseCartParam, readCart,
+  deliverySelection, hasBox, lineOrderUrl, matchesDish, MAX_QUANTITY, ORDER_DAYS, parseCartParam, readCart,
   splitDelivery, summarize,
 } from "@/lib/shop-cart";
 import { useBangkokTime, useBangkokToday } from "@/lib/use-today";
@@ -30,6 +30,7 @@ const categories = [
 ] as const;
 const occasionIcons = { self: Heart, team: UsersRound, elders: HandHeart } as const;
 const noteIdeas = ["ไม่เผ็ด", "ขอรสไม่เผ็ด ลดเค็ม", "แยกน้ำจิ้ม", "ไม่รับช้อนส้อม"];
+const quantityLimit = `เพิ่มไม่ได้เพราะเกิน ${MAX_QUANTITY} ต่อเมนู กรุณาลดจำนวนในตะกร้าก่อน`;
 const questions = faq({ fee: DELIVERY_FEE, freeBoxes: FREE_DELIVERY_BOXES, zones, slots: deliverySlots, days: ORDER_DAYS });
 
 const storageKey = menuConfirmed ? "lablarr-cart" : "lablarr-preview-cart";
@@ -224,19 +225,13 @@ type OrderProps = { summary: ReturnType<typeof summarize>; shopUrl: string | nul
 function Checkout({ summary, lineId, shopUrl, set }: OrderProps & { lineId: string | null; set: MealSet | null }) {
   const today = useBangkokToday();
   const now = useBangkokTime();
-  const days = orderDays(today, now, deliverySlots);
   const [area, setArea] = useState("");
   const [note, setNote] = useState("");
   const [day, setDay] = useState("");
   const [slot, setSlot] = useState("");
   const [status, onCopy] = useState<CopyStatus>(null);
-  // A day or slot that has passed while the cart was open (or today's morning slots) is simply no longer chosen.
-  const chosenDay = days.some(option => option.value === day) ? day : "";
-  const slots = openSlots(deliverySlots, chosenDay, today, now);
-  const chosenSlot = slots.includes(slot) ? slot : "";
-  const when = [days.find(option => option.value === chosenDay)?.label, chosenSlot && `ช่วง ${chosenSlot}`]
-    .filter(Boolean).join(" ");
-  const order = formatOrder(summary, area, note, when);
+  const { days, available, expiredDay, when } = deliverySelection(deliverySlots, day, slot, today, now);
+  const order = when === null ? "" : formatOrder(summary, area, note, when);
   const message = menuConfirmed ? order : `[สอบถามจากเมนูและราคาตัวอย่าง]\n${order}`;
   const picked = note.split(" · ").map(part => part.trim()).filter(Boolean);
   // A set may come with a message for the kitchen (the elders' set: not spicy, less salt). It is filled in once, and
@@ -270,15 +265,20 @@ function Checkout({ summary, lineId, shopUrl, set }: OrderProps & { lineId: stri
       </label>
       <div className={s.when}>
         <label>วันที่อยากรับ
-          <select className={s.field} value={chosenDay} onChange={e => setDay(e.target.value)} disabled={!days.length}>
+          <select className={s.field} value={day} onChange={e => {
+            setDay(e.target.value);
+            if (expiredDay && !e.target.value) setSlot("");
+          }} disabled={!days.length}>
             <option value="">ยังไม่ระบุ</option>
+            {expiredDay && <option value={day} disabled>เลยเวลารับแล้ว</option>}
             {days.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </label>
         <label>ช่วงเวลา
-          <select className={s.field} value={chosenSlot} onChange={e => setSlot(e.target.value)}>
+          <select className={s.field} value={slot} onChange={e => setSlot(e.target.value)} disabled={expiredDay}>
             <option value="">ยังไม่ระบุ</option>
-            {slots.map(option => <option key={option} value={option}>{option}</option>)}
+            {slot && !available.includes(slot) && <option value={slot} disabled>{slot} (ผ่านแล้ว)</option>}
+            {available.map(option => <option key={option} value={option}>{option}</option>)}
           </select>
         </label>
       </div>
@@ -306,14 +306,23 @@ function Checkout({ summary, lineId, shopUrl, set }: OrderProps & { lineId: stri
         {summary.count > 1 && <p className={s.muted}>เฉลี่ย {baht(summary.grandTotal / summary.count)} ต่อกล่อง รวมค่าส่งแล้ว</p>}
         {!menuConfirmed && <p className={s.notice}>เมนูและราคาตัวอย่าง โปรดรอร้านแจ้งราคาจริง</p>}
       </div>
-      <p className={s.muted}>{lineId
-        ? `กดส่งข้อความถึง ${lineId} ใน LINE แล้วรอร้านยืนยันเมนู ราคา เวลา และจุดจัดส่ง`
-        : "LINE จะเปิดให้เลือกผู้รับเอง กรุณาเลือกแชตร้านลับแลแล้วกดส่ง ร้านจะยืนยันเมนู ราคา เวลา และจุดจัดส่งอีกครั้ง"}</p>
-      <a className={s.primary} href={lineOrderUrl(lineId, message)}
-        target="_blank" rel="noreferrer">
-        <MessageCircle size={20} /> {lineId ? "สั่งผ่าน LINE ร้าน" : "แชร์รายการผ่าน LINE"}
-      </a>
-      <CopyMessage message={message} label="คัดลอกรายการ" success="คัดลอกรายการแล้ว" status={status} onCopy={onCopy} />
+      {when === null ? (
+        <div role="alert" className="grid gap-2">
+          <p className={s.notice}>เลยเวลารับที่เลือกไว้แล้ว กรุณาเลือกวันหรือช่วงเวลาใหม่ก่อนส่งรายการ</p>
+          <button className={s.secondary} onClick={() => { setDay(""); setSlot(""); }}>ยังไม่ระบุวันและเวลา</button>
+        </div>
+      ) : (
+        <>
+          <p className={s.muted}>{lineId
+            ? `กดส่งข้อความถึง ${lineId} ใน LINE แล้วรอร้านยืนยันเมนู ราคา เวลา และจุดจัดส่ง`
+            : "LINE จะเปิดให้เลือกผู้รับเอง กรุณาเลือกแชตร้านลับแลแล้วกดส่ง ร้านจะยืนยันเมนู ราคา เวลา และจุดจัดส่งอีกครั้ง"}</p>
+          <a className={s.primary} href={lineOrderUrl(lineId, message)}
+            target="_blank" rel="noreferrer">
+            <MessageCircle size={20} /> {lineId ? "สั่งผ่าน LINE ร้าน" : "แชร์รายการผ่าน LINE"}
+          </a>
+          <CopyMessage message={message} label="คัดลอกรายการ" success="คัดลอกรายการแล้ว" status={status} onCopy={onCopy} />
+        </>
+      )}
       {summary.count > 1 && <GroupBill summary={summary} shopUrl={shopUrl} status={status} onCopy={onCopy} />}
     </>
   );
@@ -347,7 +356,7 @@ function GroupBill({ summary, shopUrl, status, onCopy }: OrderProps & CopyProps)
   );
 }
 
-function SetCard({ set, highlighted, onAdd }: { set: MealSet; highlighted: boolean; onAdd: (set: MealSet) => void }) {
+function SetCard({ set, highlighted, children }: { set: MealSet; highlighted: boolean; children: React.ReactNode }) {
   const summary = setSummary(set, menu);
   return (
     <article id={`set-${set.id}`} className={s.setCard} aria-current={highlighted || undefined}>
@@ -377,7 +386,7 @@ function SetCard({ set, highlighted, onAdd }: { set: MealSet; highlighted: boole
           <strong>{baht(summary.total)}</strong>{" "}
           <span>{summary.boxes} กล่อง · {summary.boxes >= FREE_DELIVERY_BOXES ? "ส่งฟรี" : `+ ค่าส่ง ${DELIVERY_FEE} บาท`}</span>
         </div>
-        <button className={s.primary} onClick={() => onAdd(set)}><ShoppingBag size={18} /> ใส่ตะกร้าทั้งเซต</button>
+        {children}
       </div>
     </article>
   );
@@ -391,6 +400,7 @@ export default function Storefront({ lineId, shopUrl, contact }: {
   const linkCategory = categoryBySlug(params.get("category"));
   const category = picked ?? linkCategory ?? ALL;
   const highlighted = findSet(params.get("set"))?.id ?? null;
+  const cartLink = params.get("cart");
   const [query, setQuery] = useState("");
   const { cart, update, temporary } = useStoredBoxes(storageKey);
   const saved = useStoredBoxes(`${storageKey}-favorite`);
@@ -411,17 +421,21 @@ export default function Storefront({ lineId, shopUrl, contact }: {
     return () => window.removeEventListener("popstate", closePanels);
   }, []);
 
-  // A LINE link to one set (?set=protein#sets): bring its card into view.
+  // Also show the linked order when a chat app has dropped the #menu fragment.
   useEffect(() => {
-    if (highlighted) document.getElementById(`set-${highlighted}`)?.scrollIntoView({ block: "center" });
-  }, [highlighted]);
+    if (cartLink && !window.location.hash) document.getElementById("menu")?.scrollIntoView();
+    else if (highlighted) document.getElementById(`set-${highlighted}`)?.scrollIntoView({ block: "center" });
+  }, [cartLink, highlighted]);
 
   const summary = summarize(menu, cart);
   const favorite = summarize(menu, saved.cart);
   const isFavorite = favorite.count > 0 && menu.every(({ id }) => cart[id] === saved.cart[id]);
-  const canRepeat = favorite.lines.every(({ item, quantity }) => (cart[item.id] ?? 0) + quantity <= MAX_QUANTITY);
+  const repeated = addToCart(cart, Object.entries(saved.cart));
   const boxInCart = hasBox(cart, menu);
-  const fromLine = summarize(menu, parseCartParam(params.get("cart"), menu));
+  const linkedCart = parseCartParam(cartLink, menu);
+  const fromLine = summarize(menu, linkedCart);
+  const combined = addToCart(cart, Object.entries(linkedCart));
+  const sameOrder = fromLine.count > 0 && menu.every(({ id }) => cart[id] === linkedCart[id]);
   // The set the customer added last, for as long as all of it is in the cart. Once a box is taken out it is forgotten,
   // so a note the customer has removed does not come back with that box.
   const setInCart = lastSet?.dishes.every(([id, quantity]) => (cart[id] ?? 0) >= quantity) ? lastSet : null;
@@ -435,18 +449,29 @@ export default function Storefront({ lineId, shopUrl, contact }: {
     dialog.current?.scrollTo(0, 0);
   }
   function repeatFavorite() {
-    if (!canRepeat) return;
-    update(addToCart(cart, favorite.lines.map(({ item, quantity }) => [item.id, quantity] as const)));
+    if (!repeated) return;
+    update(repeated);
     openCart();
   }
-  function addSet(set: MealSet | undefined) {
-    if (!set) return;
-    update(addToCart(cart, set.dishes));
-    setLastSet(set);
-    openCart();
+  function setButton(set: MealSet | undefined, label?: string) {
+    if (!set) return null;
+    const next = addToCart(cart, set.dishes);
+    return (
+      <>
+        <button className={label ? s.secondary : s.primary} disabled={!next} onClick={() => {
+          if (!next) return;
+          update(next);
+          setLastSet(set);
+          openCart();
+        }}>
+          {label ?? <><ShoppingBag size={18} /> ใส่ตะกร้าทั้งเซต</>}
+        </button>
+        {!next && <p className={s.notice}>{quantityLimit}</p>}
+      </>
+    );
   }
-  function takeLineCart() {
-    update(addToCart(cart, fromLine.lines.map(({ item, quantity }) => [item.id, quantity] as const)));
+  function takeLineCart(next?: Cart) {
+    if (next) update(next);
     forgetParam("cart");
     openCart();
   }
@@ -482,18 +507,6 @@ export default function Storefront({ lineId, shopUrl, contact }: {
       </header>
 
       <main>
-        {fromLine.count > 0 && (
-          <div className={`${s.wrap} ${s.linkCart}`} role="status">
-            <MessageCircle size={22} aria-hidden="true" />
-            <div className="min-w-0 flex-1">
-              <strong>รายการจาก LINE · {fromLine.count} กล่อง{fromLine.extraCount ? ` + ของเพิ่ม ${fromLine.extraCount} ที่` : ""}</strong>
-              <p className={s.muted}>{fromLine.lines.map(({ item, quantity }) => `${item.name} × ${quantity}`).join(" · ")}</p>
-            </div>
-            <button className={s.primary} onClick={takeLineCart}><ShoppingBag size={18} /> ใส่ตะกร้า</button>
-            <button className="p-2" aria-label="ไม่ใช้รายการจาก LINE" onClick={() => forgetParam("cart")}><X size={18} /></button>
-          </div>
-        )}
-
         {contact.promotion && (
           <p className={s.promotion}><Tag size={18} aria-hidden="true" /> {contact.promotion}</p>
         )}
@@ -533,7 +546,7 @@ export default function Storefront({ lineId, shopUrl, contact }: {
                       ? <a className={s.secondary} href="#sets">{occasion.button} <ArrowRight size={17} /></a>
                       : action.kind === "planner"
                         ? <button className={s.secondary} aria-haspopup="dialog" onClick={() => setPlanning(true)}>{occasion.button}</button>
-                        : <button className={s.secondary} onClick={() => addSet(findSet(action.id))}>{occasion.button}</button>}
+                        : setButton(findSet(action.id), occasion.button)}
                   </article>
                 );
               })}
@@ -548,7 +561,7 @@ export default function Storefront({ lineId, shopUrl, contact }: {
             ราคาเท่ากับรวมราคาแต่ละกล่อง เซต {FREE_DELIVERY_BOXES} กล่องส่งฟรี
           </p>
           <div className={s.setGrid}>
-            {SETS.map(set => <SetCard key={set.id} set={set} highlighted={set.id === highlighted} onAdd={addSet} />)}
+            {SETS.map(set => <SetCard key={set.id} set={set} highlighted={set.id === highlighted}>{setButton(set)}</SetCard>)}
           </div>
         </section>
 
@@ -567,6 +580,29 @@ export default function Storefront({ lineId, shopUrl, contact }: {
               </button>
             </div>
           </div>
+          {cartLink && (
+            <div className={s.linkCart} role="status">
+              <MessageCircle size={22} aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                {fromLine.count ? (
+                  <>
+                    <strong>รายการจาก LINE · {fromLine.count} กล่อง{fromLine.extraCount ? ` + ของเพิ่ม ${fromLine.extraCount} ที่` : ""}</strong>
+                    <p className={s.muted}>{fromLine.lines.map(({ item, quantity }) => `${item.name} × ${quantity}`).join(" · ")}</p>
+                    {sameOrder && <p>มีรายการเดียวกันในตะกร้าแล้ว</p>}
+                    {!combined && <p>{quantityLimit}</p>}
+                  </>
+                ) : <p>เปิดรายการจาก LINE ไม่ได้ กรุณาเลือกเมนูอีกครั้ง</p>}
+              </div>
+              {sameOrder && <button className={s.primary} onClick={() => takeLineCart()}>ดูตะกร้าเดิม</button>}
+              {fromLine.count > 0 && combined && (
+                <button className={sameOrder ? s.secondary : s.primary} onClick={() => takeLineCart(combined)}>
+                  <ShoppingBag size={18} /> {summary.count ? `เพิ่มเป็น ${summary.count + fromLine.count} กล่อง` : "ใส่ตะกร้า"}
+                </button>
+              )}
+              {!combined && !sameOrder && <button className={s.primary} onClick={openCart}>แก้ไขตะกร้า</button>}
+              <button className="p-2" aria-label="ไม่ใช้รายการจาก LINE" onClick={() => forgetParam("cart")}><X size={18} /></button>
+            </div>
+          )}
           {favorite.count > 0 && (
             <div className={s.favorite}>
               <div className="flex-1">
@@ -575,11 +611,11 @@ export default function Storefront({ lineId, shopUrl, contact }: {
                 </strong>
                 <p className={s.muted}>{favorite.lines.map(({ item, quantity }) =>
                   `${item.name} × ${quantity}`).join(" · ")}</p>
-                {!canRepeat && <p>ใส่ได้ไม่เกิน {MAX_QUANTITY} กล่องต่อเมนู</p>}
+                {!repeated && <p>{quantityLimit}</p>}
                 {saved.temporary && <p>เบราว์เซอร์ปิดการบันทึก ชุดนี้จะอยู่จนถึงตอนรีเฟรช</p>}
               </div>
               <div className="flex flex-wrap items-center gap-3">
-                <button className={s.secondary} disabled={!canRepeat} onClick={repeatFavorite}>
+                <button className={s.secondary} disabled={!repeated} onClick={repeatFavorite}>
                   <Plus size={17} /> {summary.count ? "เพิ่มอีกชุด" : "ใส่ตะกร้า"} {baht(favorite.total)}
                 </button>
                 <button className="p-2" aria-label="ลบชุดประจำ" onClick={() => saved.update({})}><Trash2 size={18} /></button>
@@ -687,15 +723,27 @@ export default function Storefront({ lineId, shopUrl, contact }: {
         <a href="#home" className="flex items-center gap-2">กลับด้านบน <ArrowDown size={16} className="rotate-180" /></a>
       </footer>
 
-      {summary.count > 0 && (
-        <div className={s.quickCart}>
-          <button onClick={openCart} aria-haspopup="dialog">
-            <ShoppingBag size={21} />
-            <strong>ดูตะกร้า · {summary.count} กล่อง</strong>
-            <span>{summary.toFreeDelivery ? `อีก ${summary.toFreeDelivery} กล่องส่งฟรี · ` : "ส่งฟรี · "}{baht(summary.grandTotal)}</span>
+      <div className={s.quickCart} role="group" aria-label="สั่งอาหารและติดต่อร้าน">
+        {contact.phone && (
+          <a href={telephone(contact.phone)} aria-label="โทรหาร้าน"><Phone size={20} aria-hidden="true" />โทร</a>
+        )}
+        {lineId && (
+          <a href={addFriendUrl(lineId)} aria-label={`เพิ่มเพื่อน LINE ร้าน ${lineId}`} target="_blank" rel="noreferrer">
+            <MessageCircle size={21} aria-hidden="true" />LINE
+          </a>
+        )}
+        {summary.count ? (
+          <button className={s.primary} onClick={openCart} aria-haspopup="dialog">
+            <ShoppingBag size={21} aria-hidden="true" />
+            <span>ดูตะกร้า · {summary.count} กล่อง
+              <small>{summary.toFreeDelivery ? `อีก ${summary.toFreeDelivery} กล่องส่งฟรี` : "ส่งฟรี"}</small>
+            </span>
+            <strong>{baht(summary.grandTotal)}</strong>
           </button>
-        </div>
-      )}
+        ) : (
+          <a className={s.primary} href="#menu"><ShoppingBag size={20} aria-hidden="true" />เลือกเมนูอาหาร</a>
+        )}
+      </div>
 
       {(planning || planFromLink) && (
         <BudgetPlanner cart={cart} onClose={() => { setPlanning(false); if (planFromLink) forgetParam("plan"); }}

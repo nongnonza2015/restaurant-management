@@ -221,3 +221,41 @@ test("a total asked for with ขอสั่ง is not a dish, and the dishes ar
     assert.deepEqual(readAs(`ขอสั่ง ข้าวผัดไก่ 3 กล่อง\n${total}\nข้าวผัดกุ้ง 1`), { orders: 1, boxes: ["ข้าวผัดไก่ 3", "ข้าวผัดกุ้ง 1"], unread: [] }, total);
   }
 });
+
+test("an order that is read back is counted once, and what is new in it is reported", () => {
+  const order = "ขอสั่ง ข้าวผัดไก่ 1 กล่อง";
+  for (const again of ["สรุปออเดอร์\nข้าวผัดไก่ x1\nรวม 1 กล่อง", "สรุป\nข้าวผัดไก่ 1", "สรุปรายการค่ะ\n• ข้าวผัดไก่ x1", "ทวนออเดอร์นะคะ ข้าวผัดไก่ 1 กล่อง",
+    "10:25\tร้าน\tสรุปออเดอร์\nข้าวผัดไก่ x1\nรวม 1 กล่อง", '10:25\tร้าน\t"สรุปออเดอร์\nข้าวผัดไก่ 1 กล่อง"', "\nสรุปออเดอร์\nข้าวผัดไก่ 1 กล่อง"]) {
+    assert.deepEqual(readAs(`${order}\n${again}`), { orders: 1, boxes: ["ข้าวผัดไก่ 1"], unread: [] }, again);
+  }
+  assert.deepEqual(readAs(`${order}\nสรุปออเดอร์\nข้าวผัดไก่ 2\nข้าวผัดกุ้ง 1`), { orders: 1, boxes: ["ข้าวผัดไก่ 1"], unread: ["ข้าวผัดไก่ 2", "ข้าวผัดกุ้ง 1"] });
+  // The next request is an order again.
+  assert.deepEqual(readAs(`${order}\nสรุปออเดอร์\nข้าวผัดไก่ 1\n\n${order}\nข้าวผัดกุ้ง 1`).boxes, ["ข้าวผัดไก่ 1", "ข้าวผัดไก่ 1", "ข้าวผัดกุ้ง 1"]);
+});
+
+test("another message of a saved chat does not go on with the list above it", () => {
+  const text = "10:21\tคุณเอ\tขอสั่ง ข้าวผัดไก่ 1 กล่อง\n10:22\tร้าน\tได้ค่ะ\nข้าวผัดไก่ 1";
+  assert.deepEqual(readAs(text), { orders: 1, boxes: ["ข้าวผัดไก่ 1"], unread: ["ข้าวผัดไก่ 1"] });
+  const later = "10:21\tคุณเอ\tขอสั่ง ข้าวผัดไก่ 1 กล่อง\n10:23\tคุณเอ\tข้าวผัดกุ้ง 2 กล่อง";
+  assert.deepEqual(readAs(later).unread, ["10:23\tคุณเอ\tข้าวผัดกุ้ง 2 กล่อง"]);
+  assert.deepEqual(parseOrderText(later).unread, ["10:23\tคุณเอ\tข้าวผัดกุ้ง 2 กล่อง"], "also without the shop's menus");
+});
+
+test("a menu with a number is never dropped in silence", () => {
+  const order = "ขอสั่ง ข้าวผัดไก่ 1 กล่อง";
+  for (const line of ["ข้าวผัดกุ้ง 2 กล่อง ส่งฟรีไหมคะ", "ข้าวผัดกุ้ง 2 กล่อง ค่าส่งเท่าไหร่", "ขอสั่งทั้งหมด 3 กล่อง เป็นข้าวผัดกุ้งอีก 2 กล่อง"]) {
+    assert.deepEqual(readAs(`${order}\n${line}`), { orders: 1, boxes: ["ข้าวผัดไก่ 1"], unread: [line] }, line);
+  }
+  assert.deepEqual(readAs(`${order}\n\nข้าวผัดกุ้ง 2 กล่อง`).unread, ["ข้าวผัดกุ้ง 2 กล่อง"], "below an empty line");
+  assert.deepEqual(readAs("ข้าวผัดกุ้ง 2 กล่อง"), { orders: 0, boxes: [], unread: ["ข้าวผัดกุ้ง 2 กล่อง"] });
+  // The numbers of a list and prices are no quantities.
+  assert.deepEqual(readAs("1. ข้าวผัดไก่\n2) ข้าวผัดกุ้ง\nข้าวผัดกุ้ง 115 บาท"), { orders: 0, boxes: [], unread: [] });
+});
+
+test("dishes typed as a list with dots or dashes belong to the request above them", () => {
+  assert.deepEqual(readAs("ขอสั่ง ข้าวผัดไก่ 1 กล่อง\n- ข้าวผัดกุ้ง x2\n• ข้าวผัดไก่ x 1 กล่อง"), { orders: 1, boxes: ["ข้าวผัดไก่ 1", "ข้าวผัดกุ้ง 2", "ข้าวผัดไก่ 1"], unread: [] });
+  const answered = "ขอสั่ง ข้าวผัดไก่ 1 กล่อง\nได้รับรายการ ข้าวผัดไก่ 1 กล่อง รวม 79 บาท";
+  assert.deepEqual(readAs(`${answered}\n• ข้าวผัดไก่ x1`), { orders: 1, boxes: ["ข้าวผัดไก่ 1"], unread: ["• ข้าวผัดไก่ x1"] });
+  // With a price the line comes from the website or the bot, also when its first line was not copied.
+  assert.equal(readAs(`${answered}\n\n• ข้าวผัดกุ้ง × 2 กล่อง รวม 230 บาท`).orders, 2);
+});

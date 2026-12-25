@@ -1,0 +1,2 @@
+# These run in bash: with Windows line ends they stop at the first line.
+*.sh text eol=lf

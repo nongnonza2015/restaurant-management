@@ -9,7 +9,7 @@
   line-height: 1.6;
 }
 
-.shop :is(a, button, input, textarea):focus-visible {
+.shop :is(a, button, input, textarea, select):focus-visible {
   outline: 3px solid #d48b16;
   outline-offset: 3px;
 }
@@ -196,7 +196,7 @@
   border-radius: 16px;
 }
 .favorite .secondary { padding: 8px 16px; background: var(--paper); font-size: 15px; }
-.favorite button:disabled { opacity: .5; cursor: not-allowed; }
+.favorite button:disabled, .setFoot button:disabled, .occasionGrid button:disabled { opacity: .5; cursor: not-allowed; }
 .search input::placeholder, .field::placeholder { color: #788378; }
 .shop .search input:focus-visible { outline: none; }
 .search:focus-within { border-color: var(--green); box-shadow: 0 0 0 2px #19613e30; }
@@ -344,15 +344,11 @@
   font-size: 15px;
 }
 .linkCart {
-  position: sticky;
-  top: 90px;
-  z-index: 4;
-  box-shadow: 0 6px 18px #1837241a;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  margin-top: 16px;
+  margin-bottom: 18px;
   padding: 14px 18px;
   border-radius: 16px;
   background: #e9f6e3;
@@ -361,7 +357,8 @@
 .linkCart > svg { color: #06c755; flex-shrink: 0; }
 /* On a phone the text keeps the width and the buttons move to their own row. */
 .linkCart > div { flex: 1 1 220px; min-width: 0; }
-.linkCart .primary { padding: 9px 18px; font-size: 15px; }
+.linkCart :is(.primary, .secondary) { padding: 9px 14px; font-size: 15px; }
+.linkCart .secondary { background: white; }
 .occasions { padding-top: 54px; }
 .occasionGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-top: 18px; }
 .occasionGrid article {
@@ -490,17 +487,24 @@
   .cardBody { padding: 16px; }
   .shop h3 { font-size: 19px; }
 }
+@media (max-width: 1000px) {
+  .location { display: none; }
+}
 @media (max-width: 900px) {
+  .filters { gap: 6px; margin: -4px -4px 12px; padding: 5px 4px; overflow-x: auto; scrollbar-width: none; }
+  .filters button { font-size: 14px; padding: 9px 13px; gap: 6px; }
   .occasionGrid, .extras ul, .help { grid-template-columns: minmax(0, 1fr); }
   .contact, .faq { grid-area: auto; }
   .tools { margin: 0; width: 100%; }
   .search { flex: 1; width: auto; min-width: 0; }
   .favorite { flex-direction: column; align-items: flex-start; }
   .cartButton b { display: none; }
-  .shop:has(.quickCart) { padding-bottom: calc(82px + env(safe-area-inset-bottom)); }
-  .shop:has(.quickCart) :is(a, button) { scroll-margin-bottom: 86px; }
+  .shop { padding-bottom: calc(82px + env(safe-area-inset-bottom)); }
+  .shop main :is(a, button, input) { scroll-margin-bottom: calc(86px + env(safe-area-inset-bottom)); }
   .quickCart {
-    display: block;
+    display: flex;
+    gap: 8px;
+    align-items: center;
     position: fixed;
     inset: auto 0 0;
     z-index: 4;
@@ -508,20 +512,31 @@
     background: var(--paper);
     box-shadow: 0 -2px 16px #18372413;
   }
-  .quickCart button {
+  .quickCart a:not(.primary) {
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 3px;
+    min-width: 44px;
+    min-height: 48px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--green);
+  }
+  .quickCart .primary {
     display: flex;
     align-items: center;
-    width: 100%;
-    padding: 14px 18px;
-    border-radius: 28px;
+    flex: 1;
+    min-height: 55px;
+    padding: 7px 16px;
+    line-height: 1.35;
+    font-size: 16px;
     gap: 8px;
-    color: white;
-    background: var(--green);
   }
-  .quickCart span { margin-left: auto; }
+  .quickCart span { text-align: left; }
+  .quickCart small { display: block; font-weight: 400; }
+  .quickCart strong { margin-left: auto; }
   .header .wrap { height: 68px; }
-  .linkCart { top: 78px; }
-  .location { display: none; }
   .hero .wrap { min-height: 360px; }
   .hero h1 { font-size: 44px; }
   .hero p { font-size: 14px; }
@@ -538,7 +553,7 @@
   .logo { width: 37px; height: 37px; }
   .location { display: flex; margin-left: auto; font-size: 13px; gap: 2px; }
   .header .wrap { gap: 12px; height: 64px; }
-  .linkCart { top: 72px; padding: 12px 14px; }
+  .linkCart { padding: 12px 14px; }
   .cartButton { padding: 9px 11px; font-size: 14px; gap: 6px; }
   .hero .wrap { padding-block: 29px; min-height: 315px; }
   .hero h1 { font-size: 39px; }
@@ -551,8 +566,6 @@
   .menuHeader { margin: 26px 0 14px; gap: 10px; }
   .notice { font-size: 13px; }
   .search { width: 100%; }
-  .filters { gap: 6px; margin: -4px -4px 12px; padding: 5px 4px; overflow-x: auto; scrollbar-width: none; }
-  .filters button { font-size: 14px; padding: 9px 13px; gap: 6px; }
   .how { margin-top: 36px; padding: 32px 0; }
   .how .grid { grid-template-columns: 1fr; gap: 24px; }
   .how .grid > div { padding-left: 44px; }
@@ -600,7 +613,9 @@
   .menuHeader h2 { font-size: 23px; }
   .planLine { gap: 6px; font-size: 14px; }
   .planLine img { width: 42px; }
-  .quickCart button { font-size: 14px; padding-inline: 12px; }
+  .quickCart { gap: 4px; }
+  .quickCart .primary { font-size: 14px; padding-inline: 12px; gap: 4px; }
+  .quickCart button svg { display: none; }
   .planner label { font-size: 14px; }
   .header .wrap { justify-content: space-between; }
   .location { display: none; }
