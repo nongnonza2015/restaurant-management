@@ -1,12 +1,13 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useEffectEvent, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import type { RecipeUnit } from "@/lib/recipe-units";
 import type { PackagingUse } from "@/lib/service-modes";
+import { hasUnsaved } from "@/lib/unsaved";
 import {
   describeRecipeError,
   loadSubrecipeOptions,
@@ -44,6 +45,18 @@ type ItemRow = {
 };
 
 type RecipeLoad = { recipeId: string; error: string | null };
+
+type RecipeForm = {
+  name: string;
+  recipeCode: string;
+  category: string;
+  description: string;
+  yieldAmount: string;
+  yieldUnit: RecipeUnit;
+  isActive: boolean;
+  items: ItemRow[];
+  components: ComponentRow[];
+};
 
 const UNIT_HINT: Record<string, string> = {
   g: "กรัม",
@@ -92,8 +105,19 @@ function EditRecipeContent() {
   const [error, setError] = useState("");
   const loadedRecipe = recipeLoad?.recipeId === recipeId ? recipeLoad : null;
 
+  // The recipe as last read or saved. null: whatever is in the form may be replaced.
+  const [loadedForm, setLoadedForm] = useState<{ recipeId: string; form: RecipeForm } | null>(null);
+  const form: RecipeForm = { name, recipeCode, category, description, yieldAmount, yieldUnit, isActive, items, components };
+  // The recipe is read again whenever the page is shown again; what is typed and not saved must survive that.
+  const holdsUnsaved = useEffectEvent(() => loadedForm?.recipeId === recipeId && hasUnsaved(form, loadedForm.form));
+
   useEffect(() => {
     let cancelled = false;
+
+    function showLoadError(message: string) {
+      if (holdsUnsaved()) setError(`โหลดข้อมูลล่าสุดไม่สำเร็จ ค่าที่กรอกไว้ยังอยู่ (${message})`);
+      else setRecipeLoad({ recipeId, error: message });
+    }
 
     async function load() {
       const {
@@ -117,7 +141,7 @@ function EditRecipeContent() {
       if (cancelled) return;
 
       if (membershipError || !membership) {
-        setRecipeLoad({ recipeId, error: membershipError?.message ?? "ไม่พบข้อมูลร้านค้าของผู้ใช้งาน" });
+        showLoadError(membershipError?.message ?? "ไม่พบข้อมูลร้านค้าของผู้ใช้งาน");
         return;
       }
 
@@ -154,20 +178,12 @@ function EditRecipeContent() {
       const loadError = recipeResult.error ?? itemResult.error ?? ingredientResult.error ??
         componentResult.error ?? subrecipeResult.error;
       if (loadError || !recipeResult.data) {
-        setRecipeLoad({ recipeId, error: loadError ? describeRecipeError(loadError) : "ไม่พบสูตรอาหารนี้" });
+        showLoadError(loadError ? describeRecipeError(loadError) : "ไม่พบสูตรอาหารนี้");
         return;
       }
 
       const recipe = recipeResult.data;
       setCanEdit(membership.role === "owner" || membership.role === "manager");
-      setName(recipe.name);
-      setRecipeCode(recipe.recipe_code ?? "");
-      setCategory(recipe.category ?? "");
-      setDescription(recipe.description ?? "");
-      setYieldAmount(String(recipe.yield_servings));
-      setYieldUnit(recipe.yield_unit_code ?? "serving");
-      setIsActive(recipe.is_active);
-
       setIngredients((ingredientResult.data ?? []) as Ingredient[]);
 
       const rows = (itemResult.data ?? []).map((item) => ({
@@ -179,7 +195,6 @@ function EditRecipeContent() {
         prep_yield_override:
           item.prep_yield_percentage_override === null ? "" : String(item.prep_yield_percentage_override),
       }));
-      setItems(rows);
 
       const linked = componentResult.data ?? [];
       const options = new Map((subrecipeResult.recipes ?? []).map((option) => [option.id, option]));
@@ -188,13 +203,35 @@ function EditRecipeContent() {
         if (child) options.set(child.id, child);
       }
       setSubrecipes([...options.values()].sort((first, second) => first.name.localeCompare(second.name, "th")));
-      setComponents(linked.map((component) => ({
-        key: component.child_recipe_id,
-        child_recipe_id: component.child_recipe_id,
-        quantity: String(component.quantity),
-      })));
 
       setError("");
+      if (!holdsUnsaved()) {
+        const next: RecipeForm = {
+          name: recipe.name,
+          recipeCode: recipe.recipe_code ?? "",
+          category: recipe.category ?? "",
+          description: recipe.description ?? "",
+          yieldAmount: String(recipe.yield_servings),
+          yieldUnit: recipe.yield_unit_code ?? "serving",
+          isActive: recipe.is_active,
+          items: rows,
+          components: linked.map((component) => ({
+            key: component.child_recipe_id,
+            child_recipe_id: component.child_recipe_id,
+            quantity: String(component.quantity),
+          })),
+        };
+        setName(next.name);
+        setRecipeCode(next.recipeCode);
+        setCategory(next.category);
+        setDescription(next.description);
+        setYieldAmount(next.yieldAmount);
+        setYieldUnit(next.yieldUnit);
+        setIsActive(next.isActive);
+        setItems(next.items);
+        setComponents(next.components);
+        setLoadedForm({ recipeId, form: next });
+      }
       setRecipeLoad({ recipeId, error: null });
     }
 
@@ -296,6 +333,7 @@ function EditRecipeContent() {
       return;
     }
 
+    setLoadedForm(null); // saved, so the next visit reads it again
     router.push(`/recipes/${recipeId}`);
   }
 
@@ -536,6 +574,7 @@ function EditRecipeContent() {
           <div className="flex flex-wrap justify-end gap-3">
             <Link
               href={`/recipes/${recipeId}`}
+              onClick={() => setLoadedForm(null)} // cancelled, so the next visit does not bring the changes back
               className="rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
               ยกเลิก

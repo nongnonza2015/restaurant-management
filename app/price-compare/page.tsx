@@ -182,7 +182,7 @@ export default function PriceComparePage() {
       ]);
       setFolders(loaded);
       setQuotes(quotes);
-      setSelectedId((current) => (loaded.some((f) => f.id === current) ? current : loaded[0]?.id ?? ""));
+      setSelectedId((current) => current || (loaded[0]?.id ?? ""));
     } catch (error) {
       setError(error instanceof Error ? describeError(error) : "โหลดแฟ้มเปรียบเทียบราคาไม่สำเร็จ");
     }
@@ -441,6 +441,13 @@ export default function PriceComparePage() {
     setPriceKind("normal"); setPromoStartsOn(""); setPromoEndsOn("");
   }
 
+  // The open folder is gone, deleted on another device: no other folder may take its place with the price typed for it.
+  if (selectedId && !loading && !selected) {
+    setSelectedId("");
+    clearQuoteForm();
+    setError("ไม่พบแฟ้มที่เปิดไว้แล้ว อาจถูกลบจากเครื่องอื่น ถ้ากรอกราคาค้างไว้ ให้เลือกแฟ้มแล้วกรอกใหม่");
+  }
+
   function openFolder(folder: Folder) {
     if (folder.id !== selectedId) {
       // What was typed for chicken must not be saved as the price of eggs.
@@ -487,6 +494,8 @@ export default function PriceComparePage() {
     const { error: deleteError } = await supabase.from("price_compare_folders").delete().eq("id", folder.id);
     setSaving(false);
     if (deleteError) { setError(describeError(deleteError)); return; }
+    clearQuoteForm();
+    setSelectedId(""); // loadData opens the first folder that is left
     await loadData(organizationId);
     setMessage("ลบแฟ้มแล้ว");
   }

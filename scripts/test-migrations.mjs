@@ -773,6 +773,7 @@ console.log("== scripts/audit-security.sql");
 await db.exec(`
   CREATE TABLE public.organization_members (organization_id uuid, user_id uuid, role text);
   INSERT INTO public.organization_members VALUES ('${org}', '${user}', 'owner');
+  CREATE TABLE auth.mfa_factors (user_id uuid, status text);
   CREATE SCHEMA storage;
   CREATE TABLE storage.buckets (name text, public boolean);
 `);
@@ -791,7 +792,7 @@ const auditSql = readFileSync(resolve(root, "scripts/audit-security.sql"), "utf8
 const auditRows = (await db.query(auditSql)).rows;
 const byNo = Object.fromEntries(auditRows.map((r) => [r.no, r]));
 check("the security audit script runs and ends with a summary row", !!byNo[99], JSON.stringify(auditRows.map((r) => r.no)));
-const failing = auditRows.filter((r) => r.status === "FAIL" && r.no !== 99 && r.no !== 59); // 59: not all of the first files are run here, see test-costing.mjs
+const failing = auditRows.filter((r) => r.status === "FAIL" && r.no !== 99 && r.no !== 59 && r.no !== 60); // 59, 60: not all of the first files, nor two-step sign-in, are run here, see test-costing.mjs
 check("a database with every migration applied has no FAIL row", failing.length === 0,
   JSON.stringify(failing.map((r) => [r.no, r.detail])));
 await db.exec("BEGIN");
@@ -800,6 +801,7 @@ const missingShopee = (await db.query(auditSql)).rows.find((row) => row.no === 5
 await db.exec("ROLLBACK");
 check("the audit flags a save_daily_sales that refuses ShopeeFood",
   missingShopee?.status === "FAIL" && /ShopeeFood/.test(missingShopee.detail) && /202612230001/.test(missingShopee.fix), JSON.stringify(missingShopee));
+check("without two-step sign-in the audit says which file to run", byNo[60]?.status === "FAIL" && /RUN-2026-12-25\.sql/.test(byNo[60].fix), JSON.stringify(byNo[60]));
 const migrationChecks = [50, 51, 52, 53, 54, 55, 56, 57, 58].map((n) => byNo[n]);
 check("every migration check passes (functions, triggers, sales, payout, promotion, bulk price, true cost and supplier promotion versions)",
   migrationChecks.every((row) => row?.status === "OK"), JSON.stringify(migrationChecks));

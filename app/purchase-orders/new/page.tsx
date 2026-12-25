@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { keepChoice } from "@/lib/keep-choice";
 import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
 import { comparisonPerPurchaseUnit, PER_UNIT, purchaseUnitPrice, roundQty, supplierTiers } from "@/lib/bulk-price";
@@ -124,6 +125,7 @@ export default function NewPurchaseOrderPage() {
   const [warehouseId, setWarehouseId] = useState("");
   const [expectedDate, setExpectedDate] = useState("");
   const [expectedDateComplete, setExpectedDateComplete] = useState(true);
+  const [dateInputKey, setDateInputKey] = useState(0); // a new key empties a date that was only partly chosen
   const [notes, setNotes] = useState("");
   const [items, setItems] = useState<POItemForm[]>([
   { ...newItem(), key: "item-1" },
@@ -237,8 +239,8 @@ export default function NewPurchaseOrderPage() {
       }
 
       // A supplier is chosen for the user only when there is one: the first name in a list is easily the wrong one.
-      setSupplierId((current) => current || (supplierData.length === 1 ? supplierData[0].id : ""));
-      setWarehouseId((current) => current || (warehouseData[0]?.id ?? ""));
+      setSupplierId((current) => (current || supplierData.length === 1) ? keepChoice(current, supplierData) : "");
+      setWarehouseId((current) => keepChoice(current, warehouseData));
 
       // Opened from the prep plan: one line for everything it is short of.
       const needs = readNeeds(window.location.search);
@@ -255,7 +257,15 @@ export default function NewPurchaseOrderPage() {
           }];
         });
         const left = needs.length - lines.length;
-        if (lines.length) setItems(lines);
+        if (lines.length) {
+          // This order replaces the draft that was open here, so nothing of that draft may go out with it.
+          setItems(lines);
+          setSupplierId(supplierData.length === 1 ? supplierData[0].id : "");
+          setNotes("");
+          setExpectedDate("");
+          setExpectedDateComplete(true);
+          setDateInputKey((current) => current + 1);
+        }
         setFromPlan(`ใส่ของที่ขาดจากแผนเตรียมของให้ ${lines.length} รายการ ปัดขึ้นตามหน่วยซื้อแล้ว เลือกผู้จำหน่าย และลบรายการที่จะซื้อจากที่อื่น${
           left > 0 ? ` · อีก ${left} รายการปิดใช้งานอยู่ จึงไม่ได้ใส่` : ""}`);
         // Used once: coming back to this page must not overwrite what was changed here.
@@ -408,6 +418,12 @@ export default function NewPurchaseOrderPage() {
           updated.price_mode = "auto";
         }
 
+        if (field === "purchase_unit_code" && value !== item.purchase_unit_code) {
+          // The price was typed for the other unit: 89 baht a kilo must not become 89 baht a gram.
+          updated.unit_price = "";
+          updated.price_mode = "auto";
+        }
+
         if (field === "unit_price") {
           // A typed price stays as typed, whatever the folders say.
           updated.price_mode = "manual";
@@ -545,6 +561,8 @@ export default function NewPurchaseOrderPage() {
 
     // Emptied at once, so a second press while the list opens cannot make the same order again.
     setItems([{ ...newItem(), key: crypto.randomUUID() }]);
+    // The next order is often for another supplier. The only supplier there is comes back by itself.
+    setSupplierId("");
     setExpectedDate("");
     setNotes("");
     setFromPlan("");
@@ -661,6 +679,7 @@ export default function NewPurchaseOrderPage() {
               วันที่คาดว่าจะได้รับ
             </span>
             <ThaiDateInput
+              key={dateInputKey}
               label="วันที่คาดว่าจะได้รับ"
               value={expectedDate}
               yearsBack={0}

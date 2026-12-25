@@ -3,7 +3,9 @@
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { authMessage, isOffline, resetLinkProblem, type LinkProblem } from "@/lib/auth-messages";
+import { readAccount } from "@/lib/second-step";
 import { AuthStatus } from "@/components/auth-status";
+import { LostPhoneHelp, SecondStepForm } from "@/components/second-step-form";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -19,10 +21,12 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 type Refusal = LinkProblem | "signed-out" | "offline";
+type Account = { id: string; email: string };
 type Step =
   | { name: "checking" }
   | { name: "refused"; why: Refusal }
-  | { name: "ready"; account: { id: string; email: string } };
+  | { name: "code"; account: Account; factorIds: string[] }
+  | { name: "ready"; account: Account };
 
 const REFUSED: Record<Refusal, { title: string; text: string }> = {
   expired: { title: "ลิงก์นี้หมดอายุแล้ว", text: "ลิงก์ตั้งรหัสผ่านใช้ได้ครั้งเดียวและมีเวลาจำกัด ขอลิงก์ใหม่แล้วเปิดจากอีเมลฉบับล่าสุด" },
@@ -37,9 +41,10 @@ async function readStep(): Promise<Step> {
   await auth.initialize(); // uses the link in the address first
   const problem = resetLinkProblem(window.location.href);
   if (problem) return { name: "refused", why: problem };
-  const { data: { user }, error } = await auth.getUser();
-  if (user) return { name: "ready", account: { id: user.id, email: user.email ?? "" } };
-  return { name: "refused", why: isOffline(error) ? "offline" : "signed-out" };
+  const { account, error } = await readAccount(auth);
+  if (!account) return { name: "refused", why: isOffline(error) ? "offline" : "signed-out" };
+  // The link in the e-mail counts as the password only: an account with a linked app has to give its code as well.
+  return account.needsCode ? { name: "code", account, factorIds: account.apps.map(({ id }) => id) } : { name: "ready", account };
 }
 
 export function UpdatePasswordForm({
@@ -87,6 +92,8 @@ export function UpdatePasswordForm({
     }
   };
 
+  const readAgain = async () => setStep(await readStep());
+
   if (step.name === "refused") {
     const { title, text } = REFUSED[step.why];
     return (
@@ -111,6 +118,14 @@ export function UpdatePasswordForm({
         <CardContent className="px-0 pb-0">
           {step.name === "checking" ? (
             <p role="status" className="text-sm text-slate-600">กำลังตรวจลิงก์…</p>
+          ) : step.name === "code" ? (
+            <div className="grid gap-4">
+              <p className="text-sm text-slate-700">
+                บัญชี <strong className="break-all text-emerald-950">{step.account.email}</strong> เปิดรหัสชั้นที่สองไว้ กรอกรหัสจากแอปในโทรศัพท์ก่อนตั้งรหัสผ่านใหม่
+              </p>
+              <SecondStepForm factorIds={step.factorIds} button="ตรวจรหัส" autoFocus onDone={readAgain} onGone={readAgain} />
+              <LostPhoneHelp />
+            </div>
           ) : (
             <form onSubmit={handleUpdatePassword}>
               <div className="flex flex-col gap-6">

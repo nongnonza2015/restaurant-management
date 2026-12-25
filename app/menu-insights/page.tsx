@@ -1,15 +1,17 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Bike, Lightbulb, Scale, Target, Trash2 } from "lucide-react";
+import { Bike, CalendarDays, Lightbulb, Scale, Target, Trash2 } from "lucide-react";
 import { Empty, Panel } from "@/components/panel";
+import { WeekdayChart } from "@/components/charts/weekday-chart";
 import { PrepPlanPanel } from "@/components/prep-plan-panel";
 import { readPrepPlan } from "@/lib/prep-plan";
 import { LoadingPanel } from "@/components/skeleton";
-import { addDays, daysBetween } from "@/lib/format";
+import { addDays, bahtWhole, daysBetween, formatThaiDay } from "@/lib/format";
 import { createClient } from "@/lib/supabase/server";
 import { hasEnvVars } from "@/lib/utils";
 import { readAll } from "@/lib/read-all";
+import { firstTrendDay, MIN_MONTH_DAYS, MIN_SAME_WEEKDAYS, monthlySales, weekdayPeriods, weekdaySales, weekdaySummary, type SalesRow } from "@/lib/weekday-sales";
 import { breakEven, CHANNEL_LABELS, ENOUGH_OPEN_DAYS, FINANCE_MIGRATION_HINT, isMissingFinanceTable, profitByChannel, type SalesChannel } from "@/lib/finance";
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
@@ -135,6 +137,102 @@ async function readLosses(supabase: Supabase, organizationId: string, from: stri
   };
 }
 
+// ---------- weekdays and months ----------
+
+const thaiMonth = new Intl.DateTimeFormat("th-TH", { month: "long", year: "numeric", timeZone: "UTC" });
+const signedPercent = new Intl.NumberFormat("th-TH", { style: "percent", maximumFractionDigits: 0, signDisplay: "exceptZero" });
+
+/** Every channel, up to yesterday. The range does not follow the 30/60/90-day buttons. */
+async function readSalesTrend(supabase: Supabase, organizationId: string, to: string) {
+  return readAll<SalesRow>((start, end) =>
+    supabase.from("daily_sales_summaries").select("sale_date, gross_amount", { count: "exact" })
+      .eq("organization_id", organizationId).gte("sale_date", firstTrendDay(to)).lte("sale_date", to).order("id").range(start, end));
+}
+
+function SalesTrend({ rows, to }: { rows: SalesRow[]; to: string }) {
+  const weekdays = weekdaySales(rows, to);
+  const { best, quietest, kind } = weekdaySummary(weekdays);
+  const months = monthlySales(rows, to);
+  const { current, previous } = weekdayPeriods(to);
+  const period = ({ from, to: end }: { from: string; to: string }) => `${formatThaiDay(from)} – ${formatThaiDay(end)}`;
+  const amount = ({ days, average }: { days: number; average: number | null }) =>
+    average !== null ? bahtWhole.format(average) : days === 0 ? "ไม่ได้ขาย" : "ข้อมูลยังไม่พอ";
+  const hasWeekdays = weekdays.some((day) => day.current.average !== null || day.previous.average !== null);
+  const head = "px-3 py-2 text-right font-medium";
+  if (rows.length === 0) return <Empty>ยังไม่มียอดขาย บันทึกได้ที่หน้า <Link href="/sales" className="font-semibold text-emerald-800 underline">บันทึกยอดขาย</Link></Empty>;
+  return (
+    <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div className="min-w-0 space-y-3">
+        <h3 className="font-semibold text-emerald-950">เฉลี่ยแต่ละวันในสัปดาห์</h3>
+        <p className="text-sm text-slate-700">
+          {kind === "unknown" ? `ข้อมูลยังไม่พอบอกว่าวันไหนขายดี ต้องเปิดขายวันเดียวกันอย่างน้อย ${MIN_SAME_WEEKDAYS} ครั้งใน 28 วัน`
+            : kind === "even" ? "28 วันล่าสุดขายใกล้เคียงกันทุกวัน"
+            : <>ขายดีที่สุด <strong>วัน{best.label}</strong> เฉลี่ย {bahtWhole.format(best.average)} · เงียบที่สุด <strong>วัน{quietest.label}</strong> เฉลี่ย {bahtWhole.format(quietest.average)}</>}
+        </p>
+        {hasWeekdays && <WeekdayChart days={weekdays} named={kind === "differs" ? [best.label, quietest.label] : []} />}
+        <details className="text-sm">
+          <summary className="cursor-pointer py-2 font-semibold text-emerald-900">ดูเป็นตาราง</summary>
+          <div className="overflow-x-auto">
+            <table className="w-full tabular-nums">
+              <caption className="sr-only">ยอดขายเฉลี่ยต่อวันที่เปิดขาย แยกตามวันในสัปดาห์</caption>
+              <thead className="border-b border-[#dce5d5] text-slate-600">
+                <tr>
+                  <th scope="col" className="py-2 pr-3 text-left font-medium">วัน</th>
+                  <th scope="col" className={head}>28 วันล่าสุด<span className="block text-xs font-normal">{period(current)}</span></th>
+                  <th scope="col" className={head}>28 วันก่อนหน้า<span className="block text-xs font-normal">{period(previous)}</span></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#edf1e9]">
+                {weekdays.map((day) => (
+                  <tr key={day.label}>
+                    <th scope="row" className="py-2 pr-3 text-left font-medium text-slate-900">{day.label}</th>
+                    {[day.current, day.previous].map((value, i) => (
+                      <td key={i} className="px-3 py-2 text-right">
+                        {amount(value)}{value.days > 0 && <span className="block text-xs text-slate-500">เปิด {value.days} วัน</span>}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+      <div className="min-w-0 space-y-3">
+        <h3 className="font-semibold text-emerald-950">เฉลี่ยต่อวันที่เปิดขาย รายเดือน</h3>
+        {months.length === 0 ? <Empty>ยังไม่มียอดขายใน 6 เดือนนี้</Empty> : (
+          <table className="w-full text-sm tabular-nums">
+            <thead className="border-b border-[#dce5d5] text-slate-600">
+              <tr>
+                <th scope="col" className="py-2 pr-3 text-left font-medium">เดือน</th>
+                <th scope="col" className={head}>เฉลี่ยต่อวัน</th>
+                <th scope="col" className="py-2 pl-3 text-right font-medium">เทียบเดือนก่อน</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#edf1e9]">
+              {months.map((month) => (
+                <tr key={month.month}>
+                  <th scope="row" className="py-2 pr-3 text-left font-medium text-slate-900">
+                    {thaiMonth.format(new Date(`${month.month}T00:00:00Z`))}
+                    {month.unfinished && <span className="block text-xs font-normal text-slate-500">ยังไม่จบเดือน</span>}
+                  </th>
+                  <td className="px-3 py-2 text-right">
+                    {amount(month)}{month.days > 0 && <span className="block text-xs text-slate-500">เปิด {month.days} วัน</span>}
+                  </td>
+                  <td className={`py-2 pl-3 text-right ${month.change !== null && month.change < 0 ? "text-red-700" : ""}`}>
+                    {month.change === null ? <span aria-label="ไม่มีข้อมูลพอให้เทียบ">—</span> : signedPercent.format(month.change)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <p className="text-xs text-slate-500">วันที่ปิดร้านไม่นับ · เดือนที่เปิดขายไม่ถึง {MIN_MONTH_DAYS} วันจะยังไม่เทียบ</p>
+      </div>
+    </div>
+  );
+}
+
 // ---------- UI ----------
 
 async function InsightsContent({ searchParams }: { searchParams: SearchParams }) {
@@ -163,11 +261,12 @@ async function InsightsContent({ searchParams }: { searchParams: SearchParams })
   const data = report.data as { totals: Totals; menus: MenuRow[] };
   const totals = data.totals;
 
-  const [prep, losses, channels, firstSale] = await Promise.all([
+  const [prep, losses, channels, firstSale, trend] = await Promise.all([
     readPrepPlan(supabase, organizationId, today, membership.role as string),
     readLosses(supabase, organizationId, from, to).catch(() => null),
     readChannelProfit(supabase, organizationId, from, to).catch(() => null),
     supabase.from("daily_sales_summaries").select("sale_date").eq("organization_id", organizationId).order("sale_date").limit(1).maybeSingle(),
+    readSalesTrend(supabase, organizationId, to).catch(() => null),
   ]);
 
   const matrix = classify(data.menus ?? []);
@@ -389,6 +488,12 @@ async function InsightsContent({ searchParams }: { searchParams: SearchParams })
             <p className="text-xs text-slate-500">วัตถุดิบที่ทิ้งบ่อย: ลองซื้อทีละน้อยลง หรือใช้แผนเตรียมของด้านล่างช่วยกะปริมาณ</p>
           </div>
         )}
+      </Panel>
+
+      {/* Weekdays and months */}
+      <Panel icon={CalendarDays} title="วันไหนขายดี เดือนไหนขายดี"
+        description="ยอดขายรวมทุกช่องทาง (ราคาเมนู ก่อนหักค่าแอป) เฉลี่ยต่อวันที่เปิดขาย ถึงเมื่อวาน">
+        {trend ? <SalesTrend rows={trend} to={to} /> : <Empty>โหลดยอดขายรายวันไม่สำเร็จ กรุณาลองใหม่</Empty>}
       </Panel>
 
       {/* 3. Prep plan (also available to every role at /prep-plan) */}

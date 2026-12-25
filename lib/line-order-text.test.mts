@@ -165,3 +165,59 @@ test("the answer to a question about the delivery fee is not an order's fee", ()
   assert.equal(parseOrderText([answer, "", website({ "kaprao-pork": 1 }), "", answer].join("\n")).deliveryFees, 40);
   assert.equal(parseOrderText([website({ "kaprao-pork": 1 }), answer].join("\n")).deliveryFees, 40);
 });
+
+const names = recipes.map((recipe) => recipe.recipe_name);
+const readAs = (text: string) => {
+  const { orders, lines, unread } = parseOrderText(text, names);
+  return { orders, boxes: lines.map((line) => `${line.name} ${line.quantity}`), unread };
+};
+
+test("dishes under a request are read without the word for boxes", () => {
+  for (const second of ["ข้าวผัดกุ้ง 2", "ข้าวผัดกุ้ง2", "ข้าวผัดกุ้ง x2", "ข้าวผัดกุ้ง × ๒ ค่ะ", "2. ข้าวผัดกุ้ง x 2 กล่อง", "ข้าวผัดกุ้ง 2 ครับ"]) {
+    assert.deepEqual(readAs(`ขอสั่ง ข้าวผัดไก่ 1 กล่อง\n${second}`), { orders: 1, boxes: ["ข้าวผัดไก่ 1", "ข้าวผัดกุ้ง 2"], unread: [] }, second);
+  }
+  // Not a menu of the shop: reported, not guessed. "x2" can only be a quantity, so the page lists its name as unknown.
+  assert.deepEqual(readAs("ขอสั่ง ข้าวผัดไก่ 1 กล่อง\nข้าวผัดกุ้งไม่เผ็ด 2").unread, ["ข้าวผัดกุ้งไม่เผ็ด 2"]);
+  assert.deepEqual(readAs("ขอสั่ง ข้าวผัดไก่ 1 กล่อง\nข้าวมันไก่ x2").boxes, ["ข้าวผัดไก่ 1", "ข้าวมันไก่ 2"]);
+  // Without the shop's menus a bare number is reported.
+  assert.deepEqual(parseOrderText("ขอสั่ง ข้าวผัดไก่ 1 กล่อง\nข้าวผัดกุ้ง 2").unread, ["ข้าวผัดกุ้ง 2"]);
+});
+
+test("numbers that are not boxes stay out of a request", () => {
+  for (const line of ["ส่งที่ตึก 2 ชั้น 4", "ตึก 2", "ห้อง 12", "โทร 0812345678", "081-234-5678", "0812345678", "เวลา 12.00", "12.00", "12:30",
+    "ส่งพรุ่งนี้ 11", "พรุ่งนี้ 11 โมง", "หมู่บ้านสุขใจ ซอย 5", "99/12"]) {
+    for (const before of ["ขอสั่ง ข้าวผัดไก่ 1 กล่อง", "ขอสั่ง ข้าวผัดไก่ 1 กล่อง\nได้รับรายการ ข้าวผัดไก่ 1 กล่อง รวม 79 บาท"]) {
+      assert.deepEqual(readAs(`${before}\n${line}`), { orders: 1, boxes: ["ข้าวผัดไก่ 1"], unread: [] }, line);
+    }
+  }
+});
+
+test("dishes typed after the bot's answer are reported, not counted: the shop may be repeating the order", () => {
+  const answered = "ขอสั่ง ข้าวผัดไก่ 3 กล่อง\nได้รับรายการ ข้าวผัดไก่ 3 กล่อง รวม 237 บาท\nค่าส่ง 40 บาทต่อออเดอร์ สั่งครบ 5 กล่องส่งฟรี\n\nส่งตำแหน่งจัดส่งมาได้เลย";
+  for (const gap of ["\n", "\n\n"]) {
+    for (const line of ["ข้าวผัดกุ้ง 1 กล่อง", "ข้าวผัดกุ้ง 2", "ข้าวผัดกุ้ง x2", "ข้าวผัดกุ้ง 1 กล่องเท่าไหร่คะ", "10:25\tคุณเอ\tข้าวผัดกุ้ง 1 กล่อง"]) {
+      assert.deepEqual(readAs(`${answered}${gap}${line}`), { orders: 1, boxes: ["ข้าวผัดไก่ 3"], unread: [line] }, line);
+    }
+  }
+  assert.deepEqual(readAs(`${answered}\nข้าวผัดกุ้ง กล่องละ 115 บาท\nรับกี่กล่อง แตะเลือกด้านล่างได้เลย\nสั่งครบ 5 กล่องส่งฟรี`).unread, []);
+  const set = "ได้รับรายการ เซตผู้ใหญ่ที่บ้าน\n• ข้าวผัดไก่ × 3 กล่อง รวม 237 บาท\nรวม 3 กล่อง 237 บาท\nค่าส่ง 40 บาทต่อออเดอร์";
+  assert.deepEqual(readAs(`${set}\n\nข้าวผัดกุ้ง 1 กล่อง`), { orders: 1, boxes: ["ข้าวผัดไก่ 3"], unread: ["ข้าวผัดกุ้ง 1 กล่อง"] });
+  // Finished on the website: still counted once.
+  const all = parseOrderText(`${answered}\nข้าวผัดกุ้ง 1 กล่อง\n\n${website({ "fried-rice-chicken": 3, "fried-rice-shrimp": 1 })}`, names);
+  assert.deepEqual([all.orders, all.lines.reduce((sum, line) => sum + line.quantity, 0), all.replaced.length], [1, 4, 1]);
+});
+
+test("a total is not a dish", () => {
+  for (const total of ["ทั้งหมด 4 กล่อง", "รวมทั้งหมด 4 กล่อง", "รวมทั้งหมด 4 กล่องค่ะ", "ทั้งหมด 4", "รวม 4 กล่อง", "ยอดรวมทั้งหมด 4 กล่อง", "รวมเป็น 4 กล่อง", "รวมทั้งสิ้น 4 กล่อง"]) {
+    assert.deepEqual(readAs(`ขอสั่ง ข้าวผัดไก่ 4 กล่อง\n${total}`), { orders: 1, boxes: ["ข้าวผัดไก่ 4"], unread: [] }, total);
+  }
+  assert.deepEqual(readAs("ขอสั่ง ข้าวผัดไก่ 4 กล่อง\nรวมมิตรทะเล 1 กล่อง").boxes, ["ข้าวผัดไก่ 4", "รวมมิตรทะเล 1"]);
+});
+
+test("a total asked for with ขอสั่ง is not a dish, and the dishes around it still count", () => {
+  for (const total of ["ขอสั่งทั้งหมด 4 กล่อง", "ขอสั่ง ทั้งหมด 4 กล่องค่ะ", "ขอสั่งรวมทั้งหมด 4 กล่อง"]) {
+    assert.deepEqual(readAs(total), { orders: 0, boxes: [], unread: [] }, total);
+    assert.deepEqual(readAs(`${total}\nข้าวผัดไก่ 3 กล่อง\nข้าวผัดกุ้ง 1`), { orders: 1, boxes: ["ข้าวผัดไก่ 3", "ข้าวผัดกุ้ง 1"], unread: [] }, total);
+    assert.deepEqual(readAs(`ขอสั่ง ข้าวผัดไก่ 3 กล่อง\n${total}\nข้าวผัดกุ้ง 1`), { orders: 1, boxes: ["ข้าวผัดไก่ 3", "ข้าวผัดกุ้ง 1"], unread: [] }, total);
+  }
+});

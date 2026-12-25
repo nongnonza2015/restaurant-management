@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { keepChoice } from "@/lib/keep-choice";
 import { createClient } from "@/lib/supabase/client";
 
 // ==========================================
@@ -153,9 +154,7 @@ export default function UnitConversionsPage() {
 
         setIngredients(items);
 
-        if (items.length > 0) {
-          setSelectedIngredientId(items[0].id);
-        }
+        setSelectedIngredientId((current) => keepChoice(current, items));
       }
 
       if (unitResult.error) {

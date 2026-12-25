@@ -1,10 +1,11 @@
 // A small stand-in for Supabase on this computer, so the app can be opened with sample data (npm run preview).
 //
 // It answers the parts of the Supabase interface this app uses, on an in-memory Postgres (PGlite) that runs the
-// project's real migrations with row level security on: sign-in, reading and changing rows, calling functions, and
-// the live-update socket (subscriptions are accepted, but no changes are sent). Error codes and limits follow
-// Supabase, so a page behaves the same. Anything it does not know is refused with an error, never ignored.
-import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+// project's real migrations with row level security on: sign-in (also in two steps with a TOTP code), reading and
+// changing rows, calling functions, and the live-update socket (subscriptions are accepted, but no changes are
+// sent). Error codes and limits follow Supabase, so a page behaves the same. Anything it does not know is refused
+// with an error, never ignored.
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 
 /** Supabase sends at most this many rows per request, also when the page asks for more. */
@@ -38,46 +39,155 @@ function readToken(header) {
   return claims.exp > Date.now() / 1000 ? claims : null;
 }
 
-function createAuth(users) {
-  const sessions = new Map(); // refresh token -> user
-  const profile = (user) => ({
-    id: user.id, aud: "authenticated", role: "authenticated", email: user.email,
-    email_confirmed_at: "2026-01-01T00:00:00Z", app_metadata: { provider: "email", providers: ["email"] },
-    user_metadata: {}, identities: [], created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const toBase32 = (bytes) => [...bytes].map((byte) => byte.toString(2).padStart(8, "0")).join("").match(/.{1,5}/g)
+  .map((bits) => BASE32[parseInt(bits.padEnd(5, "0"), 2)]).join("");
+const fromBase32 = (text) => Buffer.from([...text].map((char) => BASE32.indexOf(char).toString(2).padStart(5, "0")).join("")
+  .match(/.{8}/g).map((bits) => parseInt(bits, 2)));
+
+/** RFC 6238: SHA-1, 6 digits, 30 seconds. One step earlier or later is accepted, for a clock that is a little off. */
+function isTotpCode(key, code) {
+  const step = Math.floor(Date.now() / 30_000);
+  return [-1, 0, 1].some((drift) => {
+    const counter = Buffer.alloc(8);
+    counter.writeBigUInt64BE(BigInt(step + drift));
+    const hash = createHmac("sha1", fromBase32(key)).update(counter).digest();
+    return String((hash.readUInt32BE(hash[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0") === code;
   });
-  const session = (user) => {
-    const now = Math.floor(Date.now() / 1000);
-    const refreshToken = randomUUID();
-    sessions.set(refreshToken, user);
+}
+
+// Not a real QR code. No "#" or "%" in it: the library puts the text into a data: address as it is.
+const SAMPLE_QR = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">`
+  + `<rect width="200" height="200" fill="white" stroke="black" stroke-width="4"/>`
+  + `<g fill="black" font-family="sans-serif" font-size="14" text-anchor="middle"><text x="100" y="90">Sample, not a QR code</text>`
+  + `<text x="100" y="115">Type the key by hand</text></g></svg>`;
+
+function createAuth(db, users) {
+  const sessions = new Map(); // session_id -> { id, user, aal, amr, factorId, refreshToken }
+  const challenges = new Map(); // challenge id -> { factorId, expiresAt }
+  const seconds = () => Math.floor(Date.now() / 1000);
+  const factorsOf = async (user) => (await db.query(
+    "SELECT id, friendly_name, factor_type, status, secret, created_at, updated_at FROM auth.mfa_factors WHERE user_id = $1 ORDER BY created_at, id", [user.id])).rows;
+  const profile = async (user) => {
+    const factors = (await factorsOf(user)).map((factor) => ({ ...factor, secret: undefined })); // JSON leaves it out
     return {
-      access_token: createToken({ sub: user.id, email: user.email, role: "authenticated", aud: "authenticated", iat: now, exp: now + HOUR, session_id: randomUUID() }),
-      token_type: "bearer", expires_in: HOUR, expires_at: now + HOUR, refresh_token: refreshToken, user: profile(user),
+      id: user.id, aud: "authenticated", role: "authenticated", email: user.email,
+      email_confirmed_at: "2026-01-01T00:00:00Z", app_metadata: { provider: "email", providers: ["email"] },
+      user_metadata: {}, identities: [], created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+      ...(factors.length && { factors }),
     };
+  };
+  /** New tokens for a session. Its refresh token from before stops working. */
+  const issue = async (session) => {
+    const now = seconds(), { id, user, aal, amr } = session;
+    session.refreshToken = randomUUID();
+    sessions.set(id, session);
+    return {
+      access_token: createToken({ sub: user.id, email: user.email, role: "authenticated", aud: "authenticated", iat: now, exp: now + HOUR, session_id: id, aal, amr }),
+      token_type: "bearer", expires_in: HOUR, expires_at: now + HOUR, refresh_token: session.refreshToken, user: await profile(user),
+    };
+  };
+  const endSessions = (user, ends) => {
+    for (const session of sessions.values()) if (session.user === user && ends(session)) sessions.delete(session.id);
   };
   const refuse = (status, error_code, msg) => ({ status, body: { code: status, error_code, msg } });
 
-  return ({ method, path, query, body, claims }) => {
-    const user = claims && users.find((item) => item.id === claims.sub);
+  /** /factors: enroll, challenge, verify and unenroll. */
+  async function handleFactors({ method, path, body }, session) {
+    const { user } = session;
+    const factors = await factorsOf(user);
+    const verified = factors.some((factor) => factor.status === "verified");
+    if (method === "POST" && path === "factors") {
+      const name = body?.friendly_name ?? "";
+      if (body?.factor_type !== "totp") return refuse(422, "validation_failed", "factor_type needs to be totp");
+      if (verified && session.aal !== "aal2") return refuse(403, "insufficient_aal", "AAL2 required to enroll a new factor");
+      if (name && factors.some((factor) => factor.friendly_name === name)) return refuse(422, "mfa_factor_name_conflict", `A factor with the friendly name "${name}" for this user already exists`);
+      if (factors.length >= 10) return refuse(422, "too_many_enrolled_mfa_factors", "Maximum number of enrolled factors reached, unenroll to continue");
+      const key = toBase32(randomBytes(20)), issuer = encodeURIComponent(body.issuer || "Preview");
+      const { id } = (await db.query("INSERT INTO auth.mfa_factors (user_id, friendly_name, factor_type, status, secret) VALUES ($1, $2, 'totp', 'unverified', $3) RETURNING id", [user.id, name, key])).rows[0];
+      const uri = `otpauth://totp/${issuer}:${encodeURIComponent(user.email)}?secret=${key}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
+      return { status: 200, body: { id, type: "totp", friendly_name: name, totp: { qr_code: SAMPLE_QR, secret: key, uri } } };
+    }
+
+    const [, factorId, action] = /^factors\/([^/]+)(?:\/(challenge|verify))?$/.exec(path) ?? [];
+    if (!factorId || method !== (action ? "POST" : "DELETE")) return refuse(404, "not_found", `The preview server has no ${method} /auth/v1/${path}`);
+    const factor = factors.find((item) => item.id === factorId);
+    if (!factor) return refuse(404, "mfa_factor_not_found", "Factor not found");
+
+    if (action === "challenge") {
+      const id = randomUUID(), expiresAt = seconds() + 300;
+      challenges.set(id, { factorId, expiresAt });
+      return { status: 200, body: { id, type: "totp", expires_at: expiresAt } };
+    }
+    if (action === "verify") {
+      const challenge = challenges.get(body?.challenge_id);
+      if (challenge?.factorId !== factorId || challenge.expiresAt < seconds()) return refuse(422, "mfa_challenge_expired", "MFA challenge has expired, verify against another challenge or create a new challenge.");
+      if (!isTotpCode(factor.secret, body.code)) return refuse(422, "mfa_verification_failed", "Invalid TOTP code entered");
+      challenges.delete(body.challenge_id);
+      await db.query("UPDATE auth.mfa_factors SET status = 'verified', updated_at = now() WHERE id = $1", [factorId]);
+      await db.query("DELETE FROM auth.mfa_factors WHERE user_id = $1 AND status = 'unverified'", [user.id]);
+      endSessions(user, (other) => other !== session && other.aal === "aal1");
+      Object.assign(session, { aal: "aal2", factorId });
+      session.amr = [{ method: "totp", timestamp: seconds() }, ...session.amr.filter((entry) => entry.method !== "totp")];
+      return { status: 200, body: await issue(session) };
+    }
+
+    if (factor.status === "verified" && session.aal !== "aal2") return refuse(403, "insufficient_aal", "AAL2 required to unenroll verified factor");
+    await db.query("DELETE FROM auth.mfa_factors WHERE id = $1", [factorId]);
+    // Sessions confirmed with this app count as one step again, also when another app is left. The token says so after
+    // the next refresh.
+    for (const other of sessions.values()) {
+      if (other.factorId === factorId) Object.assign(other, { aal: "aal1", factorId: undefined, amr: other.amr.filter((entry) => entry.method !== "totp") });
+    }
+    return { status: 200, body: { id: factorId } };
+  }
+
+  async function handle(request) {
+    const { method, path, query, body, claims } = request;
     if (method === "POST" && path === "token" && query.get("grant_type") === "password") {
       const found = users.find((item) => item.email === String(body?.email).toLowerCase() && item.password === body?.password);
-      return found ? { status: 200, body: session(found) } : refuse(400, "invalid_credentials", "Invalid login credentials");
+      if (!found) return refuse(400, "invalid_credentials", "Invalid login credentials");
+      return { status: 200, body: await issue({ id: randomUUID(), user: found, aal: "aal1", amr: [{ method: "password", timestamp: seconds() }] }) };
     }
     if (method === "POST" && path === "token" && query.get("grant_type") === "refresh_token") {
-      const found = sessions.get(body?.refresh_token);
-      sessions.delete(body?.refresh_token);
-      return found ? { status: 200, body: session(found) } : refuse(400, "refresh_token_not_found", "Invalid Refresh Token: Refresh Token Not Found");
+      const found = [...sessions.values()].find((item) => item.refreshToken === body?.refresh_token);
+      return found ? { status: 200, body: await issue(found) } : refuse(400, "refresh_token_not_found", "Invalid Refresh Token: Refresh Token Not Found");
     }
     if (method === "GET" && path === "settings") return { status: 200, body: { external: { email: true }, disable_signup: true, mailer_autoconfirm: false } };
     if (method === "POST" && path === "recover") return { status: 200, body: {} }; // no mail is sent
     if (method === "POST" && path === "signup") return refuse(422, "signup_disabled", "Signups not allowed for this instance");
-    if (!user) return refuse(401, "no_authorization", "This endpoint requires a valid Bearer token");
-    if (method === "GET" && path === "user") return { status: 200, body: profile(user) };
+    if (!claims) return refuse(401, "no_authorization", "This endpoint requires a valid Bearer token");
+    const session = sessions.get(claims.session_id);
+    if (!session) return refuse(403, "session_not_found", "Session from session_id claim in JWT does not exist");
+    const { user } = session;
+    if (path === "factors" || path.startsWith("factors/")) return handleFactors(request, session);
+    if (method === "GET" && path === "user") return { status: 200, body: await profile(user) };
     if (method === "PUT" && path === "user") {
-      if (body?.password) user.password = body.password;
-      return { status: 200, body: profile(user) };
+      if (body?.password) {
+        if (session.aal !== "aal2" && (await factorsOf(user)).some((factor) => factor.status === "verified")) {
+          return refuse(401, "insufficient_aal", "AAL2 session is required to update email or password when MFA is enabled.");
+        }
+        user.password = body.password;
+        endSessions(user, (other) => other !== session); // every other device has to sign in again
+      }
+      return { status: 200, body: await profile(user) };
     }
-    if (method === "POST" && path === "logout") return { status: 204 };
+    if (method === "POST" && path === "logout") {
+      const scope = query.get("scope") ?? "global";
+      const ends = { global: () => true, local: (other) => other === session, others: (other) => other !== session }[scope];
+      if (!ends) return refuse(400, "validation_failed", `Unsupported logout scope "${scope}"`);
+      endSessions(user, ends);
+      return { status: 204 };
+    }
     return refuse(404, "not_found", `The preview server has no ${method} /auth/v1/${path}`);
+  }
+
+  // One request at a time, so two at once cannot both use one refresh token, challenge or factor name.
+  let last = Promise.resolve();
+  return (request) => {
+    const reply = last.then(() => handle(request));
+    last = reply.catch(() => {});
+    return reply;
   };
 }
 
@@ -329,7 +439,7 @@ function acceptSocket(request, socket) {
  * Returns a Node HTTP server; call listen(port, "127.0.0.1") on it, so only this computer can reach it.
  */
 export async function createApi(db, users, log = () => {}) {
-  const auth = createAuth(users);
+  const auth = createAuth(db, users);
   const catalog = await readCatalog(db);
 
   async function answer(request, url, body) {
@@ -337,13 +447,14 @@ export async function createApi(db, users, log = () => {}) {
     const [, area, path] = /^\/(auth|rest)\/v1\/(.+)$/.exec(url.pathname) ?? [];
     const method = request.method;
     if (area === "auth") {
-      const reply = auth({ method, path, query: url.searchParams, body, claims });
+      const reply = await auth({ method, path, query: url.searchParams, body, claims });
       return { status: reply.status, body: reply.body === undefined ? "" : JSON.stringify(reply.body) };
     }
     if (area !== "rest") throw new ApiError(404, "PREVIEW", `The preview server has no ${url.pathname}`);
     const detail = { method, query: url.searchParams, body, prefer: request.headers.prefer ?? "" };
     const reply = await db.transaction(async (tx) => {
-      await tx.query("SELECT set_config('app.uid', $1, true), set_config('timezone', 'UTC', true)", [claims?.sub ?? ""]);
+      await tx.query("SELECT set_config('app.uid', $1, true), set_config('request.jwt.claims', $2, true), set_config('timezone', 'UTC', true)",
+        [claims?.sub ?? "", claims ? JSON.stringify(claims) : ""]);
       await tx.exec(`SET LOCAL ROLE ${claims ? "authenticated" : "anon"}`);
       const fn = /^rpc\/(\w+)$/.exec(path)?.[1];
       const result = fn ? await handleFunction(tx, catalog, fn, detail) : await handleTable(tx, catalog, path, detail);

@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { keepChoice } from "@/lib/keep-choice";
 import { createClient } from "@/lib/supabase/client";
 import { ThaiDateInput } from "@/components/thai-date-input";
 import { comparisonPerPurchaseUnit, PER_UNIT, purchaseUnitPrice, roundQty, supplierTiers } from "@/lib/bulk-price";
@@ -571,9 +572,7 @@ useEffect(() => {
         const data = (warehouseResult.data ?? []) as Warehouse[];
         setWarehouses(data);
 
-        if (data.length > 0) {
-          setWarehouseId(data[0].id);
-        }
+        setWarehouseId((current) => keepChoice(current, data));
       }
 
       if (unitResult.error) {

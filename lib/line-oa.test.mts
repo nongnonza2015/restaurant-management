@@ -99,6 +99,14 @@ test("asking for the map gives the address as well as the link", () => {
   assert.match(reply, /maps\.example\/a/);
 });
 
+test("the address and the opening hours link to the contact section of the website", () => {
+  const shop = { ...lineShop, address: "18/119 ซอยตัวอย่าง", hours: "เปิดทุกวัน 10:00–20:00" };
+  for (const topic of ["info=map", "info=hours"]) {
+    const reply = tap(topic, { ...open, shop });
+    assert.ok(actionsIn(reply).some((action) => action.uri === "https://shop.example/shop#contact"), topic);
+  }
+});
+
 test("phone and map jump straight out once the shop fills them in", () => {
   const { contact } = richMenuTiles({ shop: { ...lineShop, phone: "081-234 5678", mapUrl: "https://maps.example/a" }, siteUrl });
   assert.equal(contact[1].action.uri, "tel:0812345678");

@@ -3,6 +3,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
+import { NutritionCard } from "@/components/nutrition-card";
 import { ServiceModeSelect } from "@/components/service-mode-select";
 import { RECIPE_UNIT_LABELS, type RecipeUnit } from "@/lib/recipe-units";
 import { PACKAGING_USE_LABELS, SERVICE_MODE_MIGRATION_HINT, type PackagingUse, type ServiceMode } from "@/lib/service-modes";
@@ -64,6 +65,8 @@ type RecipeComponent = {
 type NutritionLine = {
   ingredient_id: string;
   ingredient_name: string;
+  quantity_base: number;
+  base_unit_code: string;
   has_nutrition_data: boolean;
   calories_kcal: number | null;
   protein_g: number | null;
@@ -792,6 +795,8 @@ function RecipeDetailContent({ recipeId }: { recipeId: string }) {
               <p className="mt-3 text-xs text-slate-400">
                 คำนวณจากปริมาณที่ใช้จริงในสูตร (หลังตัดแต่ง) ไม่รวมน้ำมันที่ซึมเข้าอาหารหรือการสูญเสียจากการปรุง
               </p>
+
+              {recipe.yield_unit_code === "serving" && <NutritionCard name={recipe.name} lines={nutrition} servings={servings} />}
             </>
           )}
         </section>

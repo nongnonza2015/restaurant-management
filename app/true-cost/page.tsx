@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -17,6 +17,7 @@ import {
   ASSUMED_VOLUME, BASIS_LABELS, boxesToCover, breakEvenPrice, EXTRAS_CATEGORY, measuredVolume, monthlyBills, netPrice, spend,
   trueCost, type Volume,
 } from "@/lib/true-cost";
+import { hasUnsaved } from "@/lib/unsaved";
 import { CostItems, type Item } from "./cost-items";
 
 type MenuRow = {
@@ -50,6 +51,8 @@ function describeError(error: { code?: string; message: string }) {
   return error.message;
 }
 
+const NO_SETTINGS: Settings = { boxes_per_month: "", boxes_per_order: "", waste_percent: String(ASSUMED_VOLUME.wastePercent) };
+
 export default function TrueCostPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
@@ -60,9 +63,8 @@ export default function TrueCostPage() {
   const [prices, setPrices] = useState<Record<string, number>>({}); // key `${channel}:${recipeId}`
   const [gp, setGp] = useState<Partial<Record<SalesChannel, number>>>({});
   const [items, setItems] = useState<Item[]>([]);
-  const [settings, setSettings] = useState<Settings>({
-    boxes_per_month: "", boxes_per_order: "", waste_percent: String(ASSUMED_VOLUME.wastePercent),
-  });
+  const [settings, setSettings] = useState<Settings>(NO_SETTINGS);
+  const [savedSettings, setSavedSettings] = useState<Settings>(NO_SETTINGS);
   const [sales, setSales] = useState<Sales>({ volume: null, bills: 0 });
   const [channel, setChannel] = useState<SalesChannel>(WALK_IN_CHANNEL);
   const [saving, setSaving] = useState(false);
@@ -78,6 +80,9 @@ export default function TrueCostPage() {
     rows.sort((a, b) => BASIS_ORDER.indexOf(a.basis) - BASIS_ORDER.indexOf(b.basis) || spend(b) - spend(a));
     return { error: failed, rows };
   }, [supabase]);
+
+  // The settings are read again whenever the page is shown again; what is typed and not saved must survive that.
+  const holdsUnsaved = useEffectEvent(() => hasUnsaved(settings, savedSettings));
 
   useEffect(() => {
     let cancelled = false;
@@ -116,13 +121,15 @@ export default function TrueCostPage() {
       }).sort((a, b) => Number(a.isExtra) - Number(b.isExtra) || a.code.localeCompare(b.code, "th")));
       setPrices(Object.fromEntries((priceRows.data ?? []).map((row) => [`${row.channel}:${row.recipe_id}`, Number(row.price)])));
       setGp(Object.fromEntries((channels.data ?? []).map((row) => [row.channel, Number(row.gp_percent)])));
-      if (setting.data) {
+      if (setting.data && !holdsUnsaved()) {
         const { boxes_per_month: month, boxes_per_order: order, waste_percent: waste } = setting.data;
-        setSettings({
+        const next: Settings = {
           boxes_per_month: month === null ? "" : String(month),
           boxes_per_order: order === null ? "" : String(Number(order)),
           waste_percent: String(Number(waste)),
-        });
+        };
+        setSettings(next);
+        setSavedSettings(next);
       }
       // Sales only refine the averages, so the page still works when they cannot be read.
       const sold = finance.error ? null : finance.data as FinanceReport;
@@ -156,13 +163,14 @@ export default function TrueCostPage() {
 
   async function saveSettings(event: FormEvent) {
     event.preventDefault();
-    await change(supabase.from("true_cost_settings").upsert({
+    const saved = await change(supabase.from("true_cost_settings").upsert({
       organization_id: organizationId,
       boxes_per_month: settings.boxes_per_month === "" ? null : Number(settings.boxes_per_month),
       boxes_per_order: settings.boxes_per_order === "" ? null : Number(settings.boxes_per_order),
       waste_percent: Number(settings.waste_percent),
       updated_at: new Date().toISOString(),
-    }), "บันทึกการตั้งค่าแล้ว");
+    }, { onConflict: "organization_id" }), "บันทึกการตั้งค่าแล้ว");
+    if (saved) setSavedSettings(settings);
   }
 
   // ---------- figures ----------

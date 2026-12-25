@@ -319,6 +319,63 @@ results AS (
               AND has_function_privilege('anon', f.oid, 'EXECUTE')))
     ) AS w(migration, name, present)
     WHERE NOT w.present
+
+    -- The second sign-in step is worth nothing if one way in does not ask for it.
+    UNION ALL
+    SELECT 60, 'รหัสชั้นที่สอง (แอปยืนยันตัวตน) ที่ฐานข้อมูลยังไม่บังคับครบ',
+           CASE WHEN count(*) = 0 THEN 'OK' ELSE 'FAIL' END,
+           COALESCE(string_agg(w.name, ', ' ORDER BY w.name), '-'),
+           'รัน supabase/pending/RUN-2026-12-25.sql อีกครั้ง (รันซ้ำได้)'
+    FROM (
+        SELECT 'ฟังก์ชัน ' || e.name AS name
+        FROM (VALUES ('private', 'second_step_done'), ('public', 'second_step_enforced')) AS e(schema, name)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid = f.pronamespace
+            WHERE n.nspname = e.schema AND f.proname = e.name)
+        UNION ALL
+        SELECT 'private.' || h.name || ' ที่ไม่ถามรหัสชั้นที่สอง'
+        FROM (VALUES ('has_org_role'), ('is_org_member')) AS h(name)
+        WHERE (SELECT COALESCE(bool_and(f.prosrc LIKE '%second_step_done%'), false)
+               FROM pg_proc f JOIN pg_namespace n ON n.oid = f.pronamespace
+               WHERE n.nspname = 'private' AND f.proname = h.name) IS NOT TRUE
+        UNION ALL
+        SELECT 'private.' || f.proname || ' ที่ผู้ใช้เรียกตรง ๆ ได้'
+        FROM pg_proc f JOIN pg_namespace n ON n.oid = f.pronamespace
+        WHERE n.nspname = 'private' AND f.proname IN ('has_org_role_base', 'is_org_member_base')
+          AND (has_function_privilege('anon', f.oid, 'EXECUTE') OR has_function_privilege('authenticated', f.oid, 'EXECUTE'))
+        UNION ALL
+        SELECT 'ตารางที่ไม่ถามรหัส: ' || string_agg(DISTINCT p.tablename, ' ')
+        FROM pg_policies p
+        WHERE p.schemaname = 'public' AND p.permissive = 'PERMISSIVE'
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_policies s
+            WHERE s.schemaname = 'public' AND s.tablename = p.tablename AND s.policyname = 'second_step'
+              AND s.permissive = 'RESTRICTIVE' AND s.cmd = 'ALL' AND s.qual LIKE '%second_step_done%')
+        HAVING count(*) > 0
+    ) AS w
+
+    UNION ALL
+    SELECT 61, 'บัญชีเจ้าของที่ยังไม่ผูกแอปยืนยันตัวตน (รหัสผ่านหลุดแล้วเข้าได้ทันที)',
+           CASE WHEN count(*) = 0 THEN 'OK' ELSE 'REVIEW' END,
+           CASE WHEN count(*) = 0 THEN '-' ELSE count(*) || ' บัญชี' END,
+           'ให้เจ้าของล็อกอิน แล้วผูกแอปที่หน้า /security'
+    FROM (
+        SELECT DISTINCT m.user_id FROM public.organization_members m
+        WHERE m.role = 'owner'
+          AND NOT EXISTS (SELECT 1 FROM auth.mfa_factors f WHERE f.user_id = m.user_id AND f.status = 'verified')
+    ) AS o
+
+    -- receive_stock and save_menu_recipe_with_packaging pass the work to a function that checks (see test-costing.mjs).
+    UNION ALL
+    SELECT 62, 'ฟังก์ชัน SECURITY DEFINER ที่ผู้ใช้เรียกได้ แต่ไม่ได้เช็กว่าเป็นสมาชิกร้าน',
+           CASE WHEN count(*) = 0 THEN 'OK' ELSE 'REVIEW' END,
+           COALESCE(string_agg(f.proname || '(' || f.args || ')', ', ' ORDER BY f.proname), '-'),
+           'เพิ่ม private.has_org_role หรือ private.is_org_member ในฟังก์ชัน หรือปิดสิทธิ์เรียก'
+    FROM public_functions f
+    WHERE f.prosecdef AND has_function_privilege('authenticated', f.oid, 'EXECUTE')
+      AND f.prosrc !~ '(has_org_role|is_org_member)'
+      AND f.proname NOT IN ('receive_stock', 'save_menu_recipe_with_packaging')
+      AND NOT EXISTS (SELECT 1 FROM pg_proc t WHERE t.oid = f.oid AND t.prorettype = 'trigger'::regtype)
 )
 SELECT no, check_name, status, detail, fix
 FROM results

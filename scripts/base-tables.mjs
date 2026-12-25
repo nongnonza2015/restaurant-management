@@ -12,16 +12,27 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const migrations = readdirSync(resolve(root, "supabase/migrations")).filter((f) => f.endsWith(".sql")).sort();
 export const readMigration = (f) => readFileSync(resolve(root, "supabase/migrations", f), "utf8");
 
-/** Row level security works on `app.uid`, the signed-in user, which a session sets before SET ROLE authenticated. */
+/**
+ * Row level security works on `app.uid`, the signed-in user, which a session sets before SET ROLE authenticated.
+ * What the sign-in token says (auth.jwt(), such as `aal`) comes from `request.jwt.claims`, as in Supabase.
+ */
 export async function createBaseTables(db) {
   await db.exec(`
     CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
     CREATE SCHEMA auth; CREATE SCHEMA private; CREATE SCHEMA storage;
-    GRANT USAGE ON SCHEMA auth, private TO authenticated;
+    GRANT USAGE ON SCHEMA auth TO anon, authenticated; GRANT USAGE ON SCHEMA private TO authenticated;
     CREATE TABLE auth.users (id uuid PRIMARY KEY);
     CREATE TABLE storage.buckets (name text, public boolean);
     CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE
       AS $$ SELECT nullif(current_setting('app.uid', true), '')::uuid $$;
+    CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE
+      AS $$ SELECT nullif(current_setting('request.jwt.claims', true), '')::jsonb $$;
+    CREATE TYPE auth.factor_type AS ENUM ('totp', 'webauthn', 'phone');
+    CREATE TYPE auth.factor_status AS ENUM ('unverified', 'verified');
+    CREATE TABLE auth.mfa_factors (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE, friendly_name text,
+      factor_type auth.factor_type NOT NULL, status auth.factor_status NOT NULL, secret text,
+      created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
     CREATE PUBLICATION supabase_realtime;
 
     CREATE TABLE public.organization_members (organization_id uuid NOT NULL, user_id uuid NOT NULL, role text NOT NULL,

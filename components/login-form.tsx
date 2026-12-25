@@ -1,6 +1,7 @@
 "use client";
 
 import { cn } from "@/lib/utils";
+import { needsCode } from "@/lib/second-step";
 import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,12 +34,12 @@ export function LoginForm({
     setError(null);
 
     try {
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data, error } = await supabase.auth.signInWithPassword({
         email,
         password,
       });
       if (error) throw error;
-      router.push("/dashboard");
+      router.push(needsCode(null, data.user.factors) ? "/auth/mfa" : "/dashboard");
     } catch (error: unknown) {
       setError(error instanceof Error && error.message === "Invalid login credentials"
         ? "อีเมลหรือรหัสผ่านไม่ถูกต้อง"

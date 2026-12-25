@@ -90,7 +90,7 @@ const STATUS_STYLES: Record<string, string> = {
 /** What to tell the user when the status could not be changed. */
 function describeError(error: { code?: string; message: string }) {
   if (isMissingFeature(error)) {
-    return "ยังยกเลิกใบสั่งซื้อจากหน้านี้ไม่ได้ กรุณารันไฟล์ supabase/pending/RUN-2026-12-23.sql ใน Supabase (SQL Editor) ก่อน";
+    return "ยังยกเลิกใบสั่งซื้อจากหน้านี้ไม่ได้ กรุณารันไฟล์ supabase/pending/RUN-2026-12-25.sql ใน Supabase (SQL Editor) ก่อน";
   }
   if (/already closed|Only (draft|submitted) purchase orders/i.test(error.message)) {
     return "สถานะของใบนี้เปลี่ยนไปแล้ว กดโหลดใหม่เพื่อดูสถานะล่าสุด";

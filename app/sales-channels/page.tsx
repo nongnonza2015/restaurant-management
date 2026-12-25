@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
@@ -15,6 +15,7 @@ import {
   isAppChannel,
   WALK_IN_MIGRATION_HINT,
 } from "@/lib/finance";
+import { hasUnsaved } from "@/lib/unsaved";
 import { PromotionPrices } from "./promotion-prices";
 
 type Menu = { recipe_id: string; recipe_name: string; selling_price: number | null; cost_per_serving: number | null; has_estimated_cost?: boolean };
@@ -23,6 +24,7 @@ const emptyGp = () => Object.fromEntries(SALES_CHANNELS.map((c) => [c, ""])) as 
 
 const TARGET_FOOD_COST = 0.35; // food cost ≤ 35% of the money the app pays the shop
 
+const shopLoadError = "โหลดข้อมูลร้านไม่สำเร็จ กรุณาตรวจอินเทอร์เน็ต แล้วเปิดหน้านี้อีกครั้ง";
 const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
 
 export default function SalesChannelsPage() {
@@ -40,6 +42,9 @@ export default function SalesChannelsPage() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
+  // The settings are read again whenever the page is shown again; what is typed and not saved must survive that.
+  const holdsUnsaved = useEffectEvent(() => saved !== null && hasUnsaved({ gp, prices }, saved));
+
   useEffect(() => {
     let cancelled = false;
 
@@ -48,9 +53,11 @@ export default function SalesChannelsPage() {
       if (cancelled) return;
       if (!user) { router.replace("/auth/login"); return; }
 
-      const { data: member } = await supabase
+      const { data: member, error: memberError } = await supabase
         .from("organization_members").select("organization_id, role").eq("user_id", user.id).limit(1).maybeSingle();
       if (cancelled) return;
+      if (memberError) { setError(shopLoadError); setLoading(false); return; } // not the same as having no access
+      setError((current) => current === shopLoadError ? "" : current);
       if (!member || (member.role !== "owner" && member.role !== "manager")) {
         setAllowed(false);
         setLoading(false);
@@ -76,17 +83,20 @@ export default function SalesChannelsPage() {
       for (const row of (settingsResult.data ?? []) as { channel: SalesChannel; gp_percent: number }[]) {
         nextGp[row.channel] = String(Number(row.gp_percent));
       }
-      setGp(nextGp);
 
       const nextPrices: Record<string, string> = {};
       for (const row of (priceResult.data ?? []) as { channel: string; recipe_id: string; price: number }[]) {
         nextPrices[`${row.channel}:${row.recipe_id}`] = String(Number(row.price));
       }
-      setPrices(nextPrices);
+      // After a failed read the boxes keep what they had: saved while empty, they would wipe the GP and the prices.
       if (!settingsResult.error && !priceResult.error && !menuResult.error) {
-        setSaved({ gp: nextGp, prices: nextPrices });
+        setMenus((menuResult.data ?? []) as Menu[]);
+        if (!holdsUnsaved()) {
+          setGp(nextGp);
+          setPrices(nextPrices);
+          setSaved({ gp: nextGp, prices: nextPrices });
+        }
       }
-      setMenus((menuResult.data ?? []) as Menu[]);
       setLoading(false);
     }
 

@@ -226,6 +226,8 @@ const shopLink = ({ siteUrl }: LineContext, query = "", section = "menu") =>
   `${siteUrl}/shop${query ? `?${query}` : ""}#${section}`;
 const cartQuery = (items: readonly (readonly [id: string, quantity: number])[]) =>
   `cart=${items.map(([id, quantity]) => `${id}:${quantity}`).join(",")}`;
+/** Address, hours and phone in one place on the website (section id="contact" in app/shop/storefront.tsx). */
+const seeContact = (context: LineContext) => uri("ข้อมูลติดต่อร้าน", shopLink(context, "", "contact"));
 function categoryLink(category: string, context: LineContext) {
   const slug = context.categorySlugs?.[category];
   return shopLink(context, slug ? `category=${slug}` : "");
@@ -479,9 +481,9 @@ function infoReply(topic: string, context: LineContext): LineMessage | null {
       return shop.phone ? text(`โทรหาร้านได้ที่ ${shop.phone}`) : notSet("เบอร์โทร");
     case "map":
       if (!shop.mapUrl && !shop.address) return notSet("แผนที่");
-      return text([shop.address && `ที่อยู่ร้าน ${shop.address}`, shop.mapUrl && `แผนที่ร้าน ${shop.mapUrl}`].filter(Boolean).join("\n"));
+      return text([shop.address && `ที่อยู่ร้าน ${shop.address}`, shop.mapUrl && `แผนที่ร้าน ${shop.mapUrl}`].filter(Boolean).join("\n"), seeContact(context));
     case "hours":
-      return shop.hours ? text(shop.hours, seeMenu) : notSet("เวลาเปิด");
+      return shop.hours ? text(shop.hours, seeContact(context), seeMenu) : notSet("เวลาเปิด");
     case "how":
       return text(
         "วิธีสั่ง\n1. เลือกเมนูหรือเซตและจำนวนกล่อง\n2. ส่งตำแหน่ง วัน และเวลาที่อยากรับ\n" +

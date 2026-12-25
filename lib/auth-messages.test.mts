@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { authMessage, isOffline, resetLinkProblem } from "./auth-messages.ts";
+import { authMessage, isOffline, isSignedOut, resetLinkProblem } from "./auth-messages.ts";
 
 const PAGE = "https://shop.example/auth/update-password";
 
@@ -17,13 +17,22 @@ test("a reset link that was not accepted never leads to a password change", () =
 
 test("errors of the sign-in service are shown in Thai", () => {
   const thai = /^[^A-Za-z]+$/;
-  for (const code of ["same_password", "weak_password", "session_not_found", "over_email_send_rate_limit", "signup_disabled"]) {
+  for (const code of ["same_password", "weak_password", "session_not_found", "over_email_send_rate_limit", "signup_disabled",
+    "mfa_verification_failed", "mfa_challenge_expired", "mfa_factor_name_conflict", "too_many_enrolled_mfa_factors", "insufficient_aal"]) {
     assert.match(authMessage({ code, message: "English text" }, "ไม่สำเร็จ"), thai);
     assert.notEqual(authMessage({ code }, "ไม่สำเร็จ"), "ไม่สำเร็จ", code);
   }
   assert.equal(authMessage({ code: "something_new", message: "English text" }, "ไม่สำเร็จ"), "ไม่สำเร็จ");
   assert.equal(authMessage(new Error("English text"), "ไม่สำเร็จ"), "ไม่สำเร็จ");
   assert.equal(authMessage(null, "ไม่สำเร็จ"), "ไม่สำเร็จ");
+});
+
+test("a sign-in that is over is told apart from other trouble", () => {
+  assert.equal(isSignedOut({ name: "AuthSessionMissingError" }), true, "how the library reports a session closed elsewhere");
+  for (const code of ["session_expired", "refresh_token_not_found", "user_not_found"]) assert.equal(isSignedOut({ name: "AuthApiError", code }), true, code);
+  for (const error of [null, undefined, new Error("x"), { name: "AuthRetryableFetchError" }, { code: "over_request_rate_limit" }, { code: "mfa_verification_failed" }]) {
+    assert.equal(isSignedOut(error), false);
+  }
 });
 
 test("no connection is told apart from a refused account", () => {

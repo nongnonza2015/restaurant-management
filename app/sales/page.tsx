@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -11,6 +11,7 @@ import { matchPastedLines, parseOrderText } from "@/lib/line-order-text";
 import { readActivePricePromotions } from "@/lib/menu-price-promotions";
 import { NewDayNotice } from "@/components/new-day-notice";
 import { useBangkokToday, useOpeningDay } from "@/lib/use-today";
+import { hasUnsaved } from "@/lib/unsaved";
 import {
   CHANNEL_LABELS,
   FINANCE_MIGRATION_HINT,
@@ -41,8 +42,10 @@ type Summary = {
 };
 
 type Line = { quantity: string; price: string; promotionalPrice?: boolean };
+type DayForm = { lines: Record<string, Line>; orderCount: string; shopDiscount: string; payout: string; note: string };
 
 const promoLoadError = "โหลดราคาโปรโมชันไม่สำเร็จ กรุณาโหลดหน้าใหม่";
+const shopLoadError = "โหลดข้อมูลร้านไม่สำเร็จ กรุณาตรวจอินเทอร์เน็ต แล้วเปิดหน้านี้อีกครั้ง";
 
 const baht = new Intl.NumberFormat("th-TH", { style: "currency", currency: "THB", maximumFractionDigits: 2 });
 const thaiDate = new Intl.DateTimeFormat("th-TH", { weekday: "short", day: "numeric", month: "short", year: "2-digit", timeZone: "UTC" });
@@ -77,6 +80,11 @@ function isEmptyDay(day: Summary) {
   return day.payout_amount !== null && Number(day.payout_amount) === 0 && Number(day.gross_amount) === 0 && Number(day.order_count) === 0;
 }
 
+/** What the user types for a day. Where a price came from (a promotion or not) is not typed, so it is left out. */
+function typedPart(day: DayForm) {
+  return { ...day, lines: Object.fromEntries(Object.entries(day.lines).map(([id, { quantity, price }]) => [id, { quantity, price }])) };
+}
+
 export default function SalesPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
@@ -104,6 +112,7 @@ export default function SalesPage() {
   const gpMissing = isAppChannel(channel) && gpByChannel[channel] === undefined && (existing?.gp_percent ?? null) === null;
   const [savedItems, setSavedItems] = useState<Record<string, SavedItem>>({});
   const [loadedDay, setLoadedDay] = useState("");
+  const [loadedForm, setLoadedForm] = useState<DayForm | null>(null); // the day as last read from the database
   const [saveVersion, setSaveVersion] = useState(0);
   // Order messages pasted from LINE for the walk-in channel (lib/line-order-text.ts).
   const [pasteText, setPasteText] = useState("");
@@ -117,6 +126,8 @@ export default function SalesPage() {
   const [message, setMessage] = useState("");
   const dayKey = `${organizationId}:${channel}:${saleDate}:${saveVersion}`;
   const dayReady = setupReady && loadedDay === dayKey;
+  const unsaved = dayReady && loadedForm !== null
+    && hasUnsaved(typedPart({ lines, orderCount, shopDiscount, payout, note }), typedPart(loadedForm));
   const confirmedDay = dayReady && existing?.payout_batch_id ? existing : null;
   const dayMenus = useMemo<Menu[]>(() => [
     ...menus,
@@ -145,9 +156,12 @@ export default function SalesPage() {
       const { data: { user } } = await supabase.auth.getUser();
       if (cancelled) return;
       if (!user) { router.replace("/auth/login"); return; }
-      const { data: member } = await supabase
+      const { data: member, error: memberError } = await supabase
         .from("organization_members").select("organization_id, role").eq("user_id", user.id).limit(1).maybeSingle();
       if (cancelled) return;
+      // Not the same as having no access: figures typed before the connection dropped must stay on the screen.
+      if (memberError) { setError(shopLoadError); setLoading(false); return; }
+      setError((current) => current === shopLoadError ? "" : current);
       if (!member || (member.role !== "owner" && member.role !== "manager")) {
         setAllowed(false); setLoading(false); return;
       }
@@ -167,11 +181,12 @@ export default function SalesPage() {
       } else {
         setSetupReady(true);
       }
-      setMenus((menuResult.data ?? []) as Menu[]);
-      setGpByChannel(Object.fromEntries(
+      // A list that could not be read again keeps what it had: without its dish a typed amount would not be saved.
+      if (!menuResult.error) setMenus((menuResult.data ?? []) as Menu[]);
+      if (!settingsResult.error) setGpByChannel(Object.fromEntries(
         ((settingsResult.data ?? []) as { channel: string; gp_percent: number }[]).map((r) => [r.channel, Number(r.gp_percent)])
       ));
-      setChannelPrices(Object.fromEntries(
+      if (!priceResult.error) setChannelPrices(Object.fromEntries(
         ((priceResult.data ?? []) as { channel: string; recipe_id: string; price: number }[])
           .map((r) => [`${r.channel}:${r.recipe_id}`, Number(r.price)])
       ));
@@ -182,6 +197,9 @@ export default function SalesPage() {
     initialize();
     return () => { cancelled = true; };
   }, [supabase, router, loadRecent]);
+
+  // The day is read again whenever the page is shown again; what is typed and not saved must survive that.
+  const holdsUnsaved = useEffectEvent(() => unsaved);
 
   // ---------- load the chosen day/app ----------
   useEffect(() => {
@@ -238,15 +256,29 @@ export default function SalesPage() {
       for (const item of Object.values(saved)) {
         next[item.recipe_id] = { quantity: String(item.quantity), price: String(item.unit_price) };
       }
-      setSavedItems(saved);
-      setLines(next);
-      setExisting(summary);
-      setOrderCount(summary ? String(summary.order_count) : "");
-      setShopDiscount(summary && Number(summary.shop_discount) > 0 ? String(Number(summary.shop_discount)) : "");
-      // The 0 of an empty day is not a transfer: left in the box it would turn dishes added later into 0 baht.
-      setPayout(summary && summary.payout_amount !== null && !isEmptyDay(summary) ? String(Number(summary.payout_amount)) : "");
-      setNote(summary?.note ?? "");
       setError((current) => current === promoLoadError ? "" : current);
+      if (holdsUnsaved()) {
+        // Only dishes added since then get their row; everything else stays as it was typed.
+        setLines((current) => ({ ...next, ...current }));
+        setLoadedForm((current) => current && { ...current, lines: { ...next, ...current.lines } });
+        return;
+      }
+      const day: DayForm = {
+        lines: next,
+        orderCount: summary ? String(summary.order_count) : "",
+        shopDiscount: summary && Number(summary.shop_discount) > 0 ? String(Number(summary.shop_discount)) : "",
+        // The 0 of an empty day is not a transfer: left in the box it would turn dishes added later into 0 baht.
+        payout: summary && summary.payout_amount !== null && !isEmptyDay(summary) ? String(Number(summary.payout_amount)) : "",
+        note: summary?.note ?? "",
+      };
+      setSavedItems(saved);
+      setExisting(summary);
+      setLines(day.lines);
+      setOrderCount(day.orderCount);
+      setShopDiscount(day.shopDiscount);
+      setPayout(day.payout);
+      setNote(day.note);
+      setLoadedForm(day);
       setLoadedDay(dayKey);
     }
 
@@ -280,6 +312,16 @@ export default function SalesPage() {
     return { gross, food, plates, missing, discount, net, fees, profit: net - food };
   }, [dayMenus, savedItems, lines, confirmedDay, existing, gpByChannel, channel, shopDiscount, payout]);
 
+  /** Shows another day or app. Asks first when figures typed for this one would be lost. */
+  function openDay(date: string, nextChannel: SalesChannel) {
+    const leaves = nextChannel !== channel || (date || openedOn) !== saleDate;
+    if (leaves && unsaved && !window.confirm(
+      `ยอดขาย ${CHANNEL_LABELS[channel]} วันที่ ${thaiDate.format(new Date(`${saleDate}T00:00:00Z`))} ยังไม่ได้บันทึก ถ้าไปต่อ ตัวเลขที่กรอกไว้จะหาย ต้องการไปต่อหรือไม่?`,
+    )) return false;
+    setSaleDate(date); setChannel(nextChannel); setPasteReport(null);
+    return true;
+  }
+
   function setQty(recipeId: string, value: string) {
     setLines((l) => ({ ...l, [recipeId]: { ...l[recipeId], quantity: value } }));
   }
@@ -293,11 +335,11 @@ export default function SalesPage() {
   function addFromLineText() {
     const text = pasteText.trim();
     if (!text) return;
-    const parsed = parseOrderText(text);
+    const parsed = parseOrderText(text, dayMenus.map((menu) => menu.recipe_name));
     const { matched, unknown } = matchPastedLines(parsed.lines, dayMenus);
     if (!matched.length && !unknown.length) {
       setPasteReport({ added: false, lines: ["ไม่พบรายการอาหารในข้อความ ให้วางข้อความสั่งซื้อที่ลูกค้าส่งมา (บรรทัดที่ขึ้นต้นด้วย • หรือ ขอสั่ง … กล่อง)",
-        ...parsed.unread.map((line) => `อ่านไม่ออก: ${line}`)] });
+        ...parsed.unread.map((line) => `ยังไม่ได้นับ: ${line}`)] });
       return;
     }
     // The same text twice for the same day and channel is most likely a mistake, even after saving.
@@ -333,7 +375,7 @@ export default function SalesPage() {
     if (parsed.replaced.length) {
       report.push(`นับครั้งเดียว: ${parsed.replaced.map((line) => `${line.name} × ${line.quantity}`).join(", ")} เพราะลูกค้าสั่งในแชทแล้วไปสั่งจบบนเว็บ ถ้าเป็นคนละออเดอร์ให้บวกเพิ่มเอง`);
     }
-    if (parsed.unread.length) report.push(`อ่านบรรทัดนี้ไม่ออก ให้กรอกเอง: ${parsed.unread.join(" / ")}`);
+    if (parsed.unread.length) report.push(`ยังไม่ได้นับบรรทัดนี้ ให้ดูแล้วกรอกเอง: ${parsed.unread.join(" / ")}`);
     setPasteReport({ added: true, lines: report });
   }
 
@@ -347,9 +389,9 @@ export default function SalesPage() {
     });
     setSaving(false);
     if (e) { setError(describeRpcError(e, channel)); return; }
-    await loadRecent(organizationId);
-    setSaveVersion((version) => version + 1);
+    setSaveVersion((version) => version + 1); // first, so the saved figures do not count as unsaved
     setMessage(`บันทึกแล้วว่า ${CHANNEL_LABELS[channel]} วันที่ ${thaiDate.format(new Date(`${saleDate}T00:00:00Z`))} เปิดร้านแต่ไม่มีออเดอร์`);
+    await loadRecent(organizationId);
   }
 
   async function handleSave(event: FormEvent) {
@@ -388,12 +430,12 @@ export default function SalesPage() {
     setSaving(false);
     if (e) { setError(describeRpcError(e, channel)); return; }
 
-    await loadRecent(organizationId);
     const cleared = (data as { cleared?: boolean } | null)?.cleared;
-    setSaveVersion((version) => version + 1);
+    setSaveVersion((version) => version + 1); // first, so the saved figures do not count as unsaved
     setMessage(cleared
       ? "ลบยอดขายของวันนี้ออกแล้ว"
       : `บันทึกยอดขาย ${CHANNEL_LABELS[channel]} วันที่ ${thaiDate.format(new Date(`${saleDate}T00:00:00Z`))} แล้ว`);
+    await loadRecent(organizationId);
   }
 
   const input = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums";
@@ -422,13 +464,13 @@ export default function SalesPage() {
             {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p>}
 
             {!pickedDate && openedOn && openedOn !== today && (
-              <NewDayNotice date={thaiDate.format(new Date(`${openedOn}T00:00:00Z`))} today={today} onChange={(day) => { setSaleDate(day); setPasteReport(null); }} />
+              <NewDayNotice date={thaiDate.format(new Date(`${openedOn}T00:00:00Z`))} today={today} onChange={(day) => openDay(day, channel)} />
             )}
             <form onSubmit={handleSave} className="space-y-6">
               <section className="lablarr-panel flex flex-wrap items-end gap-4 rounded-2xl p-4 md:p-5">
                 <fieldset>
                   <legend className="mb-1.5 text-sm font-medium text-slate-700">วันที่ขาย</legend>
-                  <ThaiDateInput label="วันที่ขาย" value={saleDate} onChange={(value) => { setSaleDate(value); setPasteReport(null); }} required yearsForward={0} max={today} showToday disabled={saving} />
+                  <ThaiDateInput label="วันที่ขาย" value={saleDate} onChange={(value) => openDay(value, channel)} required yearsForward={0} max={today} showToday disabled={saving} />
                 </fieldset>
                 <div role="group" aria-label="เลือกช่องทางขาย" className="grid w-full grid-cols-2 gap-1 rounded-xl bg-[#eef3e9] p-1 sm:flex sm:w-auto">
                   {SALES_CHANNELS.map((ch) => (
@@ -436,7 +478,7 @@ export default function SalesPage() {
                       key={ch}
                       type="button"
                       disabled={saving}
-                      onClick={() => { setChannel(ch); setPasteReport(null); }}
+                      onClick={() => openDay(pickedDate, ch)}
                       aria-pressed={ch === channel}
                       className={`min-h-11 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors sm:flex-1 ${ch === channel
                         ? "bg-emerald-800 text-white shadow-sm"
@@ -632,7 +674,7 @@ export default function SalesPage() {
                           <tr key={r.id} className="hover:bg-slate-50">
                             <td className="px-3 py-2">
                               <button type="button" disabled={saving} className="rounded-sm font-medium text-emerald-800 underline decoration-emerald-300 underline-offset-4 disabled:opacity-50"
-                                onClick={() => { setSaleDate(r.sale_date); setChannel(r.channel); window.scrollTo({ top: 0 }); }}>
+                                onClick={() => { if (openDay(r.sale_date, r.channel)) window.scrollTo({ top: 0 }); }}>
                                 {thaiDate.format(new Date(`${r.sale_date}T00:00:00Z`))}
                               </button>
                             </td>

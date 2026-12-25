@@ -294,7 +294,7 @@ export default function MarketingPage() {
                 <Megaphone className="size-5 text-emerald-700" aria-hidden="true" /> โปรโมชันคุ้มไหม
               </h2>
               <p className="text-sm leading-relaxed text-slate-700">
-                ระบบเทียบ <strong>กำไรช่วงทำโปร</strong> กับ <strong>ช่วงก่อนโปรที่ยาวเท่ากัน</strong> (คิดต่อวันที่ขาย วันที่ปิดร้านไม่นับ) แล้วหักค่าการตลาดที่บันทึกไว้ในหน้า
+                ระบบเทียบ <strong>กำไรช่วงทำโปร</strong> กับ <strong>วันเดียวกันในสัปดาห์ก่อนโปร</strong> (วันศุกร์เทียบกับวันศุกร์ วันที่ปิดร้านไม่นับ) แล้วหักค่าการตลาดที่บันทึกไว้ในหน้า
                 {" "}<Link href="/expenses" className="font-semibold text-emerald-800 underline">รายจ่ายของร้าน</Link> หมวด &quot;ค่าโฆษณา / โปรโมชันในแอป&quot; ในช่วงโปร
                 (ส่วนลดที่ร้านออกเองถูกหักอยู่ในกำไรแล้ว ไม่ต้องลงซ้ำ)
               </p>
@@ -378,7 +378,7 @@ export default function MarketingPage() {
                             {[
                               { label: `ยอดขาย ${measured.during.salesDays} วันที่ขาย`, value: baht.format(measured.during.gross), change: measured.expected.gross ? measured.during.gross / measured.expected.gross - 1 : null },
                               { label: "ออเดอร์", value: measured.during.orders.toLocaleString("th-TH"), change: measured.expected.orders ? measured.during.orders / measured.expected.orders - 1 : null },
-                              { label: "กำไรเพิ่มจากช่วงก่อน", value: baht.format(measured.extraProfit), change: null },
+                              { label: "กำไรเพิ่มจากวันปกติ", value: baht.format(measured.extraProfit), change: null },
                               { label: "ค่าการตลาดในช่วงโปร", value: baht.format(measured.adSpend), change: null },
                             ].map((item) => (
                               <div key={item.label} className="rounded-xl bg-[#f7f8f0] p-3">
@@ -397,7 +397,9 @@ export default function MarketingPage() {
                           <p className="mt-2 text-xs text-slate-500">
                             เทียบกับ {thaiDate.format(new Date(`${measured.beforeFrom}T00:00:00Z`))} – {thaiDate.format(new Date(`${measured.beforeTo}T00:00:00Z`))}
                             {` ซึ่งขาย ${measured.before.salesDays} วัน`}
-                            {!measured.enough && " น้อยเกินไปเมื่อเทียบกับช่วงโปร ตัวเลขกำไรเพิ่มจึงยังเชื่อไม่ได้"}
+                            {measured.matchedDays < measured.during.salesDays &&
+                              ` · วันในสัปดาห์ตรงกัน ${measured.matchedDays} จาก ${measured.during.salesDays} วัน ที่เหลือใช้ค่าเฉลี่ย`}
+                            {!measured.enough && " · วันก่อนโปรที่เทียบได้น้อยเกินไป ตัวเลขกำไรเพิ่มจึงยังเชื่อไม่ได้"}
                             {measured.during.discount > 0 && ` · ส่วนลดร้านช่วงโปร ${baht.format(measured.during.discount)} (หักในกำไรแล้ว)`}
                             {" "}· ผลอาจมาจากปัจจัยอื่นด้วย เช่น วันหยุด อากาศ
                           </p>

@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { keepChoice } from "@/lib/keep-choice";
 import { createClient } from "@/lib/supabase/client";
 import { roundQty } from "@/lib/bulk-price";
 import { expiryState, NEAR_EXPIRY_DAYS } from "@/lib/expiry";
@@ -279,10 +280,8 @@ export default function StockMovementsPage() {
         const data = (ingredientResult.data ?? []) as Ingredient[];
         setIngredients(data);
 
-        const firstActive = data.find((item) => item.is_active);
-        if (firstActive) {
-          setIngredientId(firstActive.id);
-        }
+        const active = data.filter((item) => item.is_active);
+        setIngredientId((current) => current ? keepChoice(current, data) : keepChoice("", active));
       }
 
       if (warehouseResult.error) {
@@ -291,9 +290,7 @@ export default function StockMovementsPage() {
         const data = (warehouseResult.data ?? []) as Warehouse[];
         setWarehouses(data);
 
-        if (data.length > 0) {
-          setWarehouseId(data[0].id);
-        }
+        setWarehouseId((current) => keepChoice(current, data));
       }
 
       await refreshData(orgId);

@@ -29,6 +29,7 @@ import {
   Percent,
   Receipt,
   Ruler,
+  ShieldCheck,
   ShoppingCart,
   Soup,
   Truck,
@@ -36,6 +37,7 @@ import {
   X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { isSignedOut } from "@/lib/auth-messages";
 import { createClient } from "@/lib/supabase/client";
 import { hasEnvVars } from "@/lib/utils";
 import { SHOP_NAME, SHOP_NAME_EN } from "@/lib/brand";
@@ -171,9 +173,16 @@ function Sidebar({ pathname }: { pathname: string }) {
     async function loadRole() {
       const {
         data: { user },
+        error,
       } = await supabase.auth.getUser();
 
-      if (cancelled || !user) return;
+      if (cancelled) return;
+      if (!user) {
+        // Signed out from another computer (new password, second step linked). The proxy may not notice until the
+        // token runs out, and every page would say that this account has no shop.
+        if (isSignedOut(error)) window.location.replace("/auth/login");
+        return;
+      }
 
       setEmail(user.email ?? "");
 
@@ -302,10 +311,19 @@ function Sidebar({ pathname }: { pathname: string }) {
           <p className="mt-0.5 text-xs text-slate-500">{ROLE_LABELS[role] ?? role}</p>
         )}
 
+        <Link
+          href="/security"
+          aria-current={pathname === "/security" ? "page" : undefined}
+          className="mt-2 flex min-h-10 items-center gap-2 rounded-lg text-sm font-medium text-emerald-900 hover:underline"
+        >
+          <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+          รหัสชั้นที่สอง
+        </Link>
+
         <button
           type="button"
           onClick={signOut}
-          className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
+          className="mt-1 flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
         >
           <LogOut className="h-4 w-4" />
           ออกจากระบบ

@@ -117,7 +117,8 @@ export default function NewRecipePage() {
       const ingredientOptions = ingredientResult.data ?? [];
       setIngredients(ingredientOptions);
       if (ingredientOptions.length > 0) {
-        setItems([emptyItem()]);
+        // Coming back to this page must not empty the lines typed before.
+        setItems((current) => (current.length > 0 ? current : [emptyItem()]));
       }
       setSubrecipes(subrecipeResult.recipes ?? []);
       setReady(true);
@@ -228,6 +229,16 @@ export default function NewRecipePage() {
       setError(data?.error || "ระบบไม่สามารถบันทึกสูตรอาหารได้");
       return;
     }
+
+    // Emptied at once: this page keeps what was typed, and would save the same recipe again when it is opened next.
+    setName("");
+    setRecipeCode("");
+    setCategory("");
+    setDescription("");
+    setYieldAmount("1");
+    setYieldUnit("serving");
+    setItems([emptyItem()]);
+    setComponents([]);
 
     router.push("/recipes");
     router.refresh();

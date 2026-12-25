@@ -292,6 +292,160 @@ check("not in a closed accounting period", /closed through/.test(e?.message ?? "
 await db.query("SELECT public.set_accounting_lock($1, NULL)", [ORG]);
 await asAdmin();
 
+console.log("== 202612250001: two-step sign-in");
+const SECOND_STEP = "202612250001_second_step_sign_in.sql";
+await asAdmin();
+/** Signed in as Supabase does it: who, and in `aal` whether the 6-digit code was given. `null`: a token without claims. */
+const signIn = (user, aal) => db.exec(`RESET ROLE; SET app.uid = '${user}';
+  SET request.jwt.claims = '${aal ? JSON.stringify({ sub: user, role: "authenticated", aal }) : ""}'; SET ROLE authenticated;`);
+const relations = async (kinds) => (await db.query(`SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public' AND c.relkind = ANY($1) ORDER BY 1`, [kinds])).rows.map((row) => row.name);
+/** How many rows of each relation the current role sees, and their content. */
+const contents = async (names) => Object.fromEntries((await db.query(names.map((name) =>
+  `SELECT '${name}' AS name, count(*)::int AS n, md5(string_agg(x::text, '|' ORDER BY x::text)) AS hash FROM public."${name}" x`).join(" UNION ALL "))).rows
+  .map((row) => [row.name, `${row.n} ${row.hash}`]));
+const withRows = (seen) => Object.keys(seen).filter((name) => !seen[name].startsWith("0 "));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const readable = await relations(["r", "p", "v", "m"]), tables = await relations(["r", "p"]);
+const seenBy = async (user, aal) => { await signIn(user, aal); return contents(readable); };
+const enforced = async () => { await signIn(OWNER, "aal1"); return (await one("SELECT public.second_step_enforced() AS yes")).yes; };
+
+const ownerSaw = await seenBy(OWNER, "aal1"), buyerSaw = await seenBy(BUYER, "aal1");
+check("the test shop has rows in most tables and in every view", withRows(ownerSaw).length >= 25
+  && (await relations(["v"])).every((name) => withRows(ownerSaw).includes(name)), `only ${withRows(ownerSaw).join(", ")}`);
+await asAdmin();
+await db.query("INSERT INTO auth.mfa_factors (user_id, factor_type, status) VALUES ($1, 'totp', 'unverified')", [OWNER]);
+check("an app that was never confirmed changes nothing", same(await seenBy(OWNER, "aal1"), ownerSaw));
+await asAdmin();
+await db.exec("UPDATE auth.mfa_factors SET status = 'verified'");
+const passwordOnly = withRows(await seenBy(OWNER, "aal1")), noClaims = withRows(await seenBy(OWNER, null));
+check(`with only the password the owner sees no row of ${readable.length} tables and views`, passwordOnly.length === 0, passwordOnly.join(", "));
+check("nor with a token that does not say how the sign-in was done", noClaims.length === 0, noClaims.join(", "));
+check("after the code the owner sees everything as before", same(await seenBy(OWNER, "aal2"), ownerSaw));
+check("an account without an app notices nothing", withRows(buyerSaw).length > 5 && same(await seenBy(BUYER, "aal1"), buyerSaw));
+
+// Each call has to work after the code (and is rolled back): otherwise its refusal below could be a mistake in the call.
+await asAdmin();
+const cabbageLot = await one("SELECT id, remaining_qty_base AS qty FROM public.inventory_lots WHERE ingredient_id = $1 AND lot_code = 'L2'", [cabbage]);
+await signIn(OWNER, "aal2");
+const drafted = await newOrder(["กะหล่ำปลี โครงการหลวง"], "draft"), submitted = await newOrder(["กะหล่ำปลี โครงการหลวง"], "submitted"), approved = await newOrder(["กะหล่ำปลี โครงการหลวง"]);
+await asAdmin();
+const orderLine = (await one("SELECT id FROM public.purchase_order_items WHERE purchase_order_id = $1", [approved])).id;
+const call = (name, ...args) => [name, () => db.query(`SELECT public.${name}(${args.map((_, i) => `$${i + 1}`).join(", ")})`,
+  args.map((arg) => (arg !== null && typeof arg === "object" ? JSON.stringify(arg) : arg)))];
+const key = () => crypto.randomUUID();
+const lot = { purchase_qty: 1, lot_code: "MFA", manufacture_date: null, expiry_date: "2027-06-30" };
+const reads = [
+  call("get_finance_report", ORG, "2026-12-01", "2026-12-31"), call("get_cost_analysis_report", ORG, "2026-12-01", "2026-12-31"),
+  call("get_production_cost_report", ORG, "2026-12-01", "2026-12-31"), call("get_recipe_profit_report", ORG, "takeaway"),
+  call("get_sales_quantities", ORG, "2026-12-01", "2026-12-31"),
+];
+const writes = [
+  call("receive_stock", WAREHOUSE, null, null, null, key(), [{ ...lot, ingredient_id: cabbage, purchase_unit_code: "kg", total_cost: 50 }]),
+  call("save_menu_recipe_with_packaging", null, "สูตรทดสอบรหัส", null, null, null, 1, "serving", true, [{ ingredient_id: cabbage, quantity_base: 1, packaging_for: "all" }], [], 10),
+  call("issue_stock", WAREHOUSE, cabbage, 1, "WASTE_OUT", "ทดสอบ", key()),
+  call("record_stock_count", cabbageLot.id, cabbageLot.qty, 1, "ทดสอบ", key()),
+  call("create_purchase_order", WAREHOUSE, supplier, null, null, [{ ingredient_id: cabbage, purchase_unit_code: "kg", ordered_qty: 1, unit_price: 1 }]),
+  call("submit_purchase_order", drafted), call("approve_purchase_order", submitted), call("close_purchase_order", drafted),
+  call("receive_purchase_order_stock", approved, null, null, key(), [{ ...lot, purchase_order_item_id: orderLine }]),
+  call("save_daily_sales", ORG, "walkin", "2026-12-18", 1, 0, null, null, []),
+  call("set_recipe_selling_price", kaprao, 1), call("set_accounting_lock", ORG, "2026-10-31"),
+  ["insert into suppliers", () => db.query("INSERT INTO public.suppliers (organization_id, name) VALUES ($1, 'x')", [ORG])],
+  ["insert into expenses", () => spend("other")],
+];
+const unusable = [], allowed = [];
+for (const [name, run] of [...reads, ...writes]) {
+  await db.exec("BEGIN");
+  await signIn(OWNER, "aal2");
+  const error = await fails(run);
+  await db.exec("ROLLBACK");
+  if (error) unusable.push(`${name}: ${error.message}`);
+}
+check(`after the code ${reads.length} reports and ${writes.length} ways to write work`, unusable.length === 0, unusable.join(" | "));
+await asAdmin();
+const untouched = await contents(tables);
+await signIn(OWNER, "aal1");
+for (const [name, run] of [...reads, ...writes]) if (!(await fails(run))) allowed.push(name);
+for (const name of tables) { // rows that cannot be seen cannot be changed either
+  for (const sql of [`UPDATE public."${name}" SET ${name === "units" ? "code = code" : "organization_id = organization_id"}`, `DELETE FROM public."${name}"`]) await fails(() => db.query(sql));
+}
+await asAdmin();
+const changed = await contents(tables);
+check("with only the password every one of them is refused", allowed.length === 0, allowed.join(", "));
+check("and nothing was written, updated or deleted", same(changed, untouched), tables.filter((name) => changed[name] !== untouched[name]).join(", "));
+
+// These two run as their owner and leave the check to the function they pass the work to.
+const PASS_ON = { receive_stock: "private.receive_stock", save_menu_recipe_with_packaging: "public.save_menu_recipe" };
+const definers = (await db.query(`SELECT p.proname AS name, p.prosrc AS source FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public' AND p.prosecdef AND p.prorettype <> 'trigger'::regtype AND has_function_privilege('authenticated', p.oid, 'EXECUTE')`)).rows;
+const unguarded = definers.filter(({ name, source }) => !/has_org_role|is_org_member/.test(source) && !(PASS_ON[name] && source.includes(`${PASS_ON[name]}(`))).map((row) => row.name);
+check(`all ${definers.length} functions that skip row security check the membership`, definers.length > 15 && unguarded.length === 0, unguarded.join(", "));
+const passedTo = (await db.query("SELECT p.oid::regproc::text AS name, p.prosrc AS source FROM pg_proc p WHERE p.oid::regproc::text = ANY($1)",
+  [["private.receive_stock", "save_menu_recipe"]])).rows;
+check("so do the functions that two of them pass the work to", passedTo.length === 2 && passedTo.every((row) => /has_org_role|is_org_member/.test(row.source)), JSON.stringify(passedTo.map((row) => row.name)));
+
+const baseOpen = (await db.query(`SELECT r.role || ' ' || p.oid::regprocedure AS open FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace, (VALUES ('anon'), ('authenticated')) r(role)
+  WHERE n.nspname = 'private' AND p.proname IN ('has_org_role_base', 'is_org_member_base') AND has_function_privilege(r.role, p.oid, 'EXECUTE')`)).rows.map((row) => row.open);
+await signIn(OWNER, "aal1");
+e = await fails(() => db.query("SELECT private.is_org_member_base($1)", [ORG]));
+check("the check without the second step cannot be called directly", baseOpen.length === 0 && e?.code === "42501", `${baseOpen.join(", ")} ${e?.message}`);
+
+// A table made later is covered after running the file again, also when its policy lets a person in without asking the
+// helper: the tables made by hand before the first migration may have such a policy.
+await asAdmin();
+await db.exec(`CREATE TABLE public.handmade_notes (organization_id uuid, user_id uuid); INSERT INTO public.handmade_notes VALUES ('${ORG}', '${OWNER}');
+  ALTER TABLE public.handmade_notes ENABLE ROW LEVEL SECURITY; GRANT SELECT ON public.handmade_notes TO authenticated;
+  CREATE POLICY own ON public.handmade_notes TO authenticated USING (user_id = auth.uid() OR private.is_org_member(organization_id))`);
+const notes = async (aal) => { await signIn(OWNER, aal); return Number((await one("SELECT count(*) AS n FROM public.handmade_notes")).n); };
+const auditSql = readFileSync(resolve(root, "scripts/audit-security.sql"), "utf8");
+const auditRow = async (no) => { await asAdmin(); return (await db.query(auditSql)).rows.find((row) => row.no === no); };
+const openTable = await notes("aal1"), auditOpenTable = await auditRow(60);
+check("the audit names a table that the second step does not cover", openTable === 1 && auditOpenTable.status === "FAIL" && /handmade_notes/.test(auditOpenTable.detail)
+  && /RUN-2026-12-25\.sql/.test(auditOpenTable.fix), JSON.stringify(auditOpenTable));
+await asAdmin();
+await db.exec(read(SECOND_STEP));
+check("running the file again covers it", (await notes("aal1")) === 0 && (await notes("aal2")) === 1);
+await asAdmin();
+await db.exec("DROP TABLE public.handmade_notes");
+const helpers = (await db.query(`SELECT p.proname AS name, p.prosrc AS source FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'private' AND p.proname ~ '^(has_org_role|is_org_member)' ORDER BY 1`)).rows;
+check("and does not wrap the check twice", helpers.length === 4 && helpers.every((row) => /second_step_done/.test(row.source) === !row.name.endsWith("_base")), JSON.stringify(helpers));
+
+// A later file that brings back the old helper switches the second step off: the page and the audit have to say so.
+check("the page is told that the second step is in place", (await enforced()) === true);
+await asAdmin();
+const original = (await one("SELECT pg_get_functiondef('private.has_org_role_base(uuid, text[])'::regprocedure) AS sql")).sql.replace("has_org_role_base", "has_org_role");
+await db.exec(original);
+const auditOverwritten = await auditRow(60);
+check("and that it is not once a later file has replaced has_org_role", (await enforced()) === false
+  && auditOverwritten.status === "FAIL" && /private\.has_org_role/.test(auditOverwritten.detail) && !/is_org_member/.test(auditOverwritten.detail), JSON.stringify(auditOverwritten));
+await asAdmin();
+await db.exec(read(SECOND_STEP));
+check("running the file again puts it back", (await enforced()) === true && withRows(await seenBy(OWNER, "aal1")).length === 0
+  && withRows(await seenBy(OWNER, "aal2")).length === withRows(ownerSaw).length);
+
+const ownersLinked = await auditRow(61);
+await db.exec("DELETE FROM auth.mfa_factors");
+const ownersOpen = await auditRow(61);
+check("the audit counts the owners without an app, and does not name them", /^1 /.test(ownersLinked.detail) && /^2 /.test(ownersOpen.detail)
+  && ownersOpen.status === "REVIEW" && !/@|[0-9a-f]{8}-/.test(ownersOpen.detail), JSON.stringify([ownersLinked, ownersOpen]));
+await db.exec(`BEGIN; CREATE FUNCTION public.peek() RETURNS bigint LANGUAGE sql SECURITY DEFINER SET search_path = '' AS 'SELECT count(*) FROM public.expenses';
+  GRANT EXECUTE ON FUNCTION private.is_org_member_base(uuid) TO authenticated`);
+const peek = await auditRow(62), baseGranted = await auditRow(60);
+await db.exec("ROLLBACK");
+const originalMember = (await one("SELECT pg_get_functiondef('private.is_org_member_base(uuid)'::regprocedure) AS sql")).sql.replace("is_org_member_base", "is_org_member");
+await db.exec(`BEGIN; DROP POLICY second_step ON public.units; DROP POLICY second_step ON public.organization_members;
+  DROP FUNCTION public.second_step_enforced(); DROP FUNCTION private.second_step_done() CASCADE;
+  DROP FUNCTION private.has_org_role_base(uuid, text[]); DROP FUNCTION private.is_org_member_base(uuid)`);
+await db.exec(original);
+await db.exec(originalMember);
+const neverRun = await auditRow(60);
+await db.exec("ROLLBACK");
+check("the audit points at a function that skips row security without a check", peek.status === "REVIEW" && peek.detail === "peek()", JSON.stringify(peek));
+check("and at an old check that was opened", baseGranted.status === "FAIL" && /is_org_member_base/.test(baseGranted.detail), JSON.stringify(baseGranted));
+check("a database without this file gets FAIL, not an error", neverRun.status === "FAIL" && ["second_step_done", "has_org_role", "is_org_member", "units", "organization_members"].every((name) => neverRun.detail.includes(name)), JSON.stringify(neverRun));
+await db.exec("RESET request.jwt.claims");
+
 console.log("== scripts/audit-security.sql on the complete install");
 const audit = (await db.query(readFileSync(resolve(root, "scripts/audit-security.sql"), "utf8"))).rows;
 const failing = audit.filter((row) => row.status === "FAIL");

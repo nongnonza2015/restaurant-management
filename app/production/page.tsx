@@ -5,6 +5,7 @@ import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ServiceModeSelect } from "@/components/service-mode-select";
 import { SERVICE_MODE_LABELS, SERVICE_MODE_MIGRATION_HINT, type ServiceMode } from "@/lib/service-modes";
+import { keepChoice } from "@/lib/keep-choice";
 import { createClient } from "@/lib/supabase/client";
 
 // ==================================================
@@ -233,7 +234,7 @@ export default function ProductionPage() {
 
       const warehouseData = (warehouseResult.data ?? []) as Warehouse[];
       setWarehouses(warehouseData);
-      if (warehouseData.length > 0) setWarehouseId(warehouseData[0].id);
+      setWarehouseId((current) => keepChoice(current, warehouseData));
 
       setRecipes((recipeResult.data ?? []) as Recipe[]);
 
@@ -387,6 +388,8 @@ export default function ProductionPage() {
       );
 
       setNotes("");
+      // The menu is chosen again for the next batch: a second press would take the same stock out twice.
+      setRecipeId("");
       setPreviewVersion((version) => version + 1);
       await loadBatches(organizationId);
     } catch (err) {
@@ -491,6 +494,7 @@ export default function ProductionPage() {
                   onChange={(e) => setWarehouseId(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm"
                 >
+                  <option value="">เลือกคลัง</option>
                   {warehouses.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.name}
